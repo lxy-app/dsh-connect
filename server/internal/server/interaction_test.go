@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/deepseek/dsh-connect/server/internal/protocol"
+	"github.com/deepseek/dsh-connect/server/internal/store"
 )
 
 func interactionEvent(t *testing.T, deviceID, sessionID string, data protocol.InteractionRequestData) protocol.Event {
@@ -183,16 +185,15 @@ func TestConnectorCanEnableApproveWithoutRepairing(t *testing.T) {
 	}
 }
 
-func TestConnectorInteractionAudienceFollowsPhonePolling(t *testing.T) {
+func TestConnectorInteractionAudienceRequiresAuthorizedPhoneNotPolling(t *testing.T) {
 	environment := newAdminEnvironment(t)
 	connector := pairConnectorWithScopes(t, environment.testEnvironment, []string{"read", "prompt", "approve", "cancel"})
 	phone := loginMobile(t, environment, testOwnerEmail, testOwnerPassword, "Watching iPhone")
-	allowMobileInteractionAccess(t, environment, connector, phone, []string{"read", "approve"})
 
-	audience := func() protocol.InteractionAudienceResponse {
+	audience := func(workspaceID string) protocol.InteractionAudienceResponse {
 		t.Helper()
 		raw := connectorRequest(t, connector.connection, protocol.ConnectorMethodInteractionAudience, map[string]any{
-			"workspaceId": "ws-1",
+			"workspaceId": workspaceID,
 		})
 		var response protocol.InteractionAudienceResponse
 		if err := json.Unmarshal(raw, &response); err != nil {
@@ -201,28 +202,55 @@ func TestConnectorInteractionAudienceFollowsPhonePolling(t *testing.T) {
 		return response
 	}
 
-	if audience().Watching {
-		t.Fatal("phone must not count as watching before it polls")
+	if audience("ws-1").Watching {
+		t.Fatal("phone without approve policy must not count as an audience")
 	}
-	if got := audience().TTLMS; got != 600_000 {
+	if got := audience("ws-1").TTLMS; got != 600_000 {
 		t.Fatalf("audience TTLMS=%d; want default 600000", got)
 	}
-	// The phone's own list read is the presence signal.
-	listInteractions(t, environment, phone)
-	if !audience().Watching {
-		t.Fatal("phone poll did not register as watching")
+	policy := allowUserAccess(t, environment, phone.User.ID, connector.deviceID, []string{"ws-1"}, []string{"read", "approve"})
+	// No mobile interaction listing (or foreground polling) is required.
+	if !audience("ws-1").Watching {
+		t.Fatal("authorized phone must count as an audience without polling")
+	}
+	if audience("ws-other").Watching {
+		t.Fatal("ungranted workspace must not report an audience")
 	}
 
-	// A workspace the phone was not granted never counts as watched.
-	raw := connectorRequest(t, connector.connection, protocol.ConnectorMethodInteractionAudience, map[string]any{
-		"workspaceId": "ws-other",
-	})
-	var other protocol.InteractionAudienceResponse
-	if err := json.Unmarshal(raw, &other); err != nil {
-		t.Fatal(err)
+	// Revoking approve access invalidates audience even while the phone stays logged in.
+	rules := []store.AccessPolicyRule{{DeviceID: connector.deviceID, WorkspaceIDs: []string{"ws-1"}, Scopes: []string{"read"}}}
+	updated, err := environment.server.store.UpdateAccessPolicy(context.Background(), policy.PolicyID, policy.Revision, store.AccessPolicyUpdate{Rules: &rules})
+	if err != nil {
+		t.Fatalf("remove approve policy: %v", err)
 	}
-	if other.Watching {
-		t.Fatal("ungranted workspace must not report a watching phone")
+	if audience("ws-1").Watching {
+		t.Fatal("revoked approve scope must remove the audience")
+	}
+	rules[0].Scopes = []string{"read", "approve"}
+	if _, err := environment.server.store.UpdateAccessPolicy(context.Background(), policy.PolicyID, updated.Revision, store.AccessPolicyUpdate{Rules: &rules}); err != nil {
+		t.Fatalf("restore approve policy: %v", err)
+	}
+	if !audience("ws-1").Watching {
+		t.Fatal("restored approve policy must restore the audience without polling")
+	}
+	if err := environment.server.store.RevokeMobileDevice(context.Background(), phone.MobileDeviceID, nowUTC()); err != nil {
+		t.Fatalf("revoke mobile device: %v", err)
+	}
+	if audience("ws-1").Watching {
+		t.Fatal("revoked mobile device must not count as an audience")
+	}
+}
+
+func TestInteractionStoreAcceptsOneDayTTL(t *testing.T) {
+	store := NewInteractionStore(time.Minute)
+	now := nowUTC()
+	store.SetTTL(24*time.Hour, now)
+	if got := store.TTL(); got != 24*time.Hour {
+		t.Fatalf("TTL after one-day update=%v; want 24h", got)
+	}
+	store.SetTTL(24*time.Hour+time.Second, now)
+	if got := store.TTL(); got != 24*time.Hour {
+		t.Fatalf("TTL above one day changed the cap to %v; want 24h", got)
 	}
 }
 

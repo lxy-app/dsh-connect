@@ -519,8 +519,8 @@ func TestAdminM4Schemas(t *testing.T) {
 		if err := json.Unmarshal(schema.Definitions[definition].Properties["ttlSeconds"], &ttl); err != nil {
 			t.Fatalf("decode %s ttlSeconds: %v", definition, err)
 		}
-		if ttl.Type != "integer" || ttl.Minimum != 30 || ttl.Maximum != 600 {
-			t.Errorf("%s ttlSeconds must be an integer from 30 through 600, got %+v", definition, ttl)
+		if ttl.Type != "integer" || ttl.Minimum != 30 || ttl.Maximum != 86400 {
+			t.Errorf("%s ttlSeconds must be an integer from 30 through 86400, got %+v", definition, ttl)
 		}
 		var revision struct {
 			Type    string `json:"type"`

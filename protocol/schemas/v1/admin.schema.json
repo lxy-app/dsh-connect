@@ -700,8 +700,8 @@
         "ttlSeconds": {
           "type": "integer",
           "minimum": 30,
-          "maximum": 600,
-          "description": "Maximum time a remote interaction remains answerable, from 30 through 600 seconds."
+          "maximum": 86400,
+          "description": "Maximum time a remote interaction remains answerable, from 30 through 86400 seconds (one day)."
         },
         "revision": {
           "type": "integer",
@@ -720,7 +720,7 @@
       "required": ["revision"],
       "properties": {
         "remoteEnabled": {"type": "boolean"},
-        "ttlSeconds": {"type": "integer", "minimum": 30, "maximum": 600},
+        "ttlSeconds": {"type": "integer", "minimum": 30, "maximum": 86400},
         "revision": {"type": "integer", "format": "int64", "minimum": 1}
       },
       "additionalProperties": false

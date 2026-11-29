@@ -10,8 +10,9 @@ info:
     session.follow(cursor,followId). Successful App follows are cleaned up with
     session.unfollow(sessionId,followId). Authenticated Connectors may also send
     desktop-scoped `request` envelopes (pair.updateGrants / interaction.audience);
-    Server answers with `result` or `error` using the same requestId. Server never
-    reads DSH session files.
+    `interaction.audience.watching` denotes an authorized active mobile device,
+    not foreground polling. Server answers with `result` or `error` using the
+    same requestId. Server never reads DSH session files.
 defaultContentType: application/json
 servers:
   local:

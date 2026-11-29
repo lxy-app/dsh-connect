@@ -67,14 +67,52 @@ test('Desktop grant editor supports bounded search, selected-only review and glo
   assert.match(source, /!grantDirty \|\| !grantSelectionValid/);
 });
 
-test('Desktop pending interactions expose a local handoff button, not an approval decision', async () => {
+test('Desktop panel shows the shared pending card and sends an explicit Owner decision', async () => {
   const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
   assert.match(source, /call\(ctx, 'interaction\.pending'\)/);
+  assert.match(source, /call\(ctx, 'interaction\.decide', \{/);
   assert.match(source, /call\(ctx, 'interaction\.takeover', \{ interactionId \}\)/);
   assert.match(source, /pendingInteractions\.map\(\(item\) =>/);
-  assert.match(source, /onClick: \(\) => takeOver\(item\.interactionId\)/);
-  assert.match(source, /此操作本身不会批准工具调用/);
-  assert.doesNotMatch(source, /call\(ctx, 'interaction\.respond'/);
+  assert.match(source, /onClick: \(\) => decide\(item, 'allow-once'\)/);
+  assert.match(source, /onClick: \(\) => decide\(item, 'reject'\)/);
+  assert.match(source, /item\.questions\?\.map\(\(question\) =>/);
+});
+
+test('Session dock registers a list entry and filters one Host session before rendering or deciding', async () => {
+  const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
+  const dock = source.split('function SessionApprovalDock')[1]?.split('function Connector(')[0];
+  assert.ok(dock, 'session-scoped dock must exist');
+  assert.match(source, /ctx\.slots\.inject\('conversation\.input\.dock'/);
+  assert.match(source, /name: 'conversation\.input\.dock', id: 'dsh-connect-approval', order: 5/);
+  assert.doesNotMatch(source, /name: 'conversation\.input\.dock', key:/);
+  assert.match(dock, /item\.sessionId === sessionId/);
+  assert.match(dock, /snapshot\.sessionId === sessionId \? snapshot\.items : \[\]/);
+  assert.match(dock, /activeSession\.current !== sessionId/);
+  assert.match(source, /h\(SessionApprovalDock, \{ key: sessionId, ctx, t, sessionId \}\)/);
+  assert.match(dock, /request !== generation/);
+  assert.match(dock, /inflightDecision\.current = item\.interactionId/);
+  assert.match(dock, /remote-access\/denied/);
+  assert.match(dock, /accessDenied\.current = true/);
+  assert.match(dock, /setFetchError\(null\)/);
+  assert.match(dock, /uncertainIds\.current\.has\(item\.interactionId\)/);
+  assert.match(dock, /!uncertainIds\.current\.has\(item\.interactionId\)/);
+  assert.match(dock, /announcedIds\.current\.has\(item\.interactionId\)/);
+  assert.match(dock, /'aria-live': 'polite'/);
+  assert.match(dock, /h\('fieldset'/);
+  assert.match(dock, /h\('legend'/);
+  assert.match(dock, /'aria-label': `\$\{question\.question\}/);
+  assert.match(source, /max-height:min\(45vh,420px\);overflow-y:auto;overscroll-behavior:contain/);
+  assert.match(dock, /clearInterval\(poll\); clearInterval\(tick\)/);
+  assert.match(dock, /interaction\.decide/);
+  assert.match(dock, /interaction\.takeover/);
+  assert.match(dock, /question\.options\?\.map/);
+  assert.match(dock, /decision === 'allow-once' \? 'decisionAllowed' : 'decisionRejected'/);
+  assert.match(dock, /item\.kind === 'question' \? 'questionAnswered'/);
+  assert.match(dock, /Date\.parse\(item\.expiresAt\) <= Date\.now\(\)/);
+  assert.match(dock, /'aria-busy': busy\?\.sessionId === sessionId/);
+  assert.match(dock, /seconds === 0 \? t\('pendingExpired'\)/);
+  assert.match(dock, /busy\?\.id === item\.interactionId \? t\('deciding'\)/);
+  assert.match(dock, /decisionUnconfirmed/);
 });
 
 test('Background status polling does not erase authorization errors', async () => {

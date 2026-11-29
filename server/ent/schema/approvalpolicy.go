@@ -24,7 +24,7 @@ func (ApprovalPolicy) Fields() []ent.Field {
 		field.Int("ttl_seconds").
 			Default(600).
 			Min(30).
-			Max(600),
+			Max(86400),
 		field.Int64("revision").
 			Default(1),
 		field.Time("created_at").

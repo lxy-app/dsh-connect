@@ -17,7 +17,7 @@
 - `session.preset.get` 先校验 Session 的 read 权限与真实 workspace 归属，再读取 `projections({sessionId}, signal)`；仅 sequenced 的 `standard|cordis` 返回 ready，迁移、缺失或未知值返回 unknown，null 返回 not_found。查询不创建/修改 Session、不 resolve Agent、不改桌面默认。
 - follow opening snapshot、持久事件去重/空洞检测、assistant stream 独立坐标；移动端 follow 使用 `compact` 省略大快照，assistant stream 归一化为 `start/delta/end` 文本增量；最后一个 App 事件连接关闭后显式 unfollow。
 - 插件卸载/断连时取消 Host 调用和旧 follow；恢复以 DSH snapshot 为准。
-- 通过同一条已认证出站 WSS 发送 `request` 信封：`pair.updateGrants` 更新桌面自身授权范围，`interaction.audience` 查询具备用户级 `approve` 权限且正在轮询的手机。
+- 通过同一条已认证出站 WSS 发送 `request` 信封：`pair.updateGrants` 更新桌面自身授权范围，`interaction.audience` 查询当前有无具备用户级 `approve` 权限的 active 手机（旧 Server 仍按“正在轮询”判定）。
 
 ## 安全边界
 
@@ -25,12 +25,13 @@
 - 工作区不默认全选；面板默认只选择 `read`，`prompt/cancel` 需显式开启。
 - 创建会话也要求 `prompt` scope。
 - 不支持任意 `cwd`、任意 Shell 或远程关闭审批。附件只接受会话中明确声明的交付文件：手机仅持有不透明 id，Connector 校验工作区边界、敏感名单、符号链接与声明基线后通过 Host `workspaceFiles` 读取，不提供任意路径读盘。正文 Markdown 图片只在目标路径与同轮声明精确匹配时改写为 `dsh-attachment://<id>`；普通链接、同名文件和歧义重复声明不做猜测，也不修改 DSH Session Log。
-- 远程审批/提问使用 `prepend` 注册 `approval/request` 与 `user-questions/request` answerer，并先向 Server 查询 `interaction.audience`：只有“有 `approve` 的手机正在轮询”时，手机才接管这次请求。
-- 手机接管时先不启动桌面审批链，手机独占一个窗口（`DSH_CONNECT_INTERACTION_GRACE_MS`，默认 60 秒，可设 1000–600000 毫秒）；Server 的 `interaction.audience.ttlMs` 会减去 1 秒传输裕量并限制实际窗口。`interaction.request.expiresAt` 即可答/移交截止，不再额外加 5 秒；窗口内作答则桌面不会弹卡。窗口结束或断线时先结束本地手机可答状态、撤回手机副本，再调用 `next()` 交给桌面原生审批链；Server 管理员中途收紧 TTL 时可提前使手机副本失效。
-- 没有手机在轮询时直接走桌面原生链，手机不会收到无法处理的副本。
+- 远程审批/提问使用 `prepend` 注册 `approval/request` 与 `user-questions/request` answerer，先查询 Server `interaction.audience`：新版 Server 在有获授权 active 手机时转发请求，不以 App 是否保持前台/最近轮询为准；旧 Server 的 `watching` 查询沿用旧行为，因而未升级 Server 时仍可能无法跨端展示。
+- 同一条 pending 请求可在手机会话页、桌面 DSH 对应会话的 `conversation.input.dock` 和桌面 Connector 面板同时展示。桌面会话内卡严格按 Slot 提供的 `sessionId` 筛选：切换会话会重挂载，不闪现其他会话的卡，按 2 秒轮询更新；新卡到达时仅播报一次读屏提示，倒计时不持续播报。它是 composer 上方可滚动的**内嵌共享卡，不是原生模态弹窗**；加载失败暂停本页决定，Owner-only RPC 拒绝则隐藏卡，结果不确定时持续标为待确认且不盲目重试。该 Slot 注册独立 id `dsh-connect-approval`（order 5），不覆盖 DSH 自身答复器。Owner 可在任一桌面入口直接“允许一次”“拒绝”或回答问题（多选/自定义按 DSH 校验），通过 owner-only `interaction.decide` RPC 与手机 `interaction.respond` 争夺 Connector 同一待处理状态，只有第一个有效决定生效；迟到的一端被拒绝。桌面“转到 DSH 会话处理”仍先撤销手机副本，再启动 Host 原生答复链，按钮本身不批准。
+- 新版 Server 的 `interaction.audience.ttlMs` 是窗口权威值，Connector 减去 1 秒传输裕量后作为 `interaction.request.expiresAt`，**不再被默认 60 秒 grace 截短**。Admin 的 Server TTL 默认 600 秒、可设 30–86400 秒；已存在的卡片不因配置变化延长。仅在 Server 不提供 TTL 时，`DSH_CONNECT_INTERACTION_GRACE_MS` 作为旧版回退窗口（默认 60 秒，可设 1000–86400000 毫秒，旧版无 TTL hint 时最多 6 秒）。窗口结束或断线时撤回手机副本，再调用 `next()` 交给桌面原生答复链；中途收紧 Server TTL 可提前使手机副本失效。
+- 没有符合授权条件的手机时直接走桌面原生链，手机不会收到无法处理的副本。
 - 桌面授权可在面板中随时收窄或放宽：保存后 Connector 立即按新范围重建 Host 策略，后续指令（包括已授权手机发起的指令）都按新范围校验，无需重新配对，也不删除 DSH 本地会话。被收窄掉的手机权限需要重新申请并再次由桌面确认。若旧设备记录缺少 `approve`，在“桌面授权范围”中勾选“远程审批”并保存即可；随后需在手机上重新申请包含“远程审批”的访问授权并由桌面确认。未授权时 Connector 不转发任何审批，桌面链保持原样。
 - 只有同时具备 `approve` scope 且会话所属工作区已授权时才转发；Server 侧还要求手机 grant 含 `approve`，形成双重校验。撤回、离线、无答案都不会伪造批准。
-- 手机是否“在场”由 Server 的轮询时间戳判断（10 秒窗口）；App 在前台每 2 秒轮询一次并在回到前台时立即刷新。
+- 手机 App 前台每 2 秒轮询并在回到前台时立即刷新；新版 Server 对新请求的转发资格由授权及 active 状态决定，手机是否前台只影响发现和刷新延迟，不影响桌面审批卡生成。当前未实现 APNs/FCM 推送；手机在后台时不保证及时看到请求。
 - Server/Connector 不直接读写 DSH Session Log 文件。
 - 模型切换不调用会保存部署默认值的 `sessionController.selectModel`，不调用 `agentDefaultModel.saveSelection`，也不通过读改写恢复默认值；只追加当前 Session 的 `model/selection` 事件。
 - 设备令牌不会通过状态 RPC 返回。P0 本地状态文件权限为 `0600`；生产版本仍应接入系统 Keychain/Keystore 或 DSH secret store。
@@ -100,6 +101,9 @@ Host `ctx.provide('dshConnectConnector')` 供 Host 内集成使用，Web 面板�
 | `pair.cancel` | 取消待确认配对 |
 | `connection.connect` | 使用已配对凭据重连 |
 | `connection.disconnect` | 主动断开，不删除 DSH 会话 |
+| `interaction.pending` | Owner-only 本地查看待处理审批/问题详情和截止时间 |
+| `interaction.decide` | Owner-only 本地一次性批准、拒绝或回答，争夺同一 pending 状态；无法从手机/Server 调用 |
+| `interaction.takeover` | Owner-only 撤回手机副本后转入 DSH 原生界面，不自动批准 |
 
 ## 调试客户端
 

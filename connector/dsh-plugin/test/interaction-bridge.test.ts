@@ -156,7 +156,7 @@ test('a phone decision wins before desktop takeover and cannot be replayed', asy
   assert.equal(transport.sent.find((message) => message.kind === 'interaction.resolved')?.data?.resolution, 'remote');
 });
 
-test('default phone window is sixty seconds and its advertised deadline matches handoff', async () => {
+test('Server TTL determines pending window instead of the local 60s legacy grace', async () => {
   const { bridge, cordis, transport } = build();
   const result = cordis.fire('approval/request', approvalRequest(), () => Promise.resolve('rejected')) as Promise<string>;
   await tick();
@@ -164,9 +164,27 @@ test('default phone window is sixty seconds and its advertised deadline matches 
   assert.ok(request?.data);
   const created = Date.parse(String(request.data.createdAt));
   const deadline = Date.parse(String(request.data.expiresAt));
-  assert.equal(deadline - created, 60_000);
+  assert.equal(deadline - created, 599_000);
   bridge.respond({ interactionId: String(request.data.interactionId), kind: 'approval', decision: 'reject' });
   assert.equal(await result, 'rejected');
+});
+
+test('one-day Server TTL is accepted with one second reserved for transit', async () => {
+  const { bridge, cordis, transport } = build(['read', 'approve'], { graceMs: 86_400_000, ttlMs: 86_400_000 });
+  const result = cordis.fire('approval/request', approvalRequest(), () => Promise.resolve('rejected')) as Promise<string>;
+  await tick();
+  const request = transport.sent.find((message) => message.kind === 'interaction.request');
+  assert.ok(request?.data);
+  assert.equal(Date.parse(String(request.data.expiresAt)) - Date.parse(String(request.data.createdAt)), 86_399_000);
+  bridge.respond({ interactionId: String(request.data.interactionId), kind: 'approval', decision: 'reject' });
+  assert.equal(await result, 'rejected');
+});
+
+test('Server TTL above one day fails closed to the desktop chain', async () => {
+  const { cordis, transport } = build(['read', 'approve'], { graceMs: 86_400_000, ttlMs: 86_400_001 });
+  const result = await cordis.fire('approval/request', approvalRequest(), () => Promise.resolve('rejected'));
+  assert.equal(result, 'rejected');
+  assert.equal(transport.sent.some((message) => message.kind === 'interaction.request'), false);
 });
 
 test('Server TTL caps the phone window, and the connector rejects a late answer before handoff', async () => {
@@ -216,8 +234,8 @@ test('a watching phone answers without starting the desktop prompt', async () =>
   assert.equal(resolved?.data?.resolution, 'remote');
 });
 
-test('the desktop takes over after the grace and the phone copy is withdrawn first', async () => {
-  const { bridge, cordis, transport } = build(['read', 'approve'], { watching: true, graceMs: 300 });
+test('the desktop takes over after the Server TTL margin and the phone copy is withdrawn first', async () => {
+  const { bridge, cordis, transport } = build(['read', 'approve'], { watching: true, ttlMs: 1_300 });
   let desktopCalled = 0;
   const result = cordis.fire('approval/request', approvalRequest(), () => {
     desktopCalled += 1;
@@ -405,8 +423,58 @@ test('an idle phone reports why the prompt stayed on the desktop', async () => {
   assert.equal(state.audienceCalls, 1);
   assert.equal(transport.sent.length, 0);
   assert.equal(logs.length, 1);
-  assert.match(logs[0] ?? '', /reason=no-watching-phone/);
+  assert.match(logs[0] ?? '', /reason=no-authorized-phone/);
   assert.match(logs[0] ?? '', /tool=bash/);
+});
+
+test('desktop directly decides while phone remains eligible; late phone decision cannot overwrite it', async () => {
+  const { bridge, cordis, transport } = build();
+  let nativePrompt = 0;
+  const result = cordis.fire('approval/request', approvalRequest(), () => {
+    nativePrompt += 1;
+    return Promise.resolve('rejected');
+  }) as Promise<string>;
+  await tick();
+  const pending = bridge.pendingForDesktop()[0];
+  assert.ok(pending);
+  assert.equal(pending.reason, 'Restart Chrome');
+  assert.deepEqual(bridge.decideOnDesktop({ interactionId: pending.interactionId, kind: 'approval', decision: 'allow-once' }), {
+    accepted: true, interactionId: pending.interactionId,
+  });
+  assert.equal(await result, 'allowed-once');
+  assert.equal(nativePrompt, 0);
+  assert.equal(transport.sent.find((event) => event.kind === 'interaction.resolved')?.data?.resolution, 'desktop');
+  assert.throws(() => bridge.respond({ interactionId: pending.interactionId, kind: 'approval', decision: 'reject' }), /no longer pending/);
+});
+
+test('phone wins over desktop direct decision without opening native prompt', async () => {
+  const { bridge, cordis } = build();
+  let nativePrompt = 0;
+  const result = cordis.fire('approval/request', approvalRequest(), () => {
+    nativePrompt += 1;
+    return Promise.resolve('rejected');
+  }) as Promise<string>;
+  await tick();
+  const interactionId = String(bridge.pendingForDesktop()[0]?.interactionId);
+  bridge.respond({ interactionId, kind: 'approval', decision: 'reject' });
+  assert.throws(() => bridge.decideOnDesktop({ interactionId, kind: 'approval', decision: 'allow-once' }), /no longer pending/);
+  assert.equal(await result, 'rejected');
+  assert.equal(nativePrompt, 0);
+});
+
+test('desktop question answer reuses selection validation and closes phone copy', async () => {
+  const { bridge, cordis, transport } = build();
+  const result = cordis.fire('user-questions/request', {
+    agent: { id: 'sess-1' }, questions: [{ id: 'q', question: 'Choose?', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true }],
+  }, () => Promise.resolve({ answers: [] })) as Promise<{ answers: { id: string; selected: string[]; custom?: string }[] }>;
+  await tick();
+  const pending = bridge.pendingForDesktop()[0];
+  assert.equal(pending?.questions?.[0]?.question, 'Choose?');
+  assert.ok(pending);
+  assert.throws(() => bridge.decideOnDesktop({ interactionId: pending.interactionId, kind: 'question', answers: [{ id: 'q', selected: ['X'] }] }), /not offered/);
+  bridge.decideOnDesktop({ interactionId: pending.interactionId, kind: 'question', answers: [{ id: 'q', selected: ['A', 'B'], custom: 'detail' }] });
+  assert.deepEqual(await result, { answers: [{ id: 'q', selected: ['A', 'B'], custom: 'detail' }] });
+  assert.equal(transport.sent.find((event) => event.kind === 'interaction.resolved')?.data?.resolution, 'desktop');
 });
 
 test('a relayed prompt logs nothing because the phone owns it', async () => {

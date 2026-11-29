@@ -22,7 +22,7 @@ import { File } from 'expo-file-system';
 
 import { AdaptivePage } from '@/components/adaptive-page';
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
-import { InteractionCard } from '@/features/interactions/interaction-card';
+import { SessionInteractionLayer } from '@shared/components/session-interaction-layer';
 import { ModelSheet } from '@/features/session/model-sheet';
 import { MoreOptionsSheet } from '@/features/session/more-options-sheet';
 import { usePickedAttachmentCache } from '@/features/session/use-picked-attachment-cache';
@@ -40,6 +40,7 @@ import { useAgentPreset } from '@shared/hooks/use-agent-preset';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
+import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
 import { useResponsiveLayout } from '@shared/hooks/use-responsive-layout';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
@@ -358,7 +359,7 @@ function ChatScreenContent() {
     setMoreOptionsOpen(true);
     void refreshModel();
   }, [refreshModel]);
-  const sessionInteractions = interactions.filter((item) => item.sessionId === sessionId);
+  const sessionInteractions = interactions.filter((item) => interactionBelongsToSession(item, { sessionId, deviceId, workspaceId }));
 
   const loadLatest = useCallback(
     async (mode: 'initial' | 'refresh' | 'silent' = 'silent') => {
@@ -1210,21 +1211,18 @@ function ChatScreenContent() {
         ) : null}
       </ScrollView>
 
-      {sessionInteractions.length > 0 ? (
-        <View>
-          {sessionInteractions.map((interaction) => (
-            <InteractionCard
-              key={interaction.interactionId}
-              interaction={interaction}
-              busy={busyId === interaction.interactionId}
-              feedback={feedback[interaction.interactionId]}
-              onDecision={(decision) => {
-                void decide(interaction, decision);
-              }}
-            />
-          ))}
-        </View>
-      ) : null}
+      <SessionInteractionLayer
+        sessionKey={playbackScope}
+        interactions={sessionInteractions}
+        feedback={feedback}
+        busyId={busyId}
+        colors={theme}
+        bottomInset={insets.bottom}
+        keyboardBehavior="padding"
+        expanded={layout.isExpanded}
+        sheetMaxWidth={layout.sheetMaxWidth}
+        onDecision={decide}
+      />
 
       {canPrompt ? (
         <View

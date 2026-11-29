@@ -15,7 +15,7 @@ Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DS
 
 ## 远程审批/提问 v1
 
-DSH 的 `approval/request` 与 `user-questions/request` 都是一次性 waterfall。Connector 以 `prepend` 注册 answerer；有获授权且正在轮询的手机时暂不调用桌面链的 `next()`，保持单端可答。
+DSH 的 `approval/request` 与 `user-questions/request` 都是一次性 waterfall。Connector 以 `prepend` 注册 answerer；有有效手机授权时向 Server 投递同一条待处理请求，手机对应会话页、桌面 DSH 对应会话页（会话级 `conversation.input.dock`）与桌面 Connector 面板均可展示并提交决定，但只有 Connector 当前 pending 能将结果返回 Host。DSH 原生桌面答复器在此期间不启动，避免形成绕过仲裁的第二份可答请求。
 
 ```text
 Connector event  kind=interaction.request  data=InteractionRequestData
@@ -25,12 +25,12 @@ App REST         GET  /v1/mobile/interactions
 App REST         POST /v1/mobile/interactions/{interactionId}/decision
 ```
 
-- 转发前 Connector 通过 `interaction.audience`（桌面 Connector 的 request 信封）确认是否有具备用户级 `approve` 权限的手机在轮询；响应为 `{watching:boolean, ttlMs?:number}`，其中 `ttlMs` 是 Server 当前审批有效期上限，供 Connector 留出 1 秒传输裕量后限制手机窗口。旧 Server 若未返回 `ttlMs`，Connector 退回至不超过 6 秒的旧窗口；没有手机时直接走桌面原生链，不下发手机副本。
+- 转发前 Connector 通过 `interaction.audience`（桌面 Connector 的 request 信封）确认该工作区是否存在具备有效 `approve` 授权的活跃手机设备；v1 响应保持 `{watching:boolean, ttlMs?:number}`，其中 `watching` 表示授权可投递，**不要求手机最近几秒处于前台或轮询**。`ttlMs` 是 Server 当前审批有效期上限，Connector 预留 1 秒传输裕量；旧 Server 仍以最近轮询判定 `watching`，且未返回 `ttlMs` 时退回不超过 6 秒的旧窗口。无有效手机授权时直接走桌面原生链，不下发手机副本。
 - `interaction.request` 仍使用标准 `event` 信封与真实 `sessionId`；Server 只存内存待处理表，不落 DSH 文件，Connector 断连或 Server 重启即清空。
 - 用户访问策略与桌面设备授权都必须含 `approve`；Server 在决定时再次校验用户、设备、工作区与 scope。
-- 决定一次有效：Server 先 CAS 预留 `interactionId`，再转发命令；转发失败会释放预留，让桌面或其他手机仍可回答。
+- 手机决定先由 Server 原子预留 `interactionId`，再转发到 Connector；桌面 Owner 本地决定直接抵达 Connector。两端使用 Connector 同一个 pending 原子结束：先到且合法的决定生效，另一端随后提交会被拒绝；Server 发往 Connector 失败时释放预留，不得伪造成功。两端列表可能短暂显示过时卡片，但过时点击不可能使工具调用执行第二次。
 - 审批只接受 `allow-once`/`reject`；提问答案必须匹配题目 id、选项集合与单选/多选约束。
-- 手机在场时独占窗口（`DSH_CONNECT_INTERACTION_GRACE_MS`，默认 60 秒，配置范围 1000–600000 毫秒）；`interaction.request.expiresAt` 等于 Connector 的实际截止/移交时刻，而非比移交再晚 5 秒。Server 可能因管理员中途收紧 TTL 而提前使卡片失效，最终判定仍由 Server 决策校验负责。窗口结束、Connector 断线或桌面所有者主动接管时，先将该请求移出手机可答集合并下发 `interaction.resolved(desktop)`，再调用原桌面审批链；断线下发可能失败，Server 已断开该设备时移除手机副本。
+- 现行 Server 的审批 TTL（默认 600 秒、可设 30–86400 秒）决定共享卡的有效期，Connector 留出 1 秒传输裕量；`interaction.request.expiresAt` 为 Connector 的实际截止与移交时刻，Admin 缩短 TTL 会立即收紧 Server 侧已有卡片，提高 TTL 不延长已有卡片。`DSH_CONNECT_INTERACTION_GRACE_MS` 仅用于旧 Server 未提供 TTL 的兼容路径，不再限制现行 Server 的共享卡。截止未答、Connector 断线或桌面所有者主动转交原生卡时，Connector 先删除共享 pending 并下发 `interaction.resolved(desktop)`，然后调用原桌面审批链；断线下发可能失败，但 Server 断开该设备后会移除手机副本。
 - 超时、撤回或协议错误失败关闭，不伪造批准。
 
 ## Create / Prompt / Model Selection 幂等边界

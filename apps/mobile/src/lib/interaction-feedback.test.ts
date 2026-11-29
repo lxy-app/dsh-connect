@@ -6,7 +6,9 @@ import {
   feedbackForDecisionError,
   feedbackForMissing,
   feedbackRetentionUntil,
+  interactionBelongsToSession,
   interactionFeedbackText,
+  interactionPendingText,
   remainingInteractionSeconds,
 } from '@shared/lib/interaction-feedback';
 import type { MobileInteraction } from '@shared/types/mobile';
@@ -22,6 +24,23 @@ test('countdown uses absolute server deadline including resume and last ten seco
   assert.equal(remainingInteractionSeconds(deadline, at(0)), 0);
   assert.equal(remainingInteractionSeconds(deadline, at(-8)), 0);
   assert.equal(remainingInteractionSeconds('not-a-date', at(45)), 0);
+});
+
+test('shared pending copy does not advertise a phone-exclusive handoff window', () => {
+  assert.match(interactionPendingText(45), /手机或桌面处理/);
+  assert.match(interactionPendingText(9), /即将到期/);
+  assert.match(interactionPendingText(0), /此卡已到期/);
+  assert.match(interactionFeedbackText('decided'), /其他设备处理/);
+});
+
+test('session cards require desktop, workspace and session identity together', () => {
+  const card = { ...interaction, deviceId: 'desktop-one', workspaceId: 'workspace-one', sessionId: 'same-id' } as MobileInteraction;
+  const address = { deviceId: 'desktop-one', workspaceId: 'workspace-one', sessionId: 'same-id' };
+  assert.equal(interactionBelongsToSession(card, address), true);
+  assert.equal(interactionBelongsToSession(card, { ...address, deviceId: 'desktop-two' }), false);
+  assert.equal(interactionBelongsToSession(card, { ...address, workspaceId: 'workspace-two' }), false);
+  assert.equal(interactionBelongsToSession(card, { ...address, sessionId: 'other-id' }), false);
+  assert.equal(interactionBelongsToSession(card, { ...address, deviceId: '' }), false);
 });
 
 test('actionable badge excludes expired and submitting items', () => {

@@ -67,12 +67,12 @@ func TestUpdateApprovalPolicyPartialFieldsAndRevision(t *testing.T) {
 		t.Fatalf("update timestamps created=%+v updated=%+v", created, updated)
 	}
 
-	ttl = 300
+	ttl = 86400
 	updated, err = persistent.UpdateApprovalPolicy(ctx, updated.Revision, store.ApprovalPolicyUpdate{TTLSeconds: &ttl})
 	if err != nil {
 		t.Fatalf("partially update approval policy: %v", err)
 	}
-	if updated.RemoteEnabled || updated.TTLSeconds != 300 || updated.Revision != 3 {
+	if updated.RemoteEnabled || updated.TTLSeconds != 86400 || updated.Revision != 3 {
 		t.Fatalf("partial update did not preserve remoteEnabled: %+v", updated)
 	}
 

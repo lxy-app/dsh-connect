@@ -71,7 +71,7 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
     createdPolicies: [],
     approvalPolicy: {
       remoteEnabled: true,
-      ttlSeconds: 120,
+      ttlSeconds: 600,
       revision: 4,
       createdAt: '2026-01-01T00:00:00Z',
       updatedAt: '2026-01-01T00:00:00Z',
@@ -344,13 +344,16 @@ test('saves approval policy with revision and refreshes the remote switch', asyn
   await expect(page.getByText('移动端待接入', { exact: true })).toBeVisible();
 
   await page.getByRole('switch', { name: '远程审批' }).click();
-  await page.getByRole('spinbutton', { name: '审批 TTL（秒）' }).fill('300');
+  const ttlInput = page.getByRole('spinbutton', { name: '审批 TTL（秒）' });
+  await ttlInput.click();
+  await ttlInput.press('ControlOrMeta+A');
+  await ttlInput.pressSequentially('86400');
   await page.getByRole('button', { name: '保存审批策略' }).click();
 
   await expect.poll(() => scenario.approvalPolicyPatches.length).toBe(1);
-  expect(scenario.approvalPolicyPatches).toEqual([{ remoteEnabled: false, ttlSeconds: 300, revision: 4 }]);
+  expect(scenario.approvalPolicyPatches).toEqual([{ remoteEnabled: false, ttlSeconds: 86400, revision: 4 }]);
   await expect(page.getByRole('switch', { name: '远程审批' })).not.toBeChecked();
-  await expect(page.getByRole('spinbutton', { name: '审批 TTL（秒）' })).toHaveValue('300');
+  await expect(page.getByRole('spinbutton', { name: '审批 TTL（秒）' })).toHaveValue('86400');
   expect(scenario.unexpectedRequests).toEqual([]);
 });
 

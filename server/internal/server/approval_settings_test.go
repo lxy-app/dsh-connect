@@ -115,9 +115,8 @@ func TestRemoteApprovalDisabledFullChain(t *testing.T) {
 		}
 		return response.Watching
 	}
-	listInteractions(t, environment, phone)
 	if !audience() {
-		t.Fatal("enabled phone poll should create an interaction audience")
+		t.Fatal("enabled authorized phone should create an interaction audience without polling")
 	}
 	now := nowUTC()
 	writeTestFrame(t, connector.connection, interactionEvent(t, connector.deviceID, "sess-1", protocol.InteractionRequestData{
@@ -140,12 +139,6 @@ func TestRemoteApprovalDisabledFullChain(t *testing.T) {
 	}
 	if pending := listInteractions(t, environment, phone); len(pending.Interactions) != 0 {
 		t.Fatalf("disabled mobile list=%+v; want empty", pending.Interactions)
-	}
-	environment.server.interactions.mu.Lock()
-	_, sawPoll := environment.server.interactions.lastPoll[phone.MobileDeviceID]
-	environment.server.interactions.mu.Unlock()
-	if sawPoll {
-		t.Fatal("disabled mobile list recorded SawPoll or retained stale presence")
 	}
 	if audience() {
 		t.Fatal("disabled policy must force Connector audience false")
@@ -179,12 +172,8 @@ func TestRemoteApprovalDisabledFullChain(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("re-enable policy status=%d body=%s", status, body)
 	}
-	if audience() {
-		t.Fatal("re-enabling must not resurrect pre-disable or disabled-list polling presence")
-	}
-	listInteractions(t, environment, phone)
 	if !audience() {
-		t.Fatal("a fresh post-enable mobile poll should restore the audience")
+		t.Fatal("re-enabling must restore the authorized phone audience without polling")
 	}
 }
 
@@ -266,7 +255,7 @@ func TestAdminApprovalPolicyValidationAndRevision(t *testing.T) {
 	for _, payload := range []map[string]any{
 		{"remoteEnabled": false},
 		{"revision": 1, "ttlSeconds": 29},
-		{"revision": 1, "ttlSeconds": 601},
+		{"revision": 1, "ttlSeconds": 86401},
 		{"revision": 1, "unknown": true},
 	} {
 		status, body = testRequest(t, http.MethodPatch, url, ownerToken, payload)
@@ -275,19 +264,19 @@ func TestAdminApprovalPolicyValidationAndRevision(t *testing.T) {
 	status, body = testRequest(t, http.MethodPatch, url, ownerToken, map[string]any{"revision": 2, "remoteEnabled": false})
 	assertErrorResponse(t, status, body, http.StatusConflict, protocol.CodeConflict)
 
-	status, body = testRequest(t, http.MethodPatch, url, ownerToken, map[string]any{"revision": 1, "ttlSeconds": 60})
+	status, body = testRequest(t, http.MethodPatch, url, ownerToken, map[string]any{"revision": 1, "ttlSeconds": 86400})
 	if status != http.StatusOK {
 		t.Fatalf("valid policy update status=%d body=%s", status, body)
 	}
 	decodeTestJSON(t, body, &policy)
-	if !policy.RemoteEnabled || policy.TTLSeconds != 60 || policy.Revision != 2 {
+	if !policy.RemoteEnabled || policy.TTLSeconds != 86400 || policy.Revision != 2 {
 		t.Fatalf("updated approval policy=%+v", policy)
 	}
 	status, body = testRequest(t, http.MethodPatch, url, ownerToken, map[string]any{"revision": 1, "remoteEnabled": false})
 	assertErrorResponse(t, status, body, http.StatusConflict, protocol.CodeConflict)
 	status, body = testRequest(t, http.MethodGet, url, ownerToken, nil)
 	decodeTestJSON(t, body, &policy)
-	if !policy.RemoteEnabled || policy.TTLSeconds != 60 || policy.Revision != 2 {
+	if !policy.RemoteEnabled || policy.TTLSeconds != 86400 || policy.Revision != 2 {
 		t.Fatalf("stale update changed policy=%+v", policy)
 	}
 }
@@ -441,7 +430,7 @@ func TestAdminRuntimeSettingsAreExactAndNonSecret(t *testing.T) {
 func TestServerLoadsPersistedApprovalPolicy(t *testing.T) {
 	environment := newTestEnvironment(t)
 	enabled := false
-	ttl := 60
+	ttl := 86400
 	if _, err := environment.server.store.UpdateApprovalPolicy(context.Background(), 1, store.ApprovalPolicyUpdate{
 		RemoteEnabled: &enabled, TTLSeconds: &ttl,
 	}); err != nil {
@@ -462,7 +451,7 @@ func TestServerLoadsPersistedApprovalPolicy(t *testing.T) {
 	restarted.interactions.mu.Lock()
 	loadedTTL := restarted.interactions.ttl
 	restarted.interactions.mu.Unlock()
-	if loadedTTL != time.Minute {
-		t.Fatalf("Server.New loaded TTL=%s; want 1m", loadedTTL)
+	if loadedTTL != 24*time.Hour {
+		t.Fatalf("Server.New loaded TTL=%s; want 24h", loadedTTL)
 	}
 }

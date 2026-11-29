@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ActionButton } from '@/components/action-button';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
-import { interactionFeedbackText, remainingInteractionSeconds, type InteractionFeedback } from '@shared/lib/interaction-feedback';
+import { interactionFeedbackText, interactionPendingText, remainingInteractionSeconds, type InteractionFeedback } from '@shared/lib/interaction-feedback';
 import type { MobileInteraction, MobileInteractionAnswer } from '@shared/types/mobile';
 
 type InteractionCardProps = {
@@ -32,8 +32,7 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
   const statusText = feedback ? interactionFeedbackText(feedback)
     : busy ? '正在提交…'
     : now === 0 ? '正在核对截止时间…'
-    : seconds === 0 ? '手机处理时间已到，请在桌面继续处理'
-    : `剩余 ${seconds} 秒${seconds <= 10 ? ' · 即将转桌面' : ' · 到期后请在桌面处理'}`;
+    : interactionPendingText(seconds);
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const [custom, setCustom] = useState<Record<string, string>>({});
   const questions = interaction.questions ?? [];

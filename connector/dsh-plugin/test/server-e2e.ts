@@ -240,13 +240,9 @@ async function main(): Promise<void> {
     assert.ok(desktopAccess.availableScopes.includes('prompt'));
     assert.ok(desktopAccess.availableScopes.includes('approve'));
 
-    // A real Server audience check requires a recent, authorized phone poll.
-    // The Host's approval waterfall then pauses at Connector until the phone
-    // posts its one-shot decision through Server back to the same Host request.
-    const beforeApproval = await mobileRequest<{ readonly interactions: readonly unknown[] }>(
-      '/v1/mobile/interactions', phone.accessToken,
-    );
-    assert.equal(beforeApproval.interactions.length, 0);
+    // An active, authorized phone is eligible even before its first poll. The
+    // Host waterfall waits at Connector while either the local Owner panel or
+    // the phone can decide this one shared request.
     const approval = host.requestApproval();
     type PendingApproval = { readonly interactionId: string; readonly kind: string; readonly sessionId: string;
       readonly createdAt: string; readonly expiresAt: string };
@@ -259,10 +255,10 @@ async function main(): Promise<void> {
       if (pendingApproval) break;
       await delay(20);
     }
-    assert.ok(pendingApproval, 'an authorized watching phone must receive the Host approval');
+    assert.ok(pendingApproval, 'an authorized phone must receive the Host approval without a prior poll');
     assert.equal(pendingApproval.sessionId, existingSessionId);
-    assert.equal(Date.parse(pendingApproval.expiresAt) - Date.parse(pendingApproval.createdAt), 60_000);
-    assert.equal(host.approvalDesktopCalls, 0, 'desktop waterfall must not start while phone owns the request');
+    assert.equal(Date.parse(pendingApproval.expiresAt) - Date.parse(pendingApproval.createdAt), 599_000);
+    assert.equal(host.approvalDesktopCalls, 0, 'native desktop waterfall must not bypass shared arbitration');
     const approvalDecision = await mobileRequest<{ readonly accepted: boolean; readonly interactionId: string }>(
       `/v1/mobile/interactions/${pendingApproval.interactionId}/decision`, phone.accessToken,
       { method: 'POST', body: { requestId: `approval-e2e-${Date.now()}-${process.pid}`, decision: 'allow-once' } },
@@ -276,6 +272,38 @@ async function main(): Promise<void> {
     );
     assert.ok(!afterApproval.interactions.some((item) => item.interactionId === pendingApproval.interactionId),
       'a consumed interaction must not remain answerable');
+
+    // The same Host seam is also answerable from the desktop Owner panel while
+    // the phone card exists. Desktop victory withdraws the Server copy, and a
+    // late phone decision must never produce a second Host outcome.
+    const desktopApproval = host.requestApproval();
+    let desktopPending: ReturnType<ConnectorRuntime['pendingForDesktop']>[number] | undefined;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      desktopPending = runtime.pendingForDesktop().find((item) => item.kind === 'approval');
+      if (desktopPending) break;
+      await delay(20);
+    }
+    assert.ok(desktopPending, 'Owner panel must see the same pending approval without a phone poll');
+    const sharedId = desktopPending.interactionId;
+    await waitFor(async () => {
+      const list = await mobileRequest<{ readonly interactions: readonly PendingApproval[] }>(
+        '/v1/mobile/interactions', phone.accessToken,
+      );
+      return list.interactions.some((item) => item.interactionId === sharedId);
+    }, 'phone shares pending approval with desktop');
+    assert.equal(runtime.decideOnDesktop({ interactionId: sharedId, kind: 'approval', decision: 'reject' }).accepted, true);
+    assert.equal(await desktopApproval, 'rejected');
+    assert.equal(host.approvalDesktopCalls, 0, 'desktop panel decision must not launch a second native answerer');
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/interactions/${sharedId}/decision`, phone.accessToken,
+      { method: 'POST', body: { requestId: `late-approval-e2e-${Date.now()}-${process.pid}`, decision: 'allow-once' } },
+    ), /interaction_(?:not_found|decided)/);
+    await waitFor(async () => {
+      const list = await mobileRequest<{ readonly interactions: readonly PendingApproval[] }>(
+        '/v1/mobile/interactions', phone.accessToken,
+      );
+      return !list.interactions.some((item) => item.interactionId === sharedId);
+    }, 'desktop decision withdraws phone copy');
     type ModelCatalogResponse = {
       readonly sessionId?: string;
       readonly projectionKind: string;
@@ -495,7 +523,7 @@ async function main(): Promise<void> {
         'mobile model catalog + Session-only selection + model/selection event',
         'device token reconnect',
         'mobile email/password login + user-policy/desktop-grant intersection',
-        'mobile approval: presence → 60s deadline → one-shot decision → Host outcome',
+        'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
         'phone image/file upload → Connector download → Host receipts → attachment-only prompt',
         'present attachment → Host bytes → upload → mobile download + attachment.ready',
@@ -901,9 +929,9 @@ class EventClient {
   }
 }
 
-async function waitFor(predicate: () => boolean, description: string): Promise<void> {
+async function waitFor(predicate: () => boolean | Promise<boolean>, description: string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await delay(50);
   }
   throw new Error(`Timed out waiting for ${description}`);

@@ -140,7 +140,7 @@ export class ConnectorRuntime extends EventEmitter {
     this.#transport.stop();
   }
 
-  /** Whether a phone is watching, and the Server's policy cap on its answer window. */
+  /** Whether any authorized phone can receive this approval, and Server TTL. */
   async interactionAudience(workspaceId: string): Promise<{ watching: boolean; ttlMs?: number }> {
     if (!this.#transport.connected) return { watching: false };
     const result = await this.#callServer('interaction.audience', { workspaceId }, 2_000);
@@ -154,9 +154,15 @@ export class ConnectorRuntime extends EventEmitter {
 
   pendingForDesktop(): readonly {
     interactionId: string; kind: 'approval' | 'question'; sessionId: string;
-    title: string; toolName?: string; expiresAt: string;
+    title: string; toolName?: string; reason?: string;
+    questions?: readonly import('../host-api.js').AskUserQuestionItem[]; expiresAt: string;
   }[] {
     return this.#interactions?.pendingForDesktop() ?? [];
+  }
+
+  decideOnDesktop(params: import('./interaction-bridge.js').InteractionRespondParams): { readonly accepted: true; readonly interactionId: string } {
+    if (!this.#interactions) throw protocolError('interaction_not_found', 'This interaction is no longer pending');
+    return this.#interactions.decideOnDesktop(params);
   }
 
   takeover(interactionId: string): boolean {
@@ -406,5 +412,5 @@ function interactionGraceMs(): number | undefined {
   const raw = process.env.DSH_CONNECT_INTERACTION_GRACE_MS;
   if (!raw) return undefined;
   const parsed = Number(raw);
-  return Number.isSafeInteger(parsed) && parsed >= 1_000 && parsed <= 600_000 ? parsed : undefined;
+  return Number.isSafeInteger(parsed) && parsed >= 1_000 && parsed <= 86_400_000 ? parsed : undefined;
 }

@@ -14,11 +14,7 @@ import (
 
 // interactionMaxTTL bounds how long a phone may keep an approval or question
 // answerable, regardless of what a Connector asks for.
-const interactionMaxTTL = 10 * time.Minute
-
-// interactionPresenceWindow tolerates one missed 2-second phone poll before the
-// Connector stops treating that phone as actively watching.
-const interactionPresenceWindow = 10 * time.Second
+const interactionMaxTTL = 24 * time.Hour
 
 type interactionEntry struct {
 	data      protocol.InteractionRequestData
@@ -31,18 +27,17 @@ type interactionEntry struct {
 // intentionally in-memory: a Server restart fails closed instead of
 // resurrecting a stale prompt.
 type InteractionStore struct {
-	mu       sync.Mutex
-	enabled  atomic.Bool
-	ttl      time.Duration
-	items    map[string]*interactionEntry
-	lastPoll map[string]time.Time
+	mu      sync.Mutex
+	enabled atomic.Bool
+	ttl     time.Duration
+	items   map[string]*interactionEntry
 }
 
 func NewInteractionStore(ttl time.Duration) *InteractionStore {
 	if ttl <= 0 || ttl > interactionMaxTTL {
 		ttl = interactionMaxTTL
 	}
-	store := &InteractionStore{ttl: ttl, items: make(map[string]*interactionEntry), lastPoll: make(map[string]time.Time)}
+	store := &InteractionStore{ttl: ttl, items: make(map[string]*interactionEntry)}
 	store.enabled.Store(true)
 	return store
 }
@@ -53,7 +48,7 @@ func (s *InteractionStore) RemoteEnabled() bool {
 }
 
 // SetEnabled applies the remote policy. Disabling first closes admission and
-// then atomically clears all pending copies and stale phone-presence signals.
+// then atomically clears all pending copies.
 func (s *InteractionStore) SetEnabled(enabled bool) {
 	s.enabled.Store(enabled)
 	if !enabled {
@@ -127,39 +122,12 @@ func (s *InteractionStore) TTL() time.Duration {
 	return s.ttl
 }
 
-// Clear drops all remote copies and polling presence. Desktop-native approval
-// state is owned by the Connector and is deliberately untouched.
+// Clear drops all remote copies. Desktop-native approval state is owned by
+// the Connector and is deliberately untouched.
 func (s *InteractionStore) Clear() {
 	s.mu.Lock()
 	clear(s.items)
-	clear(s.lastPoll)
 	s.mu.Unlock()
-}
-
-// SawPoll records that one phone just listed its pending interactions. The
-// Connector uses this short-lived presence to decide whether the phone should
-// own the next prompt or whether the desktop should answer immediately.
-func (s *InteractionStore) SawPoll(mobileDeviceID string, at time.Time) {
-	s.mu.Lock()
-	if s.enabled.Load() {
-		s.lastPoll[mobileDeviceID] = at
-	}
-	s.mu.Unlock()
-}
-
-// Watching reports whether any of the candidate phones polled recently.
-func (s *InteractionStore) Watching(mobileDeviceIDs []string, at time.Time, within time.Duration) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.enabled.Load() {
-		return false
-	}
-	for _, id := range mobileDeviceIDs {
-		if last, ok := s.lastPoll[id]; ok && at.Sub(last) <= within && !last.After(at) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *InteractionStore) Remove(interactionID string) {
@@ -282,7 +250,6 @@ func (s *Server) handleMobileInteractions(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, protocol.MobileInteractionListResponse{Interactions: []protocol.MobileInteraction{}})
 		return
 	}
-	s.interactions.SawPoll(actor.Device.Device.MobileDeviceID, nowUTC())
 	deviceFilter := r.URL.Query().Get("deviceId")
 	sessionFilter := r.URL.Query().Get("sessionId")
 	if deviceFilter != "" && !validID(deviceFilter) {
@@ -341,10 +308,9 @@ func (s *Server) handleMobileInteractions(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, protocol.MobileInteractionListResponse{Interactions: result})
 }
 
-// connectorInteractionAudience answers whether a phone is actively watching
-// this desktop/workspace. The Connector only offers a prompt to the phone when
-// someone is there to answer; otherwise the desktop keeps its native prompt and
-// the phone never gets a second, unreachable copy.
+// connectorInteractionAudience reports whether any active phone owned by an
+// active user has approve access to this desktop/workspace. Foreground polling
+// must not decide whether an otherwise authorized phone can receive a prompt.
 func (s *Server) connectorInteractionAudience(ctx context.Context, deviceID string, params json.RawMessage) (protocol.InteractionAudienceResponse, *protocol.Error) {
 	var input struct {
 		WorkspaceID string `json:"workspaceId"`
@@ -370,7 +336,7 @@ func (s *Server) connectorInteractionAudience(ctx context.Context, deviceID stri
 	if err != nil {
 		return protocol.InteractionAudienceResponse{}, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not load mobile login devices", true))
 	}
-	candidates := make([]string, 0, len(mobileDevices))
+	watching := false
 	accessByUser := make(map[string]policyAccess)
 	activeUsers := make(map[string]bool)
 	for _, mobile := range mobileDevices {
@@ -399,11 +365,12 @@ func (s *Server) connectorInteractionAudience(ctx context.Context, deviceID stri
 			accessByUser[userID] = access
 		}
 		if access.allows(deviceID, input.WorkspaceID, "approve") {
-			candidates = append(candidates, mobile.Device.MobileDeviceID)
+			watching = true
+			break
 		}
 	}
 	return protocol.InteractionAudienceResponse{
-		Watching: s.interactions.Watching(candidates, nowUTC(), interactionPresenceWindow),
+		Watching: watching,
 		TTLMS:    s.interactions.TTL().Milliseconds(),
 	}, nil
 }
