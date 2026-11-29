@@ -307,19 +307,32 @@ func (s *Server) handleMobileSessionCreate(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "requestId, deviceId and workspaceId are required", false))
 		return
 	}
+	var agentPreset string
+	if len(request.AgentPreset) > 0 {
+		if err := json.Unmarshal(request.AgentPreset, &agentPreset); err != nil || (agentPreset != "standard" && agentPreset != "cordis") {
+			writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "agentPreset must be standard or cordis", false))
+			return
+		}
+	}
 	actor, commandError := s.authorizeMobileSession(r, request.DeviceID, request.WorkspaceID, "", "prompt")
 	if commandError != nil {
 		writeAPIError(w, *commandError)
 		return
 	}
 	params := map[string]string{"workspaceId": request.WorkspaceID}
+	if agentPreset != "" {
+		params["agentPreset"] = agentPreset
+	}
 	result, commandError := s.router.Execute(
 		r.Context(), protocol.MethodSessionCreate, request.DeviceID, request.RequestID, params,
 		time.Duration(request.TimeoutMS)*time.Millisecond,
 	)
 	var created protocol.SessionCreateResult
 	if commandError == nil {
-		if err := json.Unmarshal(result, &created); err != nil || !validID(created.SessionID) || created.WorkspaceID != request.WorkspaceID {
+		if err := json.Unmarshal(result, &created); err != nil || !validID(created.SessionID) || created.WorkspaceID != request.WorkspaceID || (agentPreset != "" && created.AgentPreset != agentPreset) {
+			// The Host may already have created the session. Keep the original
+			// requestId: Router persisted its result and a replay must not submit
+			// another create command, even when the response fails validation.
 			commandError = errorPtr(protocol.NewError(protocol.CodeInternalError, "desktop returned an invalid session creation result", false))
 		}
 	}
@@ -484,6 +497,45 @@ func (s *Server) handleMobileSessionModel(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, catalog)
+}
+
+// handleMobileSessionPreset reads only the Session's sequenced agentPreset
+// projection. It never creates a Session, resolves an Agent or changes defaults.
+func (s *Server) handleMobileSessionPreset(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("sessionId")
+	deviceID := r.URL.Query().Get("deviceId")
+	workspaceID := r.URL.Query().Get("workspaceId")
+	if !validID(sessionID) || !validID(deviceID) || !validID(workspaceID) {
+		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "sessionId, deviceId and workspaceId are required", false))
+		return
+	}
+	if _, commandError := s.authorizeMobileSession(r, deviceID, workspaceID, sessionID, "read"); commandError != nil {
+		writeAPIError(w, *commandError)
+		return
+	}
+	requestID, err := randomToken("req_")
+	if err != nil {
+		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not generate requestId", true))
+		return
+	}
+	params := map[string]string{"sessionId": sessionID, "workspaceId": workspaceID}
+	result, commandError := s.router.Execute(r.Context(), protocol.MethodSessionPresetGet, deviceID, requestID, params, s.config.CommandTimeout)
+	if commandError != nil {
+		writeAPIError(w, *commandError)
+		return
+	}
+	var preset protocol.MobileSessionPresetResponse
+	if err := json.Unmarshal(result, &preset); err != nil {
+		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "desktop returned an invalid session preset", false))
+		return
+	}
+	validReady := preset.Status == "ready" && (preset.AgentPreset == "standard" || preset.AgentPreset == "cordis")
+	validUnknown := preset.Status == "unknown" && preset.AgentPreset == ""
+	if preset.SessionID != sessionID || preset.WorkspaceID != workspaceID || (!validReady && !validUnknown) {
+		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "desktop returned an inconsistent session preset", false))
+		return
+	}
+	writeJSON(w, http.StatusOK, preset)
 }
 
 func (s *Server) handleMobileSessionModelSelect(w http.ResponseWriter, r *http.Request) {

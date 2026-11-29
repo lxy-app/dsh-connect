@@ -38,6 +38,26 @@ func TestModelCatalogSchemaSupportsNewSessionDrafts(t *testing.T) {
 	requireSchemaEnum(t, projectionKind, "sequenced", "migration-required", "new-session")
 }
 
+func TestSessionPresetSchemaKeepsUnknownDistinctFromStandard(t *testing.T) {
+	method := readSchemaNode(t, "commands.schema.json", "$defs", "Command", "properties", "method")
+	requireSchemaEnum(t, method, "session.preset.get")
+	params := readSchemaNode(t, "commands.schema.json", "$defs", "SessionPresetGetParams")
+	required, ok := params["required"].([]any)
+	if !ok || len(required) != 2 || required[0] != "sessionId" || required[1] != "workspaceId" {
+		t.Fatalf("preset params must require sessionId and workspaceId: %+v", params["required"])
+	}
+	response := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileSessionPresetResponse")
+	status := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileSessionPresetResponse", "properties", "status")
+	requireSchemaEnum(t, status, "ready", "unknown")
+	preset := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileSessionPresetResponse", "properties", "agentPreset")
+	requireSchemaEnum(t, preset, "standard", "cordis")
+	for _, field := range response["required"].([]any) {
+		if field == "agentPreset" {
+			t.Fatal("unknown preset responses must be able to omit agentPreset")
+		}
+	}
+}
+
 func readSchemaNode(t *testing.T, name string, path ...string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile("../../../protocol/schemas/v1/" + name)

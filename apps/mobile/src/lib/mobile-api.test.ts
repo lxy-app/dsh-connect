@@ -6,6 +6,7 @@ import {
   describeMobileApiError,
   getMobileAccessOverview,
   getMobileSessionModel,
+  getSessionPreset,
   getMobileTranscript,
   getMobileWorkspaceModel,
   getMobileWorkspaces,
@@ -43,6 +44,22 @@ test('mobile session create posts only the supported grant-scoped fields', async
   assert.deepEqual(created, { sessionId: 'sess-created', workspaceId: 'ws-1', agentPreset: 'default' });
 });
 
+test('mobile session create includes an explicit preset without changing request identity', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const bodies: unknown[] = [];
+  globalThis.fetch = async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ sessionId: 'sess-created', workspaceId: 'ws-1', agentPreset: 'cordis' }), {
+      status: 201, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const request = { requestId: 'mcr-stable', deviceId: 'dev-1', workspaceId: 'ws-1', agentPreset: 'cordis' as const };
+  await createMobileSession('https://connect.example.com', 'mobile-token', request);
+  await createMobileSession('https://connect.example.com', 'mobile-token', request);
+  assert.deepEqual(bodies, [request, request]);
+});
+
 test('mobile session create rejects an incomplete desktop result', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
@@ -57,6 +74,54 @@ test('mobile session create rejects an incomplete desktop result', async (t) => 
     }),
     (error: unknown) => error instanceof MobileApiError && error.code === 'invalid_response',
   );
+});
+
+test('session preset query validates identity and keeps unknown distinct from standard', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({ sessionId: 'sess-1', workspaceId: 'ws-1', status: 'unknown' }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const unknown = await getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
+  assert.match(requestedUrl, /\/v1\/mobile\/sessions\/sess-1\/preset\?deviceId=dev-1&workspaceId=ws-1$/);
+  assert.deepEqual(unknown, { sessionId: 'sess-1', workspaceId: 'ws-1', status: 'unknown' });
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ sessionId: 'sess-other', workspaceId: 'ws-1', status: 'ready', agentPreset: 'standard' }), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  await assert.rejects(
+    getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' }),
+    /不匹配/,
+  );
+});
+
+test('session preset query accepts only the two known ready presets', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const agentPreset of ['standard', 'cordis'] as const) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ sessionId: 'sess-1', workspaceId: 'ws-1', status: 'ready', agentPreset }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+    assert.equal((await getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' })).agentPreset, agentPreset);
+  }
+  globalThis.fetch = async () => new Response(JSON.stringify({ sessionId: 'sess-1', workspaceId: 'ws-1', status: 'ready', agentPreset: 'custom' }), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  await assert.rejects(getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' }));
+
+  for (const invalid of [
+    { sessionId: 'sess-1', workspaceId: 'ws-1', status: 'ready' },
+    { sessionId: 'sess-1', workspaceId: 'ws-1', status: 'unknown', agentPreset: 'standard' },
+  ]) {
+    globalThis.fetch = async () => new Response(JSON.stringify(invalid), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+    await assert.rejects(getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' }));
+  }
 });
 
 test('mobile transcript preserves delivered attachments and delivery-only messages', async (t) => {

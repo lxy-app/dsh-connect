@@ -158,3 +158,18 @@ export interface SessionModelSelectResult {
   readonly requestId: string;
   readonly selected: SessionModelSelection;
 }
+
+export type SessionAgentPreset = 'standard' | 'cordis';
+
+export type SessionPresetGetResult =
+  | {
+      readonly sessionId: string;
+      readonly workspaceId: string;
+      readonly agentPreset: SessionAgentPreset;
+      readonly status: 'ready';
+    }
+  | {
+      readonly sessionId: string;
+      readonly workspaceId: string;
+      readonly status: 'unknown';
+    };

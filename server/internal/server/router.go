@@ -183,7 +183,7 @@ func isDurableIdempotentMethod(method string) bool {
 
 func requiredScope(method string) (string, bool) {
 	switch method {
-	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog:
+	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet:
 		return "read", true
 	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect:
 		return "prompt", true

@@ -33,6 +33,7 @@ const (
 	MethodSessionPrompt       = "session.prompt"
 	MethodSessionModelCatalog = "session.model.catalog"
 	MethodSessionModelSelect  = "session.model.select"
+	MethodSessionPresetGet    = "session.preset.get"
 	MethodSessionFollow       = "session.follow"
 	MethodSessionUnfollow     = "session.unfollow"
 	MethodSessionCancel       = "session.cancel"
@@ -498,6 +499,15 @@ type MobileModelCatalogResponse struct {
 	ProjectionKind    string                      `json:"projectionKind"`
 }
 
+// MobileSessionPresetResponse distinguishes an exact sequenced preset from an
+// unavailable or migration-only projection. Unknown never implies standard.
+type MobileSessionPresetResponse struct {
+	SessionID   string `json:"sessionId"`
+	WorkspaceID string `json:"workspaceId"`
+	AgentPreset string `json:"agentPreset,omitempty"`
+	Status      string `json:"status"`
+}
+
 type MobileModelSelectRequest struct {
 	RequestID       string  `json:"requestId"`
 	DeviceID        string  `json:"deviceId"`
@@ -515,10 +525,11 @@ type MobileModelSelectResponse struct {
 }
 
 type MobileSessionCreateRequest struct {
-	RequestID   string `json:"requestId"`
-	DeviceID    string `json:"deviceId"`
-	WorkspaceID string `json:"workspaceId"`
-	TimeoutMS   int    `json:"timeoutMs,omitempty"`
+	RequestID   string          `json:"requestId"`
+	DeviceID    string          `json:"deviceId"`
+	WorkspaceID string          `json:"workspaceId"`
+	AgentPreset json.RawMessage `json:"agentPreset,omitempty"`
+	TimeoutMS   int             `json:"timeoutMs,omitempty"`
 }
 
 type MobilePromptRequest struct {

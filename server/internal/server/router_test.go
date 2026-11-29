@@ -17,6 +17,7 @@ func TestRequiredScope(t *testing.T) {
 		protocol.MethodSessionPrompt:       "prompt",
 		protocol.MethodSessionModelCatalog: "read",
 		protocol.MethodSessionModelSelect:  "prompt",
+		protocol.MethodSessionPresetGet:    "read",
 		protocol.MethodSessionCancel:       "cancel",
 	}
 	for method, expected := range tests {

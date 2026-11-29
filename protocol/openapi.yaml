@@ -1102,7 +1102,15 @@ paths:
       description: |
         Requires an effective user-policy `prompt` scope for the desktop and workspace. The
         create requestId is durable and idempotent; send the first prompt with
-        a separate requestId through the existing prompt endpoint.
+        a separate requestId through the existing prompt endpoint. Optional
+        `agentPreset` accepts `standard` or `cordis`; omission follows the
+        Host-configured default and does not imply `standard`. Explicit preset
+        participates in the idempotency input; the response `agentPreset` is
+        the actual preset reported by the desktop. If an explicit preset is
+        missing or mismatched in the desktop result, return `internal_error`
+        rather than silently accepting a different mode. The Host may already
+        have created a session; retry only with the same requestId, which
+        replays the original result without creating another session.
       security:
         - mobileBearer: []
       requestBody:
@@ -1156,6 +1164,42 @@ paths:
         "400": {$ref: "#/components/responses/InvalidRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/preset:
+    get:
+      tags: [mobileAccess]
+      operationId: getMobileSessionPreset
+      summary: Read the current Session Agent preset
+      description: |
+        Requires an effective user-policy `read` scope for the device, workspace and
+        Session. The Connector revalidates Session ownership, then reads the Host
+        `agentPreset` projection without creating a Session, resolving an Agent or
+        changing desktop defaults. `status=ready` returns `agentPreset=standard|cordis`
+        only for a sequenced projection. Migration-required, missing, empty or
+        unsupported values return `status=unknown` and omit `agentPreset`; unknown
+        never implies `standard`. A missing Session returns 404.
+      security:
+        - mobileBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      responses:
+        "200":
+          description: Exact current preset, or an explicit unknown state.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileSessionPresetResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404":
+          description: The Session does not exist on the authorized desktop.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}

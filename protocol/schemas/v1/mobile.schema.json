@@ -910,6 +910,56 @@
       },
       "additionalProperties": false
     },
+    "MobileSessionPresetResponse": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "workspaceId",
+        "status"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agentPreset": {
+          "type": "string",
+          "enum": ["standard", "cordis"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ready", "unknown"]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {"const": "ready"}
+            }
+          },
+          "then": {
+            "required": ["agentPreset"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {"const": "unknown"}
+            }
+          },
+          "then": {
+            "not": {"required": ["agentPreset"]}
+          }
+        }
+      ],
+      "additionalProperties": false,
+      "description": "Exact current preset only for a sequenced projection; migration-required or missing values return unknown without agentPreset."
+    },
     "MobileModelSelectRequest": {
       "type": "object",
       "required": [
@@ -1002,6 +1052,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "agentPreset": {
+          "type": "string",
+          "enum": ["standard", "cordis"],
+          "description": "Optional DSH Agent preset. Omit to use the Host-configured default; omission does not imply standard."
         },
         "timeoutMs": {
           "type": "integer",

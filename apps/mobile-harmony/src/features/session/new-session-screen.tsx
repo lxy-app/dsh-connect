@@ -39,6 +39,7 @@ import {
   selectMobileSessionModel,
   uploadMobileAttachment,
 } from '@/lib/mobile-api';
+import { AgentPresetPicker } from '@shared/components/agent-preset-picker';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
 import { useResponsiveLayout } from '@shared/hooks/use-responsive-layout';
 import { appendNewSessionTranscript, newSessionTitle, submitNewSessionDraft } from '@shared/lib/new-session-submit';
@@ -53,6 +54,7 @@ import { useInteractions } from '@/providers/interactions-provider';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import type {
   MobileAccessOverview,
+  MobileAgentPreset,
   MobileDesktopAccess,
   MobileModelSelection,
   MobileSession,
@@ -67,6 +69,7 @@ type CreateAttempt = {
   text: string;
   attachments: PromptAttachmentDraft[];
   modelSelection: MobileModelSelection | null;
+  agentPreset: MobileAgentPreset | undefined;
   modelRequestId: string | null;
   createRequestId: string;
   promptRequestId: string;
@@ -84,6 +87,7 @@ export function NewSessionScreen() {
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [agentPreset, setAgentPreset] = useState<MobileAgentPreset | undefined>(undefined);
   const [attachments, setAttachments] = useState<PromptAttachmentDraft[]>([]);
   const pickedAttachmentCache = usePickedAttachmentCache();
   const attachmentUploads = useRef(new KeyedPublishQueue<PromptAttachmentDraft>());
@@ -264,6 +268,7 @@ export function NewSessionScreen() {
       currentAttempt.deviceId !== desktop.deviceId
       || currentAttempt.workspaceId !== workspace.id
       || currentAttempt.text !== text
+      || currentAttempt.agentPreset !== agentPreset
       || !sameModelSelection(currentAttempt.modelSelection, modelSelection)
     )) {
       setError('本次创建参数已变化。请返回后重新进入本页，避免重复创建或发送。');
@@ -275,6 +280,7 @@ export function NewSessionScreen() {
       text,
       attachments,
       modelSelection,
+      agentPreset,
       modelRequestId: modelSelection ? createRequestId('mmod') : null,
       createRequestId: createRequestId('mcr'),
       promptRequestId: createRequestId('mpr'),
@@ -290,6 +296,7 @@ export function NewSessionScreen() {
     try {
       const result = await submitNewSessionDraft({
         created,
+        agentPreset: attempt.agentPreset,
         modelSelected: modelSelected || attempt.modelSelection === null,
         attachments: attempt.attachments,
         createSession: () => authorized((serverUrl, token) =>
@@ -297,6 +304,7 @@ export function NewSessionScreen() {
             requestId: attempt.createRequestId,
             deviceId: attempt.deviceId,
             workspaceId: attempt.workspaceId,
+            ...(attempt.agentPreset === undefined ? {} : { agentPreset: attempt.agentPreset }),
           }),
         ),
         onCreated: setCreated,
@@ -510,6 +518,10 @@ export function NewSessionScreen() {
               </View>
             ) : null}
 
+            <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>会话模式</Text>
+            <AgentPresetPicker value={agentPreset} disabled={locked} onChange={(next) => {
+              if (!attemptRef.current && !creatingRef.current) setAgentPreset(next);
+            }} colors={theme} />
             <View style={styles.promptLabel}>
               <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>首条指令</Text>
               <Text style={[styles.characterCount, { color: theme.textSecondary }]}>{prompt.length} / 500</Text>
@@ -625,7 +637,7 @@ export function NewSessionScreen() {
             <Text style={[styles.promptHint, { color: promptError ? theme.danger : theme.textSecondary }]}>
               {promptError ?? '建议写清任务目标、范围和验收标准。'}
             </Text>
-            {locked ? <Text style={[styles.lockedHint, { color: theme.textSecondary }]}>为避免重复提交，本次设备、工作区、模型、首条指令和附件已锁定；失败附件仍可单独重试。</Text> : null}
+            {locked ? <Text style={[styles.lockedHint, { color: theme.textSecondary }]}>为避免重复提交，本次设备、工作区、模式、模型、首条指令和附件已锁定；失败附件仍可单独重试。</Text> : null}
             <Text style={[styles.security, { color: theme.textSecondary }]}>仅使用已授权工作区，桌面审批策略保持不变。</Text>
           </ScrollView>
 

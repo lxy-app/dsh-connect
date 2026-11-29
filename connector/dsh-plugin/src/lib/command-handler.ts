@@ -8,6 +8,7 @@ import type {
   SessionModelCatalogParams,
   SessionModelSelectParams,
   SessionPageParams,
+  SessionPresetGetParams,
   SessionPromptParams,
   SessionAttachmentFetchParams,
   SessionTranscriptParams,
@@ -24,6 +25,7 @@ const METHODS = new Set([
   'session.prompt',
   'session.model.catalog',
   'session.model.select',
+  'session.preset.get',
   'session.follow',
   'session.unfollow',
   'session.cancel',
@@ -31,7 +33,7 @@ const METHODS = new Set([
   'interaction.respond',
 ]);
 
-type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'follow' | 'unfollow' | 'cancel' | 'attachment.fetch';
+type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'cancel' | 'attachment.fetch';
 type CommandMethod = SessionMethod | 'interaction.respond';
 
 export interface CommandContext {
@@ -51,6 +53,7 @@ export interface CommandHost {
   prompt?(params: SessionPromptParams, context: CommandContext): ReturnType<HostMethod>;
   'model.catalog'?(params: SessionModelCatalogParams, context: CommandContext): ReturnType<HostMethod>;
   'model.select'?(params: SessionModelSelectParams, context: CommandContext): ReturnType<HostMethod>;
+  'preset.get'?(params: SessionPresetGetParams, context: CommandContext): ReturnType<HostMethod>;
   follow?(params: SessionFollowParams, context: CommandContext): ReturnType<HostMethod>;
   unfollow?(params: SessionUnfollowParams, context: CommandContext): ReturnType<HostMethod>;
   cancel?(params: SessionCancelParams, context: CommandContext): ReturnType<HostMethod>;
@@ -162,6 +165,9 @@ export class CommandHandler {
         case 'model.select':
           return await this.#requireMethod('model.select', command.method)
             .call(this.#host, params as SessionModelSelectParams, context);
+        case 'preset.get':
+          return await this.#requireMethod('preset.get', command.method)
+            .call(this.#host, params as SessionPresetGetParams, context);
         case 'follow':
           return await this.#requireMethod('follow', command.method).call(this.#host, params as SessionFollowParams, context);
         case 'unfollow':

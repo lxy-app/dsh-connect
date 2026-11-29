@@ -1,5 +1,6 @@
 import type {
   MobileAccessOverview,
+  MobileAgentPreset,
   MobileDesktopAccess,
   MobileAttachment,
   MobileDevice,
@@ -22,6 +23,7 @@ import type {
   MobileSessionCreateResult,
   MobileSessionList,
   MobileSessionModelCatalog,
+  MobileSessionPreset,
   MobileSessionResponse,
   MobileTranscript,
   MobileUser,
@@ -274,7 +276,7 @@ export async function getMobileSessions(
 export async function createMobileSession(
   serverUrl: string,
   accessToken: string,
-  input: { requestId: string; deviceId: string; workspaceId: string },
+  input: { requestId: string; deviceId: string; workspaceId: string; agentPreset?: MobileAgentPreset },
 ): Promise<MobileSessionCreateResult> {
   const payload = await requestJSON(serverUrl, '/v1/mobile/sessions', {
     method: 'POST',
@@ -302,6 +304,24 @@ export async function getMobileTranscript(
     { method: 'GET', accessToken },
   );
   return parseTranscript(payload);
+}
+
+export async function getSessionPreset(
+  serverUrl: string,
+  accessToken: string,
+  sessionId: string,
+  input: { deviceId: string; workspaceId: string },
+): Promise<MobileSessionPreset> {
+  const query = new URLSearchParams({
+    deviceId: input.deviceId,
+    workspaceId: input.workspaceId,
+  });
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/preset?${query.toString()}`,
+    { method: 'GET', accessToken },
+  );
+  return parseSessionPreset(payload, sessionId, input.workspaceId);
 }
 
 export async function getMobileWorkspaceModel(
@@ -768,6 +788,29 @@ function parseSessionCreate(value: unknown): MobileSessionCreateResult {
     sessionId: requiredString(value.sessionId),
     workspaceId: requiredString(value.workspaceId),
     ...(typeof value.agentPreset === 'string' && value.agentPreset ? { agentPreset: value.agentPreset } : {}),
+  };
+}
+
+function parseSessionPreset(value: unknown, expectedSessionId: string, expectedWorkspaceId: string): MobileSessionPreset {
+  if (!isRecord(value)) throw invalidResponse();
+  const sessionId = requiredString(value.sessionId);
+  const workspaceId = requiredString(value.workspaceId);
+  // Guard against stale or cross-session responses.
+  if (sessionId !== expectedSessionId || workspaceId !== expectedWorkspaceId) {
+    throw new MobileApiError('invalid_response', 'Server 返回的会话预设与请求不匹配。', 200);
+  }
+  const status = value.status;
+  if (status !== 'ready' && status !== 'unknown') throw invalidResponse();
+  const agentPreset = value.agentPreset;
+  if (agentPreset !== undefined && agentPreset !== 'standard' && agentPreset !== 'cordis') {
+    throw invalidResponse();
+  }
+  if ((status === 'ready') !== (agentPreset !== undefined)) throw invalidResponse();
+  return {
+    sessionId,
+    workspaceId,
+    ...(agentPreset !== undefined ? { agentPreset } : {}),
+    status,
   };
 }
 

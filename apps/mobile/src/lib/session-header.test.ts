@@ -36,7 +36,7 @@ const defaults: ComponentProps<typeof Header> = {
   Icon: () => null,
   colors: { text: '#fff', textSecondary: '#999', surface: '#222', background: '#111', success: '#0c8', statusNeutral: '#777' },
   title: '评估产品付费方案', deviceName: '李伟的 Mac mini', workspaceName: 'memflow', online: true,
-  refreshing: false, status: statusLabel('空闲'), onOpenDrawer() {}, onCreate() {}, onRefresh() {},
+  refreshing: false, status: statusLabel('创作模式'), onOpenDrawer() {}, onCreate() {}, onRefresh() {},
 };
 
 function render(overrides: Partial<typeof defaults> = {}): string {
@@ -78,11 +78,12 @@ test('workspace disclosure centers a geometric chevron in both states', () => {
   assert.equal(expandedStyle.top, -1);
 });
 
-test('session header preserves running, waiting and idle status beside its actions', () => {
-  for (const status of ['运行中', '等待中', '空闲']) {
-    const html = render({ status: statusLabel(status) });
-    assert.match(html, new RegExp(`${status}[\\s\\S]*aria-label="新建会话"`));
+test('session header shows the resolved preset or an unknown-mode fallback beside its actions', () => {
+  for (const preset of ['标准模式', '创作模式', '模式未获取']) {
+    const html = render({ status: statusLabel(preset) });
+    assert.match(html, new RegExp(`${preset}[\\s\\S]*aria-label="新建会话"`));
   }
+  assert.doesNotMatch(render(), /运行中|等待中|空闲/);
 });
 
 test('permanent sidebar omits drawer action and unknown presence has no online or offline announcement', () => {

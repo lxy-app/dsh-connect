@@ -1,4 +1,4 @@
-import type { MobileSessionCreateResult } from '../types/mobile';
+import type { MobileAgentPreset, MobileSessionCreateResult } from '../types/mobile';
 import {
   attachmentIds,
   readyToSend,
@@ -29,6 +29,8 @@ export function newSessionTitle(text: string, attachments: readonly PromptAttach
  */
 export async function submitNewSessionDraft(input: {
   readonly created: MobileSessionCreateResult | null;
+  /** Explicit selection must be confirmed before model, attachments or prompt. */
+  readonly agentPreset?: MobileAgentPreset;
   readonly modelSelected?: boolean;
   readonly attachments: readonly PromptAttachmentDraft[];
   readonly createSession: () => Promise<MobileSessionCreateResult>;
@@ -46,6 +48,9 @@ export async function submitNewSessionDraft(input: {
 }> {
   const created = input.created ?? await input.createSession();
   input.onCreated?.(created);
+  if (input.agentPreset !== undefined && created.agentPreset !== input.agentPreset) {
+    throw new Error('创建结果的会话模式与所选模式不一致；首条指令尚未发送。请核对桌面会话后再处理。');
+  }
   let modelSelected = input.modelSelected ?? input.selectModel === undefined;
   if (!modelSelected) {
     await input.selectModel?.(created.sessionId);
