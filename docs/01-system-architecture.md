@@ -273,17 +273,17 @@ App 发送 requestId
 
 实现范围覆盖 DSH 的两个一次性交互 seam：`approval/request`（工具审批）和 `user-questions/request`（`ask_user_question` 选择题/自定义输入）。
 
-1. Connector 以 `prepend` 注册 answerer，在本进程内先看到请求；通过 `interaction.audience` 判断是否有 `approve` 手机正在轮询，并读取 Server 当前审批 TTL。有则手机先接管（不启动桌面链），无则直接交给桌面原生链。
+1. Connector 以 `prepend` 注册 answerer，在本进程内先看到请求；通过 `interaction.audience` 判断是否存在有 `approve` 权限的活跃手机设备，并读取 Server 当前审批 TTL。有授权则建立一条由 Connector 仲裁的跨端共享请求（不启动 DSH 原生桌面链），无授权则直接交给桌面原生链。
 2. 创建唯一 `interactionId`，只发送裁剪后的工具名、原因、选项与上下文，不发送 Host 对象、工具参数或 DSH 内部类型。
-3. App 以 2 秒轮询读取待处理列表（`/v1/mobile/interactions`），展示设备、工作区、工具/问题、选项与有效期；轮询同时是“手机在场”的心跳。
-4. 用户在 App 选择 `allow-once`/`reject`，或提交各题选项/自定义文本；Server 先做一次 CAS 预留，再经 `interaction.respond` 命令回到 Connector。
-5. Connector 校验请求未过期、未消费、答案与题目匹配，再 resolve 对应的 DSH waterfall；手机在窗口内未作答时，Connector 先撤回手机副本再调用 `next()`，由桌面原生审批链接管。窗口默认 60 秒，可通过 `DSH_CONNECT_INTERACTION_GRACE_MS` 配置 1000–600000 毫秒；以 `createdAt + min(配置窗口, Server TTL - 1 秒传输裕量)` 计算绝对截止，`interaction.request.expiresAt` 与本地可答截止、定时移交共用这一时刻，不再额外加 5 秒。Server 使用相同或更早的截止时间并在决策前做 CAS 检查；管理员运行时收紧 TTL 会使既有卡片提前失效，以 Server 最新状态为准。
+3. App 前台以 2 秒轮询读取待处理列表（`/v1/mobile/interactions`），展示设备、工作区、工具/问题、选项与有效期；轮询只是刷新页面，不再作为审批投递门槛。桌面 Connector 面板与 DSH 当前会话页面的 `conversation.input.dock` 插槽同时读取同一 pending；会话页依 Slot 提供的真实 `sessionId` 严格筛选，并允许本机 Owner 作答。
+4. 用户在 App 或桌面面板选择 `allow-once`/`reject`，或提交各题选项/自定义文本；手机先由 Server 原子预留，再发送 `interaction.respond` 命令；桌面本机 RPC 直接抵达 Connector。同一 Connector pending 只允许一项决定返回 DSH waterfall，迟到决定必须失败。
+5. Connector 校验请求未过期、未消费、答案与题目匹配，再 resolve 对应的 DSH waterfall。现行 Server 的审批 TTL（默认 600 秒、上限 86400 秒）是共享卡有效期上限；Connector 预留 1 秒传输裕量，`interaction.request.expiresAt` 与本地可答截止、定时移交共用这一时刻。`DSH_CONNECT_INTERACTION_GRACE_MS` 仅用于没有 TTL 提示的旧 Server 兼容路径，不再限制现行 Server 的共享卡。Server 可能因管理员中途收紧 TTL 而提前使手机卡片失效，最终判定仍由 Server 决策校验负责；未作答到期后先撤回跨端卡，再调用 `next()` 交给 DSH 原生桌面链。
 
 安全约束：
 
 - 只允许一次性批准，不默认提供永久允许。
-- 桌面原生审批链始终可用：无手机在场时立即接管；手机在场但未在默认 60 秒内作答、Connector 断线或桌面所有者主动点击本地接管时，由桌面接管。
-- 同一请求只在一端展示：手机接管成功则桌面不弹卡；移交桌面时先撤回手机副本。
+- 桌面原生审批链仍可用：没有有效手机授权时立即进入；共享卡到期、Connector 断线或桌面所有者主动选择转交原生卡时，先撤回跨端卡再启动。
+- 手机对应会话页按 `(deviceId, workspaceId, sessionId)` 联合过滤，桌面 DSH 对应会话页按当前 DSH Slot 的真实 `sessionId` 过滤；两处与桌面 Connector 总览面板展示同一条共享卡。会话页切换必须同步清掉上一会话的卡。决定经 Connector 同一个 pending 状态同步争夺，只有一个结果生效；列表同步有延迟时，过时按钮提交必须失败。原生桌面卡与共享卡不能同时可答。
 - 超时、离线、重复响应或协议错误失败关闭；不伪造批准。
 - App 不直接执行工具，不通过远程接入自动改为 `never`。
 - 同一交互只能由一个客户端消费一次；Server 内存态 + CAS，重启或 Connector 断连即清空。
@@ -291,8 +291,8 @@ App 发送 requestId
 - 已生效（`active`）的手机授权不能就地扩权：补授 `approve` 必须撤销后重新申请，并由桌面再次确认。
 - 任一前置条件不满足时保持失败关闭：Connector 立即调用 `next()` 交还桌面原生审批链，并写一行诊断日志
   `DSH Connect: interaction kept on the desktop (kind=… reason=…)`。`reason` 取 `missing-session`、
-  `session-not-in-workspace`、`desktop-scope-missing`、`desktop-workspace-not-granted`、`no-watching-phone`，
-  用于把“没有手机在场”和“转发链路故障”区分开，避免静默失败。
+  `session-not-in-workspace`、`desktop-scope-missing`、`desktop-workspace-not-granted`、`no-authorized-phone`，
+  用于把“没有有效手机授权”和“转发链路故障”区分开，避免静默失败。
 - App 侧在授权缺 `approve` 时不得显示“没有待处理事项”：待处理页与访问页都要提示“本机未获远程审批授权”并给出补授入口。
 
 ## 12. 数据与存储

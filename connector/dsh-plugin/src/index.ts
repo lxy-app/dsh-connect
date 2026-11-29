@@ -13,6 +13,7 @@ import { FileStateStore } from './lib/file-state-store.js';
 import { registerConnectorRpc } from './lib/host-rpc.js';
 import type { StartPairingInput } from './lib/pairing.js';
 import { protocolError } from './lib/request-cache.js';
+import type { InteractionRespondParams } from './lib/interaction-bridge.js';
 import { ConnectorRuntime } from './lib/runtime.js';
 import { normalizeServerUrl, normalizeSettings } from './lib/settings.js';
 
@@ -60,17 +61,46 @@ function takeoverRequest(input: unknown): TakeoverRequest {
   return { interactionId };
 }
 
-/** Owner-only local RPC; no Server or mobile endpoint can invoke desktop takeover. */
+function desktopDecisionRequest(input: unknown): InteractionRespondParams {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw protocolError('invalid_request', 'A pending interaction and explicit answer are required');
+  }
+  const record = input as Record<string, unknown>;
+  const { interactionId } = takeoverRequest({ interactionId: record.interactionId });
+  if (record.kind === 'approval'
+    && Object.keys(record).sort().join(',') === 'decision,interactionId,kind'
+    && (record.decision === 'allow-once' || record.decision === 'reject')) {
+    return { interactionId, kind: 'approval', decision: record.decision };
+  }
+  if (record.kind === 'question' && Object.keys(record).sort().join(',') === 'answers,interactionId,kind'
+    && Array.isArray(record.answers) && record.answers.length <= 8
+    && record.answers.every((item: unknown) => typeof item === 'object' && item !== null && !Array.isArray(item)
+      && Object.keys(item).every((key) => ['id', 'selected', 'custom'].includes(key))
+      && typeof (item as { id?: unknown }).id === 'string'
+      && Array.isArray((item as { selected?: unknown }).selected)
+      && ((item as { selected: unknown[] }).selected).every((value) => typeof value === 'string')
+      && ((item as { custom?: unknown }).custom === undefined || typeof (item as { custom?: unknown }).custom === 'string'))) {
+    return { interactionId, kind: 'question', answers: record.answers as InteractionRespondParams['answers'] };
+  }
+  throw protocolError('invalid_request', 'A valid explicit approval or question answer is required');
+}
+
+/** Owner-only local RPC; remote peers cannot read or decide desktop interactions. */
 export function localInteractionRpc(
-  endpoint: 'interaction.pending' | 'interaction.takeover',
+  endpoint: 'interaction.pending' | 'interaction.takeover' | 'interaction.decide',
   payload: unknown,
   peer: Peer,
-  runtime: Pick<ConnectorRuntime, 'pendingForDesktop' | 'takeover'> | null,
+  runtime: Pick<ConnectorRuntime, 'pendingForDesktop' | 'takeover' | 'decideOnDesktop'> | null,
 ): RpcResult {
   if (peer.principal.kind !== 'owner') {
     return failure('remote-access/denied', 'Owner peer required', { endpoint });
   }
   if (endpoint === 'interaction.pending') return success(runtime?.pendingForDesktop() ?? []);
+  if (endpoint === 'interaction.decide') {
+    const request = desktopDecisionRequest(payload);
+    if (!runtime) throw protocolError('interaction_not_found', 'This interaction is no longer pending');
+    return success(runtime.decideOnDesktop(request));
+  }
   const { interactionId } = takeoverRequest(payload);
   if (!runtime?.takeover(interactionId)) {
     throw protocolError('interaction_not_found', 'This interaction is no longer awaiting a phone decision');
@@ -264,6 +294,7 @@ export function apply(ctx: HostContext): void {
           case 'connection.connect': return success(await api.connect());
           case 'connection.disconnect': return success(api.disconnect());
           case 'interaction.pending':
+          case 'interaction.decide':
           case 'interaction.takeover': return localInteractionRpc(endpoint, payload, peer, runtime);
           default: return failure('gateway/bad-request', `Unknown Connector endpoint: ${endpoint}`);
         }

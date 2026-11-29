@@ -17,6 +17,11 @@ interface PendingDesktopInteraction {
   readonly sessionId: string;
   readonly title: string;
   readonly toolName?: string;
+  readonly reason?: string;
+  readonly questions?: readonly {
+    readonly id: string; readonly question: string; readonly detail?: string; readonly header?: string;
+    readonly multiSelect?: boolean; readonly options?: readonly { readonly label: string; readonly description?: string }[];
+  }[];
   readonly expiresAt: string;
 }
 
@@ -43,7 +48,7 @@ interface ClientContext {
   };
   readonly slots: {
     inject(key: string, callback: () => Disposable): void;
-    register(options: Readonly<Record<string, unknown>>, component: ReactTypes.ComponentType): Disposable;
+    register<Props extends object>(options: Readonly<Record<string, unknown>>, component: ReactTypes.ComponentType<Props>): Disposable;
   };
   effect(register: () => void | Disposable): void;
 }
@@ -111,9 +116,16 @@ window.__ModuleLoader__.load({
         selectedWorkspaceSummary: '已选 {count} 个', filterKeepsSelection: '筛选不影响其他已选项',
         grantsInvalid: '至少保留 1 个工作区和 1 个动作后才能保存。',
         grantSaveDirty: '变更尚未生效，保存后无需重新配对。', grantSaveClean: '当前授权已保存；调整后先进入未保存状态。',
-        pendingTitle: '等待手机处理', pendingCopy: '手机拥有当前处理窗口。你可以立即收回处理权，随后在 DSH 桌面会话中审批或回答；此操作本身不会批准工具调用。',
-        pendingApproval: '工具审批', pendingQuestion: '用户提问', pendingRemaining: '约 {seconds} 秒后转回桌面', takeover: '立即在桌面处理', takingOver: '正在转交…',
+        pendingTitle: '跨端待处理', pendingCopy: '两端展示同一项请求。可在此直接决定，也可转到 DSH 原生审批界面；先提交的一端生效，另一端随即不可再答。',
+        pendingApproval: '工具审批', pendingQuestion: '用户提问', pendingRemaining: '剩余约 {seconds} 秒', takeover: '转到 DSH 会话处理', takingOver: '正在转交…',
+        allowOnce: '允许一次', rejectOnce: '拒绝', sendAnswers: '提交回答', deciding: '正在提交…', questionCustom: '自定义回答（可选）',
         takeoverStarted: '已撤回手机处理权，请在 DSH 桌面会话中继续处理。',
+        decisionRecorded: '处理结果已提交；其他设备的待处理项将同步关闭。',
+        decisionAllowed: '已允许一次，桌面将继续执行', decisionRejected: '已拒绝，本次操作不会执行', questionAnswered: '回答已提交，桌面将继续处理',
+        handledElsewhere: '此卡已不在待处理列表，可能已在其他设备处理或被撤回；请核对状态', pendingExpired: '此卡已过期，请在桌面查看后续状态',
+        pendingLoadFailed: '暂时无法同步审批状态；为安全起见，已停用本页操作。',
+        decisionUnconfirmed: '提交结果待确认，请核对状态，不要重复批准。',
+        pendingArrived: '本会话有 {count} 条待处理请求，请查看输入框上方的审批卡。',
       },
       en: {
         appName: 'DSH Connect', title: 'Desktop Connector', subtitle: 'Securely connect this DSH desktop for remote control',
@@ -144,9 +156,16 @@ window.__ModuleLoader__.load({
         selectedWorkspaceSummary: '{count} selected', filterKeepsSelection: 'Filters do not change other selections',
         grantsInvalid: 'Keep at least one workspace and one action selected before saving.',
         grantSaveDirty: 'Changes are not active yet. Save to apply them without re-pairing.', grantSaveClean: 'Grants are saved. Edits enter an unsaved draft first.',
-        pendingTitle: 'Waiting for phone', pendingCopy: 'The phone owns this response window. You can take back control and answer in the DSH desktop session. This action never approves a tool by itself.',
-        pendingApproval: 'Tool approval', pendingQuestion: 'User question', pendingRemaining: 'About {seconds}s until desktop handoff', takeover: 'Handle on desktop now', takingOver: 'Transferring…',
+        pendingTitle: 'Cross-device requests', pendingCopy: 'Both devices show this request. Decide here or hand it to the native DSH prompt. The first decision wins; the other device becomes read-only.',
+        pendingApproval: 'Tool approval', pendingQuestion: 'User question', pendingRemaining: 'About {seconds}s remaining', takeover: 'Open native DSH prompt', takingOver: 'Transferring…',
+        allowOnce: 'Allow once', rejectOnce: 'Reject', sendAnswers: 'Submit answers', deciding: 'Submitting…', questionCustom: 'Custom answer (optional)',
         takeoverStarted: 'Phone access withdrawn. Continue in the DSH desktop session.',
+        decisionRecorded: 'Decision submitted. Other devices will close this pending request.',
+        decisionAllowed: 'Allowed once; the desktop will continue', decisionRejected: 'Rejected; this operation will not run', questionAnswered: 'Answers submitted; the desktop will continue',
+        handledElsewhere: 'No longer pending; another device may have handled it or it may have been withdrawn. Verify its state.', pendingExpired: 'This card expired; check the desktop for its subsequent state',
+        pendingLoadFailed: 'Could not refresh approvals. Actions here are disabled until the status recovers.',
+        decisionUnconfirmed: 'Result unconfirmed. Verify its state; do not approve again.',
+        pendingArrived: '{count} pending requests in this session. Review the card above the composer.',
       },
     };
 
@@ -184,8 +203,12 @@ window.__ModuleLoader__.load({
       .dsc-warning{padding:12px 14px;border-radius:11px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:11px;margin-top:16px}
       .dsc-error{padding:11px 13px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary);margin-bottom:14px;white-space:pre-wrap}
       .dsc-notice{padding:11px 13px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent);color:var(--dsw-alias-state-success-primary);margin-bottom:14px}
-      .dsc-pending-item{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-pending-detail{min-width:0}.dsc-pending-title{font-weight:650;overflow-wrap:anywhere}.dsc-pending-meta{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-pending-item .dsc-button{flex:0 0 auto}
-      @media(max-width:600px){.dsc-pending-item{align-items:stretch;flex-direction:column}.dsc-pending-item .dsc-button{align-self:flex-end}}
+      .dsc-pending-item{display:flex;flex-direction:column;align-items:stretch;gap:10px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-pending-detail{min-width:0}.dsc-pending-title{font-weight:650;overflow-wrap:anywhere}.dsc-pending-meta{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-pending-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.dsc-pending-reason{white-space:pre-wrap;overflow-wrap:anywhere}.dsc-pending-question{margin:10px 0;padding:10px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px}.dsc-pending-question label{display:block;margin:6px 0}.dsc-pending-question input[type=text]{width:100%;margin-top:6px}
+      @media(max-width:600px){.dsc-pending-actions{justify-content:flex-start}}
+      .dsc-session-dock{--dsc-brand:#4B5563;--dsc-brand-soft:#E8EDF2;--dsc-on-brand:#FFFFFF;display:grid;gap:12px;max-height:min(45vh,420px);overflow-y:auto;overscroll-behavior:contain;margin:0 0 12px;padding:14px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+      .dsc-session-dock[data-theme="dark"]{--dsc-brand:#F4F6F8;--dsc-brand-soft:#353B43;--dsc-on-brand:#171A1F}
+      .dsc-session-dock *{box-sizing:border-box}.dsc-session-dock button,.dsc-session-dock input{font:inherit}.dsc-session-dock .dsc-pending-item:first-of-type{border-top:0}.dsc-session-dock .dsc-pending-reason{margin:0}.dsc-session-dock .dsc-input{height:auto;min-height:38px}.dsc-session-dock .dsc-pending-question{min-width:0;overflow-wrap:anywhere}.dsc-session-dock .dsc-pending-question legend{font-weight:650;max-width:100%}.dsc-session-dock .dsc-pending-actions{flex-wrap:wrap}
+      .dsc-session-dock-heading{font-size:14px;font-weight:680}.dsc-session-dock-alert{color:var(--dsw-alias-state-warn-primary);font-size:12px}.dsc-session-dock-result{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
       .dsc-foot{text-align:center;color:var(--dsw-alias-label-secondary);font-size:11px;margin-top:18px}.dsc-empty{color:var(--dsw-alias-label-secondary);padding:14px 0}
       @media(max-width:600px){.dsc-wrap{padding:22px 14px}.dsc-card{padding:17px}.dsc-scopes{grid-template-columns:1fr}.dsc-row{flex-direction:column;gap:3px}.dsc-value{text-align:left}}
     `;
@@ -219,6 +242,200 @@ window.__ModuleLoader__.load({
       return result.value as T;
     }
 
+    /** A per-session projection of the same Connector pending map as the phone and main panel. */
+    function SessionApprovalDock({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
+      const activeSession = useRef(sessionId);
+      activeSession.current = sessionId;
+      const inflightDecision = useRef<string | null>(null);
+      const accessDenied = useRef(false);
+      const mounted = useRef(true);
+      const snapshotRef = useRef<{ sessionId: string; items: readonly PendingDesktopInteraction[] }>({ sessionId: '', items: [] });
+      const announcedIds = useRef(new Set<string>());
+      const [announcement, setAnnouncement] = useState('');
+      const lockedIds = useRef(new Set<string>());
+      const uncertainIds = useRef(new Set<string>());
+      const [snapshot, setSnapshot] = useState(snapshotRef.current);
+      const [draft, setDraft] = useState<Record<string, { selected: string[]; custom: string }>>({});
+      const [busy, setBusy] = useState<{ sessionId: string; id: string } | null>(null);
+      const [uncertain, setUncertain] = useState<{ sessionId: string; ids: readonly string[] }>({ sessionId: '', ids: [] });
+      const [feedback, setFeedback] = useState<{ sessionId: string; items: readonly { id: string; text: string; until: number }[] }>({ sessionId: '', items: [] });
+      const [fetchError, setFetchError] = useState<{ sessionId: string; text: string } | null>(null);
+      const [clock, setClock] = useState(Date.now());
+      const currentItems = snapshot.sessionId === sessionId ? snapshot.items : [];
+      const currentFeedback = feedback.sessionId === sessionId ? feedback.items.filter((item) => item.until > clock) : [];
+      const currentUncertain = uncertain.sessionId === sessionId ? uncertain.ids : [];
+
+      const showResult = (id: string, text: string, until = Date.now() + 6_000): void => {
+        if (!mounted.current || activeSession.current !== sessionId) return;
+        setFeedback((current) => ({ sessionId, items: [
+          ...(current.sessionId === sessionId ? current.items.filter((item) => item.id !== id && item.until > Date.now()) : []),
+          { id, text, until },
+        ] }));
+      };
+      const removePending = (id: string): void => {
+        lockedIds.current.add(id);
+        const updated = { sessionId, items: snapshotRef.current.sessionId === sessionId
+          ? snapshotRef.current.items.filter((item) => item.interactionId !== id) : [] };
+        snapshotRef.current = updated;
+        if (activeSession.current === sessionId) setSnapshot(updated);
+      };
+      useEffect(() => {
+        mounted.current = true;
+        accessDenied.current = false;
+        let active = true;
+        let generation = 0;
+        let polling = false;
+        lockedIds.current.clear();
+        uncertainIds.current.clear();
+        announcedIds.current.clear();
+        const load = async (): Promise<void> => {
+          if (polling || accessDenied.current) return;
+          polling = true;
+          const request = ++generation;
+          try {
+            const all = await call<PendingDesktopInteraction[]>(ctx, 'interaction.pending');
+            if (!active || request !== generation || activeSession.current !== sessionId) return;
+            const items = all.filter((item) => item.sessionId === sessionId && !lockedIds.current.has(item.interactionId));
+            const arrived = items.filter((item) => !announcedIds.current.has(item.interactionId));
+            for (const item of arrived) announcedIds.current.add(item.interactionId);
+            if (arrived.length > 0) setAnnouncement(t('pendingArrived').replace('{count}', String(arrived.length)));
+            else setAnnouncement('');
+            const previous = snapshotRef.current;
+            if (previous.sessionId === sessionId) {
+              for (const item of previous.items) {
+                if (!items.some((candidate) => candidate.interactionId === item.interactionId)
+                  && !lockedIds.current.has(item.interactionId)
+                  && !uncertainIds.current.has(item.interactionId)) {
+                  showResult(item.interactionId, Date.parse(item.expiresAt) <= Date.now()
+                    ? t('pendingExpired') : t('handledElsewhere'));
+                }
+              }
+            }
+            const updated = { sessionId, items };
+            snapshotRef.current = updated;
+            setSnapshot(updated);
+            setFetchError(null);
+          } catch (reason) {
+            if (active && request === generation && activeSession.current === sessionId) {
+              const code = typeof reason === 'object' && reason !== null && 'code' in reason ? String(reason.code) : '';
+              if (code === 'remote-access/denied' || code === 'forbidden') {
+                accessDenied.current = true;
+                snapshotRef.current = { sessionId, items: [] };
+                setSnapshot(snapshotRef.current);
+                setFeedback({ sessionId, items: [] });
+                setAnnouncement('');
+                setFetchError(null);
+              } else {
+                setFetchError({ sessionId, text: `${t('pendingLoadFailed')} ${describeError(reason)}` });
+              }
+            }
+          } finally {
+            polling = false;
+          }
+        };
+        void load();
+        const poll = setInterval(() => void load(), 2_000);
+        const tick = setInterval(() => setClock(Date.now()), 1_000);
+        return () => { mounted.current = false; active = false; generation += 1; clearInterval(poll); clearInterval(tick); };
+      }, [ctx, sessionId, t]);
+
+      const updateQuestion = (key: string, selected: string[], custom?: string): void => {
+        setDraft((current) => ({ ...current, [key]: { selected, custom: custom ?? current[key]?.custom ?? '' } }));
+      };
+      const submit = async (item: PendingDesktopInteraction, decision?: 'allow-once' | 'reject', takeover = false): Promise<void> => {
+        if (!mounted.current || activeSession.current !== sessionId || inflightDecision.current !== null
+          || lockedIds.current.has(item.interactionId) || fetchError?.sessionId === sessionId
+          || Date.parse(item.expiresAt) <= Date.now()
+          || uncertainIds.current.has(item.interactionId)) return;
+        inflightDecision.current = item.interactionId;
+        const answers = item.questions?.map((question) => {
+          const answer = draft[`${item.interactionId}:${question.id}`];
+          return { id: question.id, selected: answer?.selected ?? [], ...(answer?.custom.trim() ? { custom: answer.custom.trim() } : {}) };
+        });
+        setBusy({ sessionId, id: item.interactionId });
+        try {
+          if (takeover) await call(ctx, 'interaction.takeover', { interactionId: item.interactionId });
+          else await call(ctx, 'interaction.decide', {
+            interactionId: item.interactionId, kind: item.kind,
+            ...(item.kind === 'approval' ? { decision } : { answers }),
+          });
+          removePending(item.interactionId);
+          showResult(item.interactionId, t(takeover ? 'takeoverStarted'
+            : item.kind === 'question' ? 'questionAnswered'
+              : decision === 'allow-once' ? 'decisionAllowed' : 'decisionRejected'));
+        } catch (reason) {
+          if (!mounted.current || activeSession.current !== sessionId) return;
+          const code = typeof reason === 'object' && reason !== null && 'code' in reason ? String(reason.code) : '';
+          if (code === 'remote-access/denied' || code === 'forbidden') {
+            accessDenied.current = true;
+            snapshotRef.current = { sessionId, items: [] };
+            setSnapshot(snapshotRef.current);
+            setFeedback({ sessionId, items: [] });
+            setAnnouncement('');
+            setFetchError(null);
+          } else if (code === 'interaction_not_found' || code === 'interaction_decided' || code === 'interaction_expired') {
+            removePending(item.interactionId);
+            showResult(item.interactionId, t(code === 'interaction_expired' ? 'pendingExpired' : 'handledElsewhere'));
+          } else {
+            uncertainIds.current.add(item.interactionId);
+            setUncertain((current) => ({ sessionId, ids: [...new Set([...(current.sessionId === sessionId ? current.ids : []), item.interactionId])] }));
+            const deadline = Date.parse(item.expiresAt);
+            showResult(item.interactionId, t('decisionUnconfirmed'),
+              Math.max(Date.now(), Number.isFinite(deadline) ? deadline : Date.now()) + 6_000);
+          }
+        } finally {
+          inflightDecision.current = null;
+          if (mounted.current && activeSession.current === sessionId) setBusy(null);
+        }
+      };
+
+      const visible = currentItems.length > 0 || currentFeedback.length > 0 || fetchError?.sessionId === sessionId;
+      return h(React.Fragment, null,
+        h('div', { className: 'dsc-sr-only', role: 'status', 'aria-live': 'polite' }, announcement),
+        visible && h('section', { className: 'dsc-session-dock', 'data-theme': hostIsDark() ? 'dark' : 'light',
+        'aria-label': t('pendingTitle'), 'data-session-id': sessionId },
+      h('div', { className: 'dsc-session-dock-heading' }, t('pendingTitle')),
+      fetchError?.sessionId === sessionId && h('div', { className: 'dsc-session-dock-alert', role: 'status' }, fetchError.text),
+      currentItems.map((item) => {
+        const seconds = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - clock) / 1_000));
+        const blocked = seconds === 0 || !!busy && busy.sessionId === sessionId || currentUncertain.includes(item.interactionId)
+          || fetchError?.sessionId === sessionId;
+        return h('div', { className: 'dsc-pending-item', key: item.interactionId,
+          'aria-busy': busy?.sessionId === sessionId && busy.id === item.interactionId },
+          h('div', { className: 'dsc-pending-detail' },
+            h('div', { className: 'dsc-pending-title' }, item.title),
+            h('div', { className: 'dsc-pending-meta' }, `${t(item.kind === 'approval' ? 'pendingApproval' : 'pendingQuestion')} · ${seconds === 0 ? t('pendingExpired') : t('pendingRemaining').replace('{seconds}', String(seconds))}`),
+            item.reason && h('p', { className: 'dsc-pending-reason' }, item.reason)),
+          item.kind === 'question' && item.questions?.map((question) => {
+            const key = `${item.interactionId}:${question.id}`;
+            const answer = draft[key] ?? { selected: [], custom: '' };
+            return h('fieldset', { className: 'dsc-pending-question', key, disabled: blocked },
+              h('legend', null, question.header ? `${question.header} · ${question.question}` : question.question),
+              question.detail && h('p', { className: 'dsc-copy' }, question.detail),
+              question.options?.map((option) => h('label', { key: option.label },
+                h('input', { type: question.multiSelect ? 'checkbox' : 'radio', name: key,
+                  checked: answer.selected.includes(option.label), disabled: blocked,
+                  onChange: () => updateQuestion(key, question.multiSelect
+                    ? answer.selected.includes(option.label)
+                      ? answer.selected.filter((label) => label !== option.label)
+                      : [...answer.selected, option.label]
+                    : [option.label]),
+                }), ` ${option.label}`, option.description && h('small', null, ` — ${option.description}`))),
+              h('input', { type: 'text', className: 'dsc-input', value: answer.custom, disabled: blocked,
+                maxLength: 4096, placeholder: t('questionCustom'), 'aria-label': `${question.question} — ${t('questionCustom')}`,
+                onChange: (event) => updateQuestion(key, answer.selected, event.target.value) }));
+          }),
+          h('div', { className: 'dsc-pending-actions' },
+            item.kind === 'approval'
+              ? h(React.Fragment, null,
+                h(Button, { disabled: blocked, onClick: () => void submit(item, 'reject') }, busy?.id === item.interactionId ? t('deciding') : t('rejectOnce')),
+                h(Button, { primary: true, disabled: blocked, onClick: () => void submit(item, 'allow-once') }, busy?.id === item.interactionId ? t('deciding') : t('allowOnce')))
+              : h(Button, { primary: true, disabled: blocked, onClick: () => void submit(item) }, busy?.id === item.interactionId ? t('deciding') : t('sendAnswers')),
+            h(Button, { disabled: blocked, onClick: () => void submit(item, undefined, true) }, busy?.id === item.interactionId ? t('takingOver') : t('takeover'))));
+      }),
+      currentFeedback.map((item) => h('div', { key: item.id, className: 'dsc-session-dock-result', role: 'status' }, item.text))));
+    }
+
     interface ConnectorProps {
       readonly ctx: ClientContext;
       readonly t: Translate;
@@ -228,6 +445,7 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState<ConnectorStatus | null>(null);
       const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
       const [pendingInteractions, setPendingInteractions] = useState<readonly PendingDesktopInteraction[]>([]);
+      const [questionDraft, setQuestionDraft] = useState<Record<string, { selected: string[]; custom: string }>>({});
       const [serverUrl, setServerUrl] = useState('');
       const [pairingCode, setPairingCode] = useState('');
       const [deviceName, setDeviceName] = useState('DSH Desktop');
@@ -378,6 +596,22 @@ window.__ModuleLoader__.load({
         }, t('grantsSaved'));
       };
 
+      const decide = (item: PendingDesktopInteraction, decision?: 'allow-once' | 'reject'): void => {
+        const answers = item.questions?.map((question) => {
+          const draft = questionDraft[`${item.interactionId}:${question.id}`];
+          return { id: question.id, selected: draft?.selected ?? [], ...(draft?.custom.trim() ? { custom: draft.custom.trim() } : {}) };
+        });
+        void run('decide', async () => {
+          await call(ctx, 'interaction.decide', {
+            interactionId: item.interactionId, kind: item.kind,
+            ...(item.kind === 'approval' ? { decision } : { answers }),
+          });
+          setPendingInteractions((current) => current.filter((pending) => pending.interactionId !== item.interactionId));
+        }, t('decisionRecorded'));
+      };
+      const updateQuestion = (key: string, selected: string[], custom?: string): void => {
+        setQuestionDraft((draft) => ({ ...draft, [key]: { selected, custom: custom ?? draft[key]?.custom ?? '' } }));
+      };
       const takeOver = (interactionId: string): void => {
         void run('takeover', async () => {
           await call(ctx, 'interaction.takeover', { interactionId });
@@ -440,15 +674,41 @@ window.__ModuleLoader__.load({
             h('p', { className: 'dsc-copy' }, t('pendingCopy')),
             pendingInteractions.map((item) => {
               const remaining = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1_000));
+              const blocked = Boolean(busy) || remaining === 0;
               return h('div', { className: 'dsc-pending-item', key: item.interactionId },
                 h('div', { className: 'dsc-pending-detail' },
                   h('div', { className: 'dsc-pending-title' }, item.title),
                   h('div', { className: 'dsc-pending-meta' },
-                    `${t(item.kind === 'approval' ? 'pendingApproval' : 'pendingQuestion')} · ${item.sessionId} · ${t('pendingRemaining').replace('{seconds}', String(remaining))}`)),
-                h(Button, {
-                  primary: true, disabled: Boolean(busy) || remaining === 0,
-                  onClick: () => takeOver(item.interactionId),
-                }, busy === 'takeover' ? t('takingOver') : t('takeover')));
+                    `${t(item.kind === 'approval' ? 'pendingApproval' : 'pendingQuestion')} · ${item.sessionId} · ${t('pendingRemaining').replace('{seconds}', String(remaining))}`),
+                  item.reason && h('p', { className: 'dsc-pending-reason' }, item.reason)),
+                item.kind === 'question' && item.questions?.map((question) => {
+                  const key = `${item.interactionId}:${question.id}`;
+                  const draft = questionDraft[key] ?? { selected: [], custom: '' };
+                  return h('div', { className: 'dsc-pending-question', key },
+                    question.header && h('strong', null, question.header),
+                    h('div', null, question.question),
+                    question.detail && h('p', { className: 'dsc-copy' }, question.detail),
+                    question.options?.map((option) => h('label', { key: option.label },
+                      h('input', {
+                        type: question.multiSelect ? 'checkbox' : 'radio', name: key,
+                        checked: draft.selected.includes(option.label), disabled: blocked,
+                        onChange: () => updateQuestion(key, question.multiSelect
+                          ? draft.selected.includes(option.label)
+                            ? draft.selected.filter((label) => label !== option.label)
+                            : [...draft.selected, option.label]
+                          : [option.label]),
+                      }), ` ${option.label}`, option.description && h('small', null, ` — ${option.description}`))),
+                    h('input', { type: 'text', className: 'dsc-input', value: draft.custom,
+                      placeholder: t('questionCustom'), disabled: blocked, maxLength: 4096,
+                      onChange: (event) => updateQuestion(key, draft.selected, event.target.value) }));
+                }),
+                h('div', { className: 'dsc-pending-actions' },
+                  item.kind === 'approval'
+                    ? h(React.Fragment, null,
+                      h(Button, { disabled: blocked, onClick: () => decide(item, 'reject') }, t('rejectOnce')),
+                      h(Button, { primary: true, disabled: blocked, onClick: () => decide(item, 'allow-once') }, busy === 'decide' ? t('deciding') : t('allowOnce')))
+                    : h(Button, { primary: true, disabled: blocked, onClick: () => decide(item) }, busy === 'decide' ? t('deciding') : t('sendAnswers')),
+                  h(Button, { disabled: blocked, onClick: () => takeOver(item.interactionId) }, busy === 'takeover' ? t('takingOver') : t('takeover'))));
             })),
           settingsCard,
           h('section', { className: 'dsc-card dsc-grant-card' },
@@ -589,6 +849,12 @@ window.__ModuleLoader__.load({
           useEffect(() => ctx.locale.subscribe(() => revision((value) => value + 1)), []);
           return h(Connector, { ctx, t });
         }
+        function SessionRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
+          return h(SessionApprovalDock, { key: sessionId, ctx, t, sessionId });
+        }
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: 'dsh-connect-approval', order: 5, locale: NS,
+        }, SessionRoot));
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: PANEL, order: 6, label: () => t('appName'), locale: NS,
         }, Icon));

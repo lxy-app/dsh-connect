@@ -13,7 +13,7 @@ import type { Logger, TransportEnvelope } from '../types.js';
 import { protocolError } from './request-cache.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
 
-/** How long an actively-watching phone owns the prompt before the desktop takes over. */
+/** Legacy Servers without a policy TTL retain a bounded fallback window. */
 const DEFAULT_GRACE_MS = 60_000;
 /** Reserve transit time before the Server's stricter policy TTL can expire. */
 const SERVER_TTL_MARGIN_MS = 1_000;
@@ -37,8 +37,8 @@ export interface InteractionBridgeOptions {
   readonly policy: WorkspacePolicy;
   readonly deviceId: string;
   readonly emit: (event: TransportEnvelope) => void;
-  /** True when a granted phone is actively polling for interactions right now. */
-  /** Optional Server TTL lets the Connector hand off before Server policy expiry. */
+  /** Server reports whether any authorized active phone can receive the request. */
+  /** Optional policy TTL is authoritative; graceMs is a legacy fallback only. */
   readonly audience?: (workspaceId: string) => Promise<boolean | { readonly watching: boolean; readonly ttlMs?: number }>;
   readonly logger?: Logger;
   readonly graceMs?: number;
@@ -50,9 +50,10 @@ interface PendingRelay {
   readonly sessionId: string;
   readonly title: string;
   readonly toolName?: string;
+  readonly reason?: string;
+  readonly questions: readonly AskUserQuestionItem[];
   readonly createdAt: number;
   readonly expiresAt: number;
-  readonly questions: readonly AskUserQuestionItem[];
   settled: boolean;
   delegated: boolean;
   resolve: (value: unknown) => void;
@@ -75,16 +76,11 @@ function sessionOf(agent: InteractionAgent | undefined): string | undefined {
 }
 
 /**
- * Routes DSH approvals and user questions to a phone that is actively watching,
- * without ever leaving two competing prompts on screen.
- *
- * DSH dispatches both seams through a scoped Cordis waterfall whose terminal
- * answerer is the desktop Web client. The bridge registers with `prepend`, but
- * it only takes a request when the Server reports a granted phone polling for
- * interactions. In that case the desktop chain is not started yet: the phone
- * owns the prompt for a short grace period, and the desktop takes over only if
- * the phone does not answer. When no phone is watching, the desktop chain runs
- * untouched and the phone never receives a copy it could not act on.
+ * Routes one DSH waterfall request to the Server and the local Owner panel.
+ * The pending map is the single synchronous decision arbiter: either device
+ * settles it once, or the desktop native answerer receives an explicit handoff.
+ * A granted phone need not be polling in the foreground on current Servers.
+ * Legacy Servers retain their old audience semantics and fallback window.
  */
 export class InteractionBridge {
   readonly #ctx: Pick<HostContext, 'on'>;
@@ -135,8 +131,17 @@ export class InteractionBridge {
       this.#relayQuestion(request, next)) as never, { prepend: true }));
   }
 
-  /** Result of one phone decision, requested through a Server command. */
+  /** Server-authenticated phone response; local Owner uses decideOnDesktop. */
   respond(params: InteractionRespondParams): { readonly accepted: true; readonly interactionId: string } {
+    return this.#respond(params, 'remote');
+  }
+
+  /** Explicit Owner answer on the same pending request, without a second DSH prompt. */
+  decideOnDesktop(params: InteractionRespondParams): { readonly accepted: true; readonly interactionId: string } {
+    return this.#respond(params, 'desktop');
+  }
+
+  #respond(params: InteractionRespondParams, source: 'remote' | 'desktop'): { readonly accepted: true; readonly interactionId: string } {
     const pending = this.#pending.get(params.interactionId);
     if (!pending || pending.settled || pending.delegated) {
       throw protocolError('interaction_not_found', 'The interaction is no longer pending on the desktop');
@@ -151,22 +156,25 @@ export class InteractionBridge {
       if (params.decision !== 'allow-once' && params.decision !== 'reject') {
         throw protocolError('interaction_invalid', 'Approval decisions must be allow-once or reject');
       }
-      this.#settle(pending, 'remote', params.decision === 'allow-once' ? 'allowed-once' : 'rejected');
+      this.#settle(pending, source, params.decision === 'allow-once' ? 'allowed-once' : 'rejected');
     } else {
       const answer = this.#answerOf(pending, params.answers);
-      this.#settle(pending, 'remote', answer);
+      this.#settle(pending, source, answer);
     }
     return { accepted: true, interactionId: params.interactionId };
   }
 
-  /** A minimal, display-safe list for the desktop owner's local panel. */
+  /** Bounded request details for the local Owner panel (never forwarded to another peer). */
   pendingForDesktop(): readonly {
-    interactionId: string; kind: RelayKind; sessionId: string; title: string; toolName?: string; expiresAt: string;
+    interactionId: string; kind: RelayKind; sessionId: string; title: string; toolName?: string;
+    reason?: string; questions?: readonly AskUserQuestionItem[]; expiresAt: string;
   }[] {
     return [...this.#pending.values()].filter((item) => !item.settled && !item.delegated && Date.now() < item.expiresAt)
       .map((item) => ({
         interactionId: item.interactionId, kind: item.kind, sessionId: item.sessionId,
         title: item.title, ...(item.toolName ? { toolName: item.toolName } : {}),
+        ...(item.reason ? { reason: item.reason } : {}),
+        ...(item.kind === 'question' ? { questions: item.questions } : {}),
         expiresAt: new Date(item.expiresAt).toISOString(),
       }));
   }
@@ -258,7 +266,7 @@ export class InteractionBridge {
   ): Promise<unknown> {
     const audience = await this.#watching(view.workspaceId);
     if (!audience.watching) {
-      this.#skip(kind, 'no-watching-phone', {
+      this.#skip(kind, 'no-authorized-phone', {
         sessionId: view.sessionId,
         workspaceId: view.workspaceId,
         toolName: view.toolName,
@@ -267,13 +275,13 @@ export class InteractionBridge {
     }
 
     const interactionId = `int_${randomUUID()}`;
-    // A legacy Server without a TTL hint keeps its original short window.
-    // Current Servers leave one second of transit margin before their cap.
+    // Current Server policy TTL determines the pending window (less transit
+    // margin). A legacy Server without TTL retains the old bounded grace.
     const graceMs = audience.ttlMs === undefined
       ? (audience.legacy ? Math.min(this.#graceMs, 6_000) : this.#graceMs)
-      : Math.min(this.#graceMs, Math.max(200, audience.ttlMs - SERVER_TTL_MARGIN_MS));
+      : Math.max(200, audience.ttlMs - SERVER_TTL_MARGIN_MS);
     const pending = this.#open(kind, interactionId, view.sessionId, view.title, view.toolName,
-      this.#questionsOf(view.questions ?? []), graceMs);
+      view.reason, this.#questionsOf(view.questions ?? []), graceMs);
     pending.handOff = () => this.#handOff(pending, next);
     const settled = new Promise<unknown>((resolve, reject) => {
       pending.resolve = resolve;
@@ -336,6 +344,7 @@ export class InteractionBridge {
     sessionId: string,
     title: string,
     toolName: string | undefined,
+    reason: string | undefined,
     questions: readonly AskUserQuestionItem[],
     graceMs: number,
   ): PendingRelay {
@@ -346,6 +355,7 @@ export class InteractionBridge {
       sessionId,
       title,
       ...(toolName ? { toolName } : {}),
+      ...(reason ? { reason } : {}),
       createdAt: now,
       expiresAt: now + graceMs,
       questions,
@@ -435,7 +445,7 @@ export class InteractionBridge {
       const response = await this.#audience(workspaceId);
       if (typeof response === 'boolean') return { watching: response };
       if (response.ttlMs === undefined) return { watching: response.watching, legacy: true };
-      if (!Number.isSafeInteger(response.ttlMs) || response.ttlMs < 1_200 || response.ttlMs > 600_000) {
+      if (!Number.isSafeInteger(response.ttlMs) || response.ttlMs < 1_200 || response.ttlMs > 86_400_000) {
         return { watching: false };
       }
       return { watching: response.watching, ttlMs: response.ttlMs };

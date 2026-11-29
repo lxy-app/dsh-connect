@@ -388,7 +388,7 @@ paths:
       description: |
         Available to owner and admin roles. The JSON body is strictly decoded and
         rejects unknown fields. `remoteEnabled` and `ttlSeconds` are optional;
-        `ttlSeconds` must be from 30 through 600. A positive `revision` is required
+        `ttlSeconds` must be from 30 through 86400. A positive `revision` is required
         for optimistic concurrency, a stale revision returns 409, and a successful
         update increments the revision.
       security:
@@ -1357,10 +1357,12 @@ paths:
       operationId: decideMobileInteraction
       summary: Answer one approval or question
       description: |
-        One-shot: the first accepted decision consumes the request. The Server
-        forwards it to the desktop Connector, which resolves the matching DSH
-        approval or user-questions waterfall. Failed delivery releases the claim
-        so another phone or the desktop can still answer.
+        One-shot: the Connector's shared pending request accepts one valid
+        decision from the desktop Owner panel or an authorized phone. The Server
+        first reserves phone decisions, then forwards them to the Connector,
+        which resolves the matching DSH waterfall. Failed delivery releases
+        the Server claim; a desktop decision can win in the meantime, in which
+        case a late phone decision fails rather than executing again.
       security:
         - mobileBearer: []
       parameters:
