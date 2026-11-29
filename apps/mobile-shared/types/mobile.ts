@@ -111,10 +111,21 @@ export type MobileSessionList = {
   warnings: MobileAccessWarning[];
 };
 
+/** Omitted means follow the selected desktop's default; never normalize it to standard. */
+export type MobileAgentPreset = 'standard' | 'cordis';
+
 export type MobileSessionCreateResult = {
   sessionId: string;
   workspaceId: string;
   agentPreset?: string;
+};
+
+/** Response from GET /v1/mobile/sessions/{id}/preset */
+export type MobileSessionPreset = {
+  sessionId: string;
+  workspaceId: string;
+  agentPreset?: 'standard' | 'cordis';
+  status: 'ready' | 'unknown';
 };
 
 /** Display-safe projection of one file a session declared for delivery. */

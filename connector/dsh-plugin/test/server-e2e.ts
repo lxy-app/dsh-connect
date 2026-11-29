@@ -308,6 +308,21 @@ async function main(): Promise<void> {
     );
     assert.deepEqual(mobileCreateReplay, mobileCreated);
     assert.equal(host.createCalls, 2, 'mobile create replay must not reach Host twice');
+    for (const agentPreset of ['standard', 'cordis'] as const) {
+      const requestId = `mobile-create-${agentPreset}-${Date.now()}-${process.pid}`;
+      const body = { requestId, deviceId, workspaceId: 'ws-1', agentPreset };
+      const created = await mobileRequest<{ readonly sessionId: string; readonly agentPreset?: string }>(
+        '/v1/mobile/sessions', phone.accessToken, { method: 'POST', body },
+      );
+      assert.equal(created.agentPreset, agentPreset, 'Host-selected Session preset reaches the phone');
+      assert.deepEqual(await mobileRequest('/v1/mobile/sessions', phone.accessToken, { method: 'POST', body }), created);
+      assert.equal(host.createPresets.at(-1), agentPreset);
+      await assert.rejects(mobileRequest('/v1/mobile/sessions', phone.accessToken, {
+        method: 'POST', body: { ...body, agentPreset: agentPreset === 'standard' ? 'cordis' : 'standard' },
+      }), /idempotency_conflict/);
+    }
+    assert.equal(host.createCalls, 4, 'preset replay and conflicting preset must not create another Session');
+    assert.deepEqual(host.createPresets, [undefined, undefined, 'standard', 'cordis']);
     const mobileWorkspaces = await mobileRequest<{ readonly workspaces: readonly { readonly workspace: { readonly id: string } }[] }>(
       '/v1/mobile/workspaces', phone.accessToken,
     );
@@ -475,6 +490,7 @@ async function main(): Promise<void> {
         'durable events and assistant stream',
         'Host unfollow after App disconnect',
         'create + prompt + model selection idempotency',
+        'mobile Session preset standard/cordis + Host echo + replay/conflict',
         'mobile workspace draft catalog + new Session model before first prompt + idempotent replay',
         'mobile model catalog + Session-only selection + model/selection event',
         'device token reconnect',
@@ -607,6 +623,7 @@ async function waitForServer(): Promise<{ readonly code: string }> {
 
 interface HostFixture {
   createCalls: number;
+  readonly createPresets: (string | undefined)[];
   promptCalls: number;
   attachmentReads: number;
   modelSelectCalls: number;
@@ -631,6 +648,7 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
   let selectedModel = defaultModel;
   const host: HostFixture = {
     createCalls: 0,
+    createPresets: [],
     promptCalls: 0,
     attachmentReads: 0,
     modelSelectCalls: 0,
@@ -722,14 +740,15 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
             }))),
           };
         },
-        async create({ workspaceId }: SessionCreateRequest) {
+        async create({ workspaceId, agentPreset }: SessionCreateRequest) {
           assert.equal(workspaceId, 'ws-1');
           host.createCalls += 1;
+          host.createPresets.push(agentPreset);
           const workspace = workspaces[0];
           assert.ok(workspace);
           const sessionId = host.createCalls === 1 ? 'created-session' : `mobile-created-session-${host.createCalls - 1}`;
           (workspace.sessionIds as string[]).push(sessionId);
-          return { sessionId };
+          return { sessionId, agentPreset: agentPreset ?? 'desktop-default' };
         },
         async events(request: SessionPageRequest) {
           assert.equal(request.throughSeq, undefined, 'rc5 resolves the exact history cut');

@@ -352,6 +352,72 @@ test('prompt admission and model selection are serialized per Session', async ()
   assert.equal(selections.length, 1);
 });
 
+test('preset.get returns only an exact sequenced standard or cordis projection', async (t) => {
+  for (const agentPreset of ['standard', 'cordis'] as const) {
+    await t.test(agentPreset, async () => {
+      const { adapter, calls } = setup({
+        projections: async (request, signal) => {
+          assert.deepEqual(request, { sessionId: 's1' });
+          assert.equal(signal, context.signal);
+          return { kind: 'sequenced', asOfSeq: 8, values: { agentPreset } };
+        },
+      });
+      assert.deepEqual(await adapter['preset.get']({ sessionId: 's1', workspaceId: 'ws-1' }, context), {
+        sessionId: 's1', workspaceId: 'ws-1', agentPreset, status: 'ready',
+      });
+      assert.deepEqual(calls, ['projections']);
+    });
+  }
+});
+
+test('preset.get fails closed to unknown for migration, missing and unsupported values', async (t) => {
+  const cases: readonly { name: string; projection: Awaited<ReturnType<SessionController['projections']>> }[] = [
+    { name: 'migration cache is not current', projection: { kind: 'migration-required', values: { agentPreset: 'cordis' } } },
+    { name: 'missing', projection: { kind: 'sequenced', asOfSeq: 1, values: {} } },
+    { name: 'empty', projection: { kind: 'sequenced', asOfSeq: 1, values: { agentPreset: '' } } },
+    { name: 'whitespace', projection: { kind: 'sequenced', asOfSeq: 1, values: { agentPreset: '  ' } } },
+    { name: 'unsupported', projection: { kind: 'sequenced', asOfSeq: 1, values: { agentPreset: 'custom' } } },
+    { name: 'non-string', projection: { kind: 'sequenced', asOfSeq: 1, values: { agentPreset: null } } },
+  ];
+  for (const item of cases) {
+    await t.test(item.name, async () => {
+      const { adapter, calls } = setup({ projections: async () => item.projection });
+      assert.deepEqual(await adapter['preset.get']({ sessionId: 's1', workspaceId: 'ws-1' }, context), {
+        sessionId: 's1', workspaceId: 'ws-1', status: 'unknown',
+      });
+      assert.deepEqual(calls, ['projections']);
+    });
+  }
+});
+
+test('preset.get enforces authorization and input before Host access', async (t) => {
+  await t.test('read scope', async () => {
+    const { adapter, calls } = setup({ scopes: ['prompt'] });
+    await assert.rejects(adapter['preset.get']({ sessionId: 's1', workspaceId: 'ws-1' }, context), { code: 'permission_denied' });
+    assert.deepEqual(calls, []);
+  });
+  await t.test('workspace mismatch', async () => {
+    const { adapter, calls } = setup();
+    await assert.rejects(adapter['preset.get']({ sessionId: 's1', workspaceId: 'ws-2' }, context), { code: 'workspace_mismatch' });
+    assert.deepEqual(calls, []);
+  });
+  for (const [index, params] of [
+    {}, { sessionId: 's1' }, { workspaceId: 'ws-1' }, { sessionId: '', workspaceId: 'ws-1' },
+    { sessionId: 's1', workspaceId: null }, { sessionId: 's1', workspaceId: 'ws-1', persistDefault: false },
+  ].entries()) {
+    await t.test(`invalid params ${index + 1}`, async () => {
+      const { adapter, calls } = setup();
+      await assert.rejects(adapter['preset.get'](params as { sessionId: string; workspaceId: string }, context), { code: 'invalid_request' });
+      assert.deepEqual(calls, []);
+    });
+  }
+});
+
+test('preset.get maps a null Host projection to not_found', async () => {
+  const { adapter } = setup({ projections: async () => null });
+  await assert.rejects(adapter['preset.get']({ sessionId: 's1', workspaceId: 'ws-1' }, context), { code: 'not_found' });
+});
+
 test('model commands reject unknown params before Host access', async () => {
   const { adapter, calls } = setup();
   await assert.rejects(

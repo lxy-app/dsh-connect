@@ -14,6 +14,7 @@
 - 使用 `workspaceRegistry.sessionIds` 校验真实 session → workspace 归属，默认拒绝；归属变化会撤销旧权限和 active follow。
 - prompt 与模型选择全链路 `requestId` 去重，超时后不盲目重新提交。
 - `session.model.catalog` 组合 `modelCatalog + projections`，只读目录不唤醒冷 Agent；省略 `sessionId` 时仅校验 workspace read grant 并调用 `modelCatalog`，返回 `new-session` 草稿投影，不创建 Session、不读 projections 或 resolve Agent；`session.model.select` 重新校验 provider/model/reasoningEffort 后直接调用公开 `agent.model.select`，prompt 与切换按 sessionId 串行，迁移未完成时失败关闭。
+- `session.preset.get` 先校验 Session 的 read 权限与真实 workspace 归属，再读取 `projections({sessionId}, signal)`；仅 sequenced 的 `standard|cordis` 返回 ready，迁移、缺失或未知值返回 unknown，null 返回 not_found。查询不创建/修改 Session、不 resolve Agent、不改桌面默认。
 - follow opening snapshot、持久事件去重/空洞检测、assistant stream 独立坐标；移动端 follow 使用 `compact` 省略大快照，assistant stream 归一化为 `start/delta/end` 文本增量；最后一个 App 事件连接关闭后显式 unfollow。
 - 插件卸载/断连时取消 Host 调用和旧 follow；恢复以 DSH snapshot 为准。
 - 通过同一条已认证出站 WSS 发送 `request` 信封：`pair.updateGrants` 更新桌面自身授权范围，`interaction.audience` 查询具备用户级 `approve` 权限且正在轮询的手机。

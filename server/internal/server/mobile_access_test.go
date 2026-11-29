@@ -22,35 +22,43 @@ type connectorCommandFrame struct {
 
 // answerCommand waits for the next Server command and replies with result.
 func answerCommand(connection *websocket.Conn, method string, result any) error {
+	_, err := answerCommandWithParams(connection, method, result)
+	return err
+}
+
+func answerCommandWithParams(connection *websocket.Conn, method string, result any) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	messageType, data, err := connection.Read(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if messageType != websocket.MessageText {
-		return errInvalidFrame
+		return nil, errInvalidFrame
 	}
 	var command connectorCommandFrame
 	if err := json.Unmarshal(data, &command); err != nil {
-		return err
+		return nil, err
 	}
 	if command.Type != protocol.TypeCommand || command.Method != method {
-		return errUnexpectedCommand
+		return nil, errUnexpectedCommand
 	}
 	payload, err := json.Marshal(result)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	response, err := json.Marshal(protocol.Result{
 		V: protocol.Version, Type: protocol.TypeResult, RequestID: command.RequestID, Result: payload,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	writeCtx, writeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer writeCancel()
-	return connection.Write(writeCtx, websocket.MessageText, response)
+	if err := connection.Write(writeCtx, websocket.MessageText, response); err != nil {
+		return nil, err
+	}
+	return command.Params, nil
 }
 
 var (
@@ -278,6 +286,140 @@ func TestUserPolicyControlsSessionsWorkspacesAndPrompt(t *testing.T) {
 	decodeTestJSON(t, body, &audit)
 	if audit.Total != 2 || audit.Entries[0].SessionID != "sess-created" || audit.Entries[1].SessionID != "sess-created" {
 		t.Fatalf("unexpected create audit: %+v", audit.Entries)
+	}
+}
+
+func TestMobileCreateAgentPresetValidationAndIdempotency(t *testing.T) {
+	environment := newAdminEnvironment(t)
+	connector := pairConnector(t, environment.testEnvironment)
+	phone := loginMobile(t, environment, testOwnerEmail, testOwnerPassword, "Preset iPhone")
+	policy := allowUserAccess(t, environment, phone.User.ID, connector.deviceID, []string{"ws-1"}, []string{"read", "prompt"})
+	url := environment.http.URL + "/v1/mobile/sessions"
+
+	for _, variant := range []struct {
+		name   string
+		preset string
+		result string
+	}{
+		{"standard", "standard", "standard"},
+		{"cordis", "cordis", "cordis"},
+		{"omitted", "", "host-default"},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			request := map[string]any{"requestId": "mobile-create-preset-" + variant.name, "deviceId": connector.deviceID, "workspaceId": "ws-1"}
+			if variant.preset != "" {
+				request["agentPreset"] = variant.preset
+			}
+			type commandResponse struct {
+				params json.RawMessage
+				err    error
+			}
+			commands := make(chan commandResponse, 1)
+			go func() {
+				params, err := answerCommandWithParams(connector.connection, protocol.MethodSessionCreate, map[string]any{
+					"sessionId": "sess-preset-" + variant.name, "workspaceId": "ws-1", "agentPreset": variant.result,
+				})
+				commands <- commandResponse{params, err}
+			}()
+			status, body := testRequest(t, http.MethodPost, url, phone.AccessToken, request)
+			command := <-commands
+			if command.err != nil {
+				t.Fatal(command.err)
+			}
+			if status != http.StatusCreated {
+				t.Fatalf("create status=%d body=%s", status, body)
+			}
+			var params map[string]any
+			decodeTestJSON(t, command.params, &params)
+			if params["workspaceId"] != "ws-1" {
+				t.Fatalf("unexpected command params: %s", command.params)
+			}
+			if variant.preset == "" {
+				if len(params) != 1 {
+					t.Fatalf("omission became explicit preset: %s", command.params)
+				}
+				if _, present := params["agentPreset"]; present {
+					t.Fatalf("omission became explicit preset: %s", command.params)
+				}
+			} else if len(params) != 2 || params["agentPreset"] != variant.preset {
+				t.Fatalf("unexpected command params: %s", command.params)
+			}
+			var created protocol.SessionCreateResult
+			decodeTestJSON(t, body, &created)
+			if created.AgentPreset != variant.result {
+				t.Fatalf("result preset=%q want %q", created.AgentPreset, variant.result)
+			}
+			status, body = testRequest(t, http.MethodPost, url, phone.AccessToken, request)
+			if status != http.StatusCreated {
+				t.Fatalf("identical replay status=%d body=%s", status, body)
+			}
+			request["agentPreset"] = "cordis"
+			if variant.preset == "cordis" {
+				request["agentPreset"] = "standard"
+			}
+			status, body = testRequest(t, http.MethodPost, url, phone.AccessToken, request)
+			assertErrorResponse(t, status, body, http.StatusConflict, protocol.CodeIdempotencyConflict)
+		})
+	}
+	for index, preset := range []any{"unknown", "", nil, 5, true} {
+		status, body := testRequest(t, http.MethodPost, url, phone.AccessToken, map[string]any{
+			"requestId": "invalid-preset-" + string(rune('a'+index)), "deviceId": connector.deviceID, "workspaceId": "ws-1", "agentPreset": preset,
+		})
+		assertErrorResponse(t, status, body, http.StatusBadRequest, protocol.CodeInvalidRequest)
+	}
+	status, body := testRequest(t, http.MethodPost, url, phone.AccessToken, map[string]any{
+		"requestId": "invalid-unknown-field", "deviceId": connector.deviceID, "workspaceId": "ws-1", "agentPreset": "cordis", "unknown": true,
+	})
+	assertErrorResponse(t, status, body, http.StatusBadRequest, protocol.CodeInvalidRequest)
+
+	// Authorization must be checked before a cached successful replay.
+	disabled := false
+	if _, err := environment.server.store.UpdateAccessPolicy(context.Background(), policy.PolicyID, policy.Revision, store.AccessPolicyUpdate{Enabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	status, body = testRequest(t, http.MethodPost, url, phone.AccessToken, map[string]any{
+		"requestId": "mobile-create-preset-cordis", "deviceId": connector.deviceID, "workspaceId": "ws-1", "agentPreset": "cordis",
+	})
+	assertErrorResponse(t, status, body, http.StatusForbidden, protocol.CodeForbidden)
+}
+
+func TestMobileCreateExplicitPresetRejectsDesktopMismatchWithoutRecreating(t *testing.T) {
+	environment := newAdminEnvironment(t)
+	connector := pairConnector(t, environment.testEnvironment)
+	phone := loginMobile(t, environment, testOwnerEmail, testOwnerPassword, "Preset mismatch iPhone")
+	allowUserAccess(t, environment, phone.User.ID, connector.deviceID, []string{"ws-1"}, []string{"prompt"})
+	url := environment.http.URL + "/v1/mobile/sessions"
+
+	for _, variant := range []struct {
+		name   string
+		result map[string]any
+	}{
+		{"missing", map[string]any{"sessionId": "sess-missing", "workspaceId": "ws-1"}},
+		{"mismatch", map[string]any{"sessionId": "sess-mismatch", "workspaceId": "ws-1", "agentPreset": "standard"}},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			request := map[string]any{
+				"requestId": "preset-result-" + variant.name,
+				"deviceId":  connector.deviceID, "workspaceId": "ws-1", "agentPreset": "cordis",
+			}
+			commandErr := make(chan error, 1)
+			go func() {
+				commandErr <- answerCommand(connector.connection, protocol.MethodSessionCreate, variant.result)
+			}()
+			status, body := testRequest(t, http.MethodPost, url, phone.AccessToken, request)
+			if err := <-commandErr; err != nil {
+				t.Fatal(err)
+			}
+			assertErrorResponse(t, status, body, http.StatusInternalServerError, protocol.CodeInternalError)
+
+			// The desktop replied to a command that could have already created a
+			// session. Replays retain the same error without a second command.
+			status, body = testRequest(t, http.MethodPost, url, phone.AccessToken, request)
+			assertErrorResponse(t, status, body, http.StatusInternalServerError, protocol.CodeInternalError)
+			request["agentPreset"] = "standard"
+			status, body = testRequest(t, http.MethodPost, url, phone.AccessToken, request)
+			assertErrorResponse(t, status, body, http.StatusConflict, protocol.CodeIdempotencyConflict)
+		})
 	}
 }
 

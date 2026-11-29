@@ -195,6 +195,39 @@ test('attachment-only prompts complete download, Host staging and controller adm
   ]);
 });
 
+test('create forwards only explicitly selected remote Session presets', async () => {
+  const observed: SessionCreateRequest[] = [];
+  const { adapter } = setup({
+    controller: {
+      async create(request) {
+        observed.push(request);
+        return { sessionId: 's3', agentPreset: request.agentPreset ?? 'desktop-default' };
+      },
+    },
+  });
+  assert.deepEqual(await adapter.create({ workspaceId: 'ws-a' }), {
+    sessionId: 's3', agentPreset: 'desktop-default', workspaceId: 'ws-a',
+  });
+  assert.deepEqual(await adapter.create({ workspaceId: 'ws-a', agentPreset: 'standard' }), {
+    sessionId: 's3', agentPreset: 'standard', workspaceId: 'ws-a',
+  });
+  assert.deepEqual(await adapter.create({ workspaceId: 'ws-a', agentPreset: 'cordis' }), {
+    sessionId: 's3', agentPreset: 'cordis', workspaceId: 'ws-a',
+  });
+  assert.deepEqual(observed, [
+    { workspaceId: 'ws-a' },
+    { workspaceId: 'ws-a', agentPreset: 'standard' },
+    { workspaceId: 'ws-a', agentPreset: 'cordis' },
+  ]);
+});
+
+test('create rejects unsupported remote Session presets without touching Host', async () => {
+  const { adapter, calls } = setup();
+  await assert.rejects(adapter.create({ workspaceId: 'ws-a', agentPreset: 'unknown' }), { code: 'unsupported_parameter' });
+  await assert.rejects(adapter.create({ workspaceId: 'ws-a', agentPreset: '' }), { code: 'unsupported_parameter' });
+  assert.equal(calls.some(([method]) => method === 'create'), false);
+});
+
 test('create rejects arbitrary cwd even inside an authorized workspace', async () => {
   const { adapter, calls } = setup();
   await assert.rejects(adapter.create({ workspaceId: 'ws-a', cwd: '/tmp' }), { code: 'unsupported_parameter' });

@@ -35,6 +35,7 @@
             "session.prompt",
             "session.model.catalog",
             "session.model.select",
+            "session.preset.get",
             "session.follow",
             "session.unfollow",
             "session.cancel",
@@ -118,6 +119,11 @@
       "properties": {
         "workspaceId": {
           "type": "string"
+        },
+        "agentPreset": {
+          "type": "string",
+          "enum": ["standard", "cordis"],
+          "description": "Optional explicit DSH Agent preset; omit to follow the Host-configured default."
         }
       },
       "additionalProperties": false
@@ -177,6 +183,24 @@
     "SessionModelCatalogParams": {
       "type": "object",
       "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionPresetGetParams": {
+      "type": "object",
+      "required": [
+        "sessionId",
         "workspaceId"
       ],
       "properties": {

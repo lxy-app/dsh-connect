@@ -35,13 +35,15 @@ App REST         POST /v1/mobile/interactions/{interactionId}/decision
 
 ## Create / Prompt / Model Selection 幂等边界
 
-`session.create`、`session.prompt` 与 `session.model.select` 都使用持久 `requestId` 幂等。不同命令必须使用不同的 requestId；相同 ID 搭配不同 method、device 或 params 会返回 `idempotency_conflict`。相同并发或完成后的重放返回首次结果，不会再次到达 Connector。模型选择的 `sessionId/workspaceId/provider/model/reasoningEffort` 都进入 command params 与请求哈希。
+`session.create`、`session.prompt` 与 `session.model.select` 都使用持久 `requestId` 幂等。不同命令必须使用不同的 requestId；相同 ID 搭配不同 method、device 或 params 会返回 `idempotency_conflict`。相同并发或完成后的重放返回首次结果，不会再次到达 Connector。移动新建会话可选传 `agentPreset=standard|cordis`，省略字段时跟随 Host 配置默认（不等于 `standard`）；Server 显式校验 allowlist 并将显式值传入 `session.create` command params 与请求哈希，相同 requestId 改变 preset（包括省略与显式指定的差异）会冲突。返回的 `agentPreset` 保留桌面报告的会话实际预设，不由 Server 从请求推断；显式指定时若桌面响应缺失或不匹配，Server 返回 `internal_error`，不以 201 悄悄降级。此时桌面可能已经创建会话，Router 已保存该 requestId 的首次原始结果；同 ID 重放仍返回错误且不会再次创建，客户端不能换新 ID 盲目重试。模型选择的 `sessionId/workspaceId/provider/model/reasoningEffort` 都进入 command params 与请求哈希。
 
 在 Server 确认设备不在线、尚未向 Connector 提交时，创建、提示词和模型选择请求均返回 `device_offline`，并携带 `error.details.submitted=false`。该结果不写入持久幂等 Store，设备恢复后客户端必须沿用原 `requestId` 重试。命令已经写出后发生断线或 timeout 时结果不确定，Server 仍持久化首次结果，重试不会再次提交。移动端“创建并发送首条指令”依次调用 create、可选的模型选择与 prompt，并分别保留独立请求 ID；create 成功后的后续重试不得重新创建会话，模型已确认后的附件或 prompt 重试不得重复切换。模型未确认时不得继续附件或 prompt。
 
 `GET /v1/mobile/sessions/{id}/model` 复用 `read` scope，组合 Host `modelCatalog` 与 Session `modelSelection` 投影，不激活冷 Agent。POST 同路径复用 `prompt` scope，Connector 校验模型后直接调用公开 `agent.model.select`，不调用会保存部署默认值的 `sessionController.selectModel`，也不读写 DSH profile。模型不可用返回 `model_unavailable`，会话需先迁移返回 `session_migration_required`。
 
 `GET /v1/mobile/workspaces/{workspaceId}/model?deviceId=...` 同样复用 `session.model.catalog` 与 `read` scope，但 command params 仅含 `workspaceId`，用于新建会话草稿目录。Connector 只校验工作区 read grant 并调用 Host `modelCatalog`，不创建 Session、不 resolve Agent、不读 projections；响应省略 `sessionId`，`projectionKind=new-session`，`default=effective=catalog.default`，且 `lastUsed=next=null`。
+
+`GET /v1/mobile/sessions/{id}/preset?deviceId=...&workspaceId=...` 通过只读 `session.preset.get` 查询当前 Agent 预设。Connector 先执行 `authorizeSession(sessionId, 'read', workspaceId)`，再调用 Host `projections({sessionId}, signal)`；仅 `kind=sequenced` 且 `values.agentPreset` 为非空 `standard|cordis` 时返回 `{sessionId,workspaceId,agentPreset,status:"ready"}`。迁移待处理、缺失、空白或未知值均返回 `status:"unknown"` 且省略 `agentPreset`，绝不把缓存提示或缺省当成 `standard`；Host 返回 `null` 时映射 404。该查询不创建/修改会话、不 resolve Agent、不改桌面默认，也不写持久幂等记录。
 
 ## App follow 生命周期
 
@@ -101,6 +103,7 @@ POST /v1/mobile/sessions           → 需要 prompt scope，持久 requestId �
 GET  /v1/mobile/sessions/{id}/messages → 稳定 transcript
 GET  /v1/mobile/workspaces/{id}/model  → 需要 read scope，新建会话草稿目录
 GET  /v1/mobile/sessions/{id}/model    → 需要 read scope，目录 + 当前会话模型
+GET  /v1/mobile/sessions/{id}/preset   → 需要 read scope，当前预设或明确 unknown
 POST /v1/mobile/sessions/{id}/model    → 需要 prompt scope，只改会话模型
 POST /v1/mobile/sessions/{id}/prompt   → 需要 prompt scope
 POST /v1/mobile/sessions/{id}/cancel   → 需要 cancel scope

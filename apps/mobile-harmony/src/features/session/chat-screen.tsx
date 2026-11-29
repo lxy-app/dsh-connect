@@ -34,8 +34,9 @@ import { MarkdownText } from '@/components/markdown';
 import { ReadAloudButton } from '@/components/read-aloud-button';
 import { TurnCard } from '@/components/turn-card';
 import { ChatIcon } from '@/components/chat-icon';
-import { StatusBadge } from '@/components/status-badge';
+import { AgentPresetBadge } from '@shared/components/agent-preset-badge';
 import { SessionHeader } from '@shared/components/session-header';
+import { useAgentPreset } from '@shared/hooks/use-agent-preset';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
@@ -59,6 +60,7 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileTranscript,
+  getSessionPreset,
   MobileApiError,
   promptMobileSession,
   uploadMobileAttachment,
@@ -159,6 +161,13 @@ function ChatScreenContent() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const fetchPreset = useCallback(
+    (id: string, device: string, workspace: string) => authorized((serverUrl, token) =>
+      getSessionPreset(serverUrl, token, id, { deviceId: device, workspaceId: workspace }),
+    ),
+    [authorized],
+  );
+  const [presetState, refreshPreset] = useAgentPreset(sessionId, deviceId, workspaceId, fetchPreset);
   const {
     data: modelCatalog,
     loading: modelLoading,
@@ -361,7 +370,10 @@ function ChatScreenContent() {
       if (inflight.current) return;
       inflight.current = true;
       if (mode === 'initial') setLoading(true);
-      if (mode === 'refresh') setRefreshing(true);
+      if (mode === 'refresh') {
+        setRefreshing(true);
+        refreshPreset();
+      }
       try {
         const next = await authorized((serverUrl, token) =>
           getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }),
@@ -401,7 +413,7 @@ function ChatScreenContent() {
         setRefreshing(false);
       }
     },
-    [authorized, deviceId, sessionId, workspaceId],
+    [authorized, deviceId, sessionId, workspaceId, refreshPreset],
   );
 
   useEffect(() => {
@@ -1032,7 +1044,7 @@ function ChatScreenContent() {
           online={deviceOnline}
           workspaceName={workspaceName}
           refreshing={refreshing}
-          status={<StatusBadge label={transcript?.active ? '运行中' : awaitingReply ? '等待中' : '空闲'} tone={transcript?.active ? 'accent' : awaitingReply ? 'warning' : 'neutral'} />}
+          status={<AgentPresetBadge preset={presetState.preset} loaded={presetState.loaded} colors={theme} />}
           onOpenDrawer={layout.isExpanded ? undefined : () => setDrawerOpen(true)}
           onCreate={() => openNewSession()}
           onRefresh={() => void loadLatest('refresh')}

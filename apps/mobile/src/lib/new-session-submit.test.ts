@@ -31,6 +31,57 @@ test('new session sends a text-only first prompt after one create', async () => 
   assert.equal(result.sent, true);
 });
 
+test('explicit mode must be confirmed before any first-prompt side effect, including on retry', async () => {
+  for (const returned of [undefined, 'standard', 'default']) {
+    const calls: string[] = [];
+    let createdAttempt: MobileSessionCreateResult | null = null;
+    const input = {
+      agentPreset: 'cordis' as const,
+      attachments: [image()],
+      createSession: async () => {
+        calls.push('create');
+        return { ...created, agentPreset: returned };
+      },
+      onCreated: (value: MobileSessionCreateResult) => { calls.push('record'); createdAttempt = value; },
+      selectModel: async () => { calls.push('model'); },
+      uploadAttachment: async (item: PromptAttachmentDraft) => { calls.push('upload'); return item; },
+      prompt: async () => { calls.push('prompt'); },
+    };
+    await assert.rejects(submitNewSessionDraft({ ...input, created: null }), /模式与所选模式不一致/);
+    await assert.rejects(submitNewSessionDraft({ ...input, created: createdAttempt }), /模式与所选模式不一致/);
+    assert.deepEqual(calls, ['create', 'record', 'record']);
+  }
+});
+
+test('rejected explicit create cannot send a first prompt', async () => {
+  let prompts = 0;
+  await assert.rejects(submitNewSessionDraft({
+    created: null,
+    agentPreset: 'standard',
+    attachments: [],
+    createSession: async () => { throw new Error('unsupported agentPreset'); },
+    uploadAttachment: async (item) => item,
+    prompt: async () => { prompts += 1; },
+  }), /unsupported agentPreset/);
+  assert.equal(prompts, 0);
+});
+
+test('selected mode is verified while omitted mode accepts desktop default', async () => {
+  for (const selected of [undefined, 'standard', 'cordis'] as const) {
+    let prompts = 0;
+    const result = await submitNewSessionDraft({
+      created: null,
+      agentPreset: selected,
+      attachments: [],
+      createSession: async () => ({ ...created, agentPreset: selected ?? 'desktop-custom' }),
+      uploadAttachment: async (item) => item,
+      prompt: async () => { prompts += 1; },
+    });
+    assert.equal(result.sent, true);
+    assert.equal(prompts, 1);
+  }
+});
+
 test('new session uploads in order and prompts with the fresh attachment ids', async () => {
   const drafts = [image('one.png'), image('two.png')];
   const uploads: string[] = [];

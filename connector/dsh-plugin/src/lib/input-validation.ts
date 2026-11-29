@@ -154,6 +154,17 @@ export function modelCatalogInput(params: SessionModelCatalogInputParams): {
   };
 }
 
+export function presetGetInput(params: SessionModelCatalogInputParams): {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+} {
+  assertAllowedKeys(params, ['sessionId', 'workspaceId']);
+  return {
+    sessionId: sessionAddress(params.sessionId).sessionId,
+    workspaceId: requiredText(params.workspaceId, 'workspaceId', 128),
+  };
+}
+
 export function modelSelectInput(params: SessionModelSelectInputParams): {
   readonly sessionId: string;
   readonly workspaceId: string;

@@ -85,6 +85,31 @@ test('model commands route to Host and selection retries keep one stable outcome
   assert.equal(transport.sent[2]?.result !== undefined, true);
 });
 
+test('session.preset.get is allowlisted and routes its exact params to Host', async () => {
+  const transport = new FakeTransport();
+  let received: { params: unknown; requestId: string; signal: AbortSignal } | undefined;
+  const handler = new CommandHandler({
+    transport,
+    host: {
+      async 'preset.get'(params, context) {
+        received = { params, requestId: context.requestId, signal: context.signal };
+        return { sessionId: params.sessionId, workspaceId: params.workspaceId, agentPreset: 'cordis', status: 'ready' };
+      },
+    },
+  });
+  await handler.handle({
+    v: 1, type: 'command', requestId: 'preset-1', method: 'session.preset.get',
+    params: { sessionId: 's1', workspaceId: 'ws-1' },
+  });
+  assert.ok(received);
+  assert.deepEqual(received.params, { sessionId: 's1', workspaceId: 'ws-1' });
+  assert.equal(received.requestId, 'preset-1');
+  assert.equal(received.signal instanceof AbortSignal, true);
+  assert.deepEqual(transport.sent[0]?.result, {
+    sessionId: 's1', workspaceId: 'ws-1', agentPreset: 'cordis', status: 'ready',
+  });
+});
+
 test('the same requestId with different params returns idempotency_conflict', async () => {
   const transport = new FakeTransport();
   let calls = 0;

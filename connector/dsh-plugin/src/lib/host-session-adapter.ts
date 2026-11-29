@@ -19,6 +19,7 @@ import type {
   SessionModelCatalogResult,
   SessionModelSelectResult,
   SessionModelSelection,
+  SessionPresetGetResult,
   TransportEnvelope,
   UnknownRecord,
 } from '../types.js';
@@ -36,7 +37,7 @@ import { AttachmentFetcher, guessKind, guessMime } from './attachment-fetch.js';
 import type { AttachmentByteReader, AttachmentUploader, MessageAttachmentByteReader } from './attachment-fetch.js';
 import { displayName, evaluateAttachmentPath, ATTACHMENT_ERROR_TOO_LARGE, ATTACHMENT_ERROR_UNAVAILABLE } from './attachment-policy.js';
 import { CursorJournal } from './cursor-journal.js';
-import { modelCatalogInput, modelSelectInput, pageInput, promptInput, sessionAddress } from './input-validation.js';
+import { modelCatalogInput, modelSelectInput, pageInput, presetGetInput, promptInput, sessionAddress } from './input-validation.js';
 import type {
   PageInputParams,
   PromptInputParams,
@@ -118,6 +119,7 @@ export interface SessionPromptParams extends PromptInputParams {
 }
 
 export type SessionModelCatalogParams = SessionModelCatalogInputParams;
+export type SessionPresetGetParams = SessionModelCatalogInputParams;
 export type SessionModelSelectParams = SessionModelSelectInputParams;
 
 /** Wiring for phone-uploaded prompt attachments. */
@@ -271,6 +273,9 @@ export class HostSessionAdapter {
   }
 
   async create(params: SessionCreateParams): Promise<TransportEnvelope> {
+    if (params.agentPreset !== undefined && params.agentPreset !== 'standard' && params.agentPreset !== 'cordis') {
+      throw protocolError('unsupported_parameter', 'Only the standard and cordis Session presets are available remotely');
+    }
     if (params.title !== undefined) {
       throw protocolError('unsupported_parameter', 'DSH session.create does not accept a title');
     }
@@ -542,6 +547,21 @@ export class HostSessionAdapter {
       })),
       projectionKind,
     };
+  }
+
+  async 'preset.get'(
+    params: SessionPresetGetParams,
+    { signal }: { readonly signal: AbortSignal },
+  ): Promise<SessionPresetGetResult> {
+    const input = presetGetInput(params);
+    const workspaceId = await this.#authorizeSession(input.sessionId, 'read', input.workspaceId);
+    const projections = await this.#controller.projections({ sessionId: input.sessionId }, signal);
+    if (projections === null) throw protocolError('not_found', `Session "${input.sessionId}" was not found`);
+    const agentPreset = projections.values.agentPreset;
+    if (projections.kind !== 'sequenced' || (agentPreset !== 'standard' && agentPreset !== 'cordis')) {
+      return { sessionId: input.sessionId, workspaceId, status: 'unknown' };
+    }
+    return { sessionId: input.sessionId, workspaceId, agentPreset, status: 'ready' };
   }
 
   async 'model.select'(
