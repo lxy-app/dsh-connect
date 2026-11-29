@@ -147,7 +147,7 @@ describe('ApprovalsPage', () => {
   });
 
   it('saves the real policy fields with revision and refreshes after success', async () => {
-    const updatedPolicy: ApprovalPolicy = { ...policy, remoteEnabled: false, ttlSeconds: 300, revision: 8 };
+    const updatedPolicy: ApprovalPolicy = { ...policy, remoteEnabled: false, ttlSeconds: 86400, revision: 8 };
     apiMocks.updateApprovalPolicy.mockResolvedValue(updatedPolicy);
     apiMocks.approvalPolicy.mockResolvedValueOnce(policy).mockResolvedValueOnce(updatedPolicy);
     const user = userEvent.setup();
@@ -157,11 +157,11 @@ describe('ApprovalsPage', () => {
     await user.click(enabled);
     const ttl = screen.getByRole('spinbutton', { name: '审批 TTL（秒）' });
     await user.clear(ttl);
-    await user.type(ttl, '300');
+    await user.type(ttl, '86400');
     await user.click(screen.getByRole('button', { name: '保存审批策略' }));
 
     await waitFor(() => {
-      expect(apiMocks.updateApprovalPolicy).toHaveBeenCalledWith({ remoteEnabled: false, ttlSeconds: 300, revision: 7 });
+      expect(apiMocks.updateApprovalPolicy).toHaveBeenCalledWith({ remoteEnabled: false, ttlSeconds: 86400, revision: 7 });
     });
     await waitFor(() => {
       expect(apiMocks.approvalPolicy).toHaveBeenCalledTimes(2);

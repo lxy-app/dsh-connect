@@ -84,8 +84,8 @@ export function ApprovalsPage() {
 
   const savePolicy = async () => {
     if (!policy || !draft || !canManage) return;
-    if (!Number.isSafeInteger(draft.ttlSeconds) || draft.ttlSeconds < 30 || draft.ttlSeconds > 600) {
-      message.warning('审批 TTL 必须是 30–600 秒的整数');
+    if (!Number.isSafeInteger(draft.ttlSeconds) || draft.ttlSeconds < 30 || draft.ttlSeconds > 86400) {
+      message.warning('审批 TTL 必须是 30–86400 秒的整数');
       return;
     }
 
@@ -203,7 +203,7 @@ export function ApprovalsPage() {
                       id="approval-ttl"
                       aria-label="审批 TTL（秒）"
                       min={30}
-                      max={600}
+                      max={86400}
                       precision={0}
                       value={draft.ttlSeconds}
                       onChange={(ttlSeconds) => setDraft((current) => current ? { ...current, ttlSeconds: ttlSeconds ?? 0 } : current)}
@@ -211,6 +211,7 @@ export function ApprovalsPage() {
                   </Space>
                   <Button type="primary" loading={submitting} onClick={() => void savePolicy()}>保存审批策略</Button>
                 </Space>
+                <Text type="secondary">可设 30–86400 秒（最长 1 天），默认 600 秒；新版 Connector 以 Server TTL 为共享审批窗口上限，预留 1 秒传输裕量；旧版 Connector 可能仍受本地窗口限制。</Text>
                 <Text type="secondary">保存携带 revision；发生冲突时不会覆盖你当前的开关与 TTL 选择。</Text>
               </>
             ) : (

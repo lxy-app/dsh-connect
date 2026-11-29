@@ -95,8 +95,8 @@ func (s *Server) handleAdminUpdateApprovalPolicy(w http.ResponseWriter, r *http.
 		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "a positive revision is required", false))
 		return
 	}
-	if request.TTLSeconds != nil && (*request.TTLSeconds < 30 || *request.TTLSeconds > 600) {
-		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "ttlSeconds must be between 30 and 600", false))
+	if request.TTLSeconds != nil && (*request.TTLSeconds < 30 || *request.TTLSeconds > 86400) {
+		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "ttlSeconds must be between 30 and 86400", false))
 		return
 	}
 	updated, err := s.store.UpdateApprovalPolicy(r.Context(), request.Revision, store.ApprovalPolicyUpdate{

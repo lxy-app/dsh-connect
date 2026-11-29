@@ -315,9 +315,9 @@ type MobileWorkspaceSummary struct {
 	Scopes []string `json:"scopes,omitempty"`
 }
 
-// InteractionAudienceResponse tells the Connector whether an authorized user's
-// phone is actively polling for interactions, so it can hand the prompt to that
-// phone first instead of racing two UIs.
+// InteractionAudienceResponse tells the Connector whether an active, authorized
+// mobile device may receive this workspace's interaction. The wire key remains
+// `watching` for v1 compatibility; foreground polling is not a prerequisite.
 type InteractionAudienceResponse struct {
 	Watching bool `json:"watching"`
 	// TTLMS caps newly offered phone windows; Connector reserves transit time.
