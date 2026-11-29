@@ -1301,6 +1301,67 @@ paths:
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/queue:
+    get:
+      tags: [mobileAccess]
+      operationId: getMobileSessionQueue
+      summary: Read one page of the current Session queue
+      description: Requires read scope. Continue with the returned itemId, revision and UTF-16 offset. A changed cursor requires a fresh read. Items expose requestId when the Host supplies it, allowing positive confirmation of a queued prompt; absence alone does not prove immediate execution. Cold Sessions without a live queue snapshot return 409 until opened.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {in: query, name: deviceId, required: true, schema: {type: string}}
+        - {in: query, name: workspaceId, required: true, schema: {type: string}}
+        - {in: query, name: itemId, schema: {type: string}}
+        - {in: query, name: offset, schema: {type: integer, minimum: 0}}
+        - {in: query, name: revision, schema: {type: string}}
+      responses:
+        "200":
+          description: Ordered text segments of pending messages.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileQueuePage}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: Queue changed during pagination, or the cold Session has no live queue snapshot.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+    post:
+      tags: [mobileAccess]
+      operationId: updateMobileQueueItem
+      summary: Remove or steer one pending Host message
+      description: Requires a prompt grant for this Session. The same requestId replays the first outcome.
+      security:
+        - mobileBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileQueueUpdateRequest}
+      responses:
+        "200":
+          description: The desktop applied the action to the original message.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileQueueAck}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: Queue item or active turn changed, requestId input conflicted, or the cold Session has no live queue snapshot.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/sessions/{sessionId}/cancel:
     post:
       tags: [mobileAccess]

@@ -31,6 +31,29 @@ import type {
   MobileWorkspaceSummary,
 } from '@shared/types/mobile';
 
+import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
+
+export function getSessionQueue(serverUrl: string, accessToken: string, sessionId: string, scope: { deviceId: string; workspaceId: string }) {
+  return readSessionQueue((cursor) => {
+    const query = new URLSearchParams(scope);
+    if (cursor) {
+      query.set('itemId', cursor.itemId);
+      query.set('revision', cursor.revision);
+      query.set('offset', String(cursor.offset));
+    }
+    return requestJSON(serverUrl, `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/queue?${query.toString()}`, { method: 'GET', accessToken });
+  });
+}
+
+export async function updateSessionQueue(serverUrl: string, accessToken: string, sessionId: string, input: {
+  deviceId: string; workspaceId: string; requestId: string; itemId: string; action: QueueAction;
+}) {
+  const result = await requestJSON(serverUrl, `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/queue`, {
+    method: 'POST', accessToken, body: input,
+  });
+  if (!isRecord(result) || result.accepted !== true) throw invalidResponse();
+}
+
 const API_TIMEOUT_MS = 15_000;
 const ATTACHMENT_UPLOAD_TIMEOUT_MS = 120_000;
 

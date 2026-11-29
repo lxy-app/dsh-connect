@@ -23,7 +23,7 @@ export function resolvePendingReply<T extends PendingReplyProgress>(
     if (message.seq > current.afterSeq || userObserved) userObserved = true;
     sentSeq = Math.max(sentSeq, message.seq);
   }
-  const replied = transcript.messages.some(
+  const replied = (current.text === '' || userObserved) && transcript.messages.some(
     (message) => message.role === 'assistant' && message.seq > sentSeq,
   );
   const turnEnded = (transcript.turnEndSeq ?? 0) > sentSeq

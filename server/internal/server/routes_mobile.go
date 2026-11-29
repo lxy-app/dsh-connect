@@ -27,6 +27,8 @@ func (s *Server) mobileRoutes(mux chi.Router) {
 			routeGET(r, "/sessions/{sessionId}/preset", s.handleMobileSessionPreset)
 			routePOST(r, "/sessions/{sessionId}/model", s.handleMobileSessionModelSelect)
 			routePOST(r, "/sessions/{sessionId}/prompt", s.handleMobileSessionPrompt)
+			routeGET(r, "/sessions/{sessionId}/queue", s.handleMobileQueueList)
+			routePOST(r, "/sessions/{sessionId}/queue", s.handleMobileQueueUpdate)
 			routePOST(r, "/sessions/{sessionId}/cancel", s.handleMobileSessionCancel)
 			routePOST(r, "/sessions/{sessionId}/attachments", s.handleMobileAttachmentUpload)
 			routeGET(r, "/interactions", s.handleMobileInteractions)

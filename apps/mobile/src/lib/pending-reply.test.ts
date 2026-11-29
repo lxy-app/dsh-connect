@@ -42,6 +42,21 @@ test('an identical historical user message does not mark the new prompt as obser
   assert.equal(resolvePendingReply(pending, transcript), pending);
 });
 
+test('an older Turn reply cannot complete a new non-empty prompt before its user is observed', () => {
+  const pending = { since: 1, afterSeq: 5, text: 'continue' };
+  const olderTurn = {
+    messages: [{ role: 'assistant', text: 'older answer', seq: 7 }],
+    turnEndSeq: 8,
+  };
+  assert.equal(resolvePendingReply(pending, olderTurn), pending);
+  assert.equal(resolvePendingReply(pending, {
+    messages: [
+      { role: 'user', text: 'continue', seq: 9 },
+      { role: 'assistant', text: 'new answer', seq: 10 },
+    ],
+  }), null);
+});
+
 test('a durable assistant reply clears waiting regardless of turn end presence', () => {
   assert.equal(resolvePendingReply(
     { since: 1, afterSeq: 5, text: 'continue' },

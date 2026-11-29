@@ -36,6 +36,8 @@ const (
 	MethodSessionPresetGet    = "session.preset.get"
 	MethodSessionFollow       = "session.follow"
 	MethodSessionUnfollow     = "session.unfollow"
+	MethodSessionQueueList    = "session.queue.list"
+	MethodSessionQueueUpdate  = "session.queue.update"
 	MethodSessionCancel       = "session.cancel"
 	// MethodSessionAttachmentFetch asks the Connector to re-read one declared
 	// file and upload its bytes to the Server attachment store. Bytes never
@@ -425,6 +427,31 @@ type MobileMessage struct {
 	// delivered files, so the App can render it as a delivery card.
 	Delivery   bool      `json:"delivery,omitempty"`
 	OccurredAt time.Time `json:"occurredAt"`
+}
+
+type MobileQueueUpdateRequest struct {
+	RequestID   string `json:"requestId"`
+	DeviceID    string `json:"deviceId"`
+	WorkspaceID string `json:"workspaceId"`
+	ItemID      string `json:"itemId"`
+	Action      string `json:"action"`
+}
+
+type MobileQueuePage struct {
+	Items []MobileQueueItem  `json:"items"`
+	Next  *MobileQueueCursor `json:"next,omitempty"`
+}
+
+type MobileQueueItem struct {
+	ID        string `json:"id"`
+	RequestID string `json:"requestId,omitempty"`
+	Text      string `json:"text"`
+}
+
+type MobileQueueCursor struct {
+	Revision string `json:"revision"`
+	ItemID   string `json:"itemId"`
+	Offset   int    `json:"offset"`
 }
 
 type MobileTranscriptResponse struct {

@@ -19,6 +19,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { File } from 'expo-file-system';
 
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
+import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
+import { useSessionQueue } from '@shared/hooks/use-session-queue';
+import type { QueueAction } from '@shared/lib/session-queue';
 import { SessionInteractionLayer } from '@shared/components/session-interaction-layer';
 import { ModelSheet } from '@/features/session/model-sheet';
 import { MoreOptionsSheet } from '@/features/session/more-options-sheet';
@@ -36,6 +39,7 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { useKeyboardInset } from '@/hooks/use-keyboard-inset';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
+import { appendAssistantDelta, beginAssistantStream, endAssistantStream, initialAssistantStreamState, shouldClearAssistantStream, type AssistantStreamState } from '@shared/lib/assistant-stream-state';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
@@ -56,6 +60,8 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileTranscript,
+  getSessionQueue,
+  updateSessionQueue,
   getSessionPreset,
   MobileApiError,
   promptMobileSession,
@@ -180,6 +186,9 @@ function ChatScreenContent() {
   const voiceFinishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const speechInitialized = useRef(false);
   const lastSpokenSeq = useRef(0);
+  const promptAttempt = useRef<{ text: string; attachments: string; requestId: string } | null>(null);
+  const queueActionAttempt = useRef<{ itemId: string; action: QueueAction; requestId: string } | null>(null);
+  const submittingPrompt = useRef(false);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [optimistic, setOptimistic] = useState<MobileMessage | null>(null);
@@ -187,11 +196,11 @@ function ChatScreenContent() {
     { since: number; afterSeq: number; text: string; userObserved?: boolean } | null
   >(() => single(params.awaitingReply) === '1' ? { since: Date.now(), afterSeq: 0, text: '' } : null);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [streamText, setStreamText] = useState('');
+  const [assistantStream, setAssistantStream] = useState<AssistantStreamState>(initialAssistantStreamState);
   const inflight = useRef(false);
   const cursorInitialized = useRef(false);
   const latestSeqRef = useRef(0);
-  const streamClearAfter = useRef(0);
+  const streamText = assistantStream.text;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const stickToBottom = useRef(true);
 
@@ -329,6 +338,36 @@ function ChatScreenContent() {
   }, [clearVoiceFinishTimer, stopCloudAudio]);
 
   const canPrompt = scopes.includes('prompt');
+  const [historyHeight, setHistoryHeight] = useState(0);
+  const [queueHeight, setQueueHeight] = useState(0);
+  const readQueue = useCallback(() => authorized((url, token) =>
+    getSessionQueue(url, token, sessionId, { deviceId, workspaceId })),
+  [authorized, deviceId, sessionId, workspaceId]);
+  const updateQueue = useCallback((itemId: string, action: QueueAction) => {
+    const previous = queueActionAttempt.current;
+    const requestId = previous?.itemId === itemId && previous.action === action
+      ? previous.requestId : createRequestId('mqu');
+    queueActionAttempt.current = { itemId, action, requestId };
+    return authorized((url, token) => updateSessionQueue(url, token, sessionId, {
+      requestId, deviceId, workspaceId, itemId, action,
+    })).then((result) => {
+      queueActionAttempt.current = null;
+      return result;
+    }, (cause: unknown) => {
+      if (cause instanceof MobileApiError && cause.status >= 400 && cause.status < 500
+        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code)) queueActionAttempt.current = null;
+      throw cause;
+    });
+  }, [authorized, deviceId, sessionId, workspaceId]);
+  const running = transcript?.active === true;
+  const queue = useSessionQueue(readQueue, updateQueue, Boolean(canPrompt && sessionId && deviceId && workspaceId), running);
+  const refreshQueue = queue.refresh;
+  const actOnQueue = (id: string, action: QueueAction) => {
+    void queue.act(id, action).catch((cause: unknown) => {
+      Alert.alert(action === 'steer' ? '插话未确认' : '删除未确认',
+        cause instanceof MobileApiError && cause.code === 'conflict' ? '这条消息或当前轮的状态已变化，请查看最新队列。' : describeMobileApiError(cause));
+    });
+  };
   const canCancel = scopes.includes('cancel');
   const openModelSheet = useCallback(() => {
     setModelSheetOpen(true);
@@ -353,6 +392,7 @@ function ChatScreenContent() {
       if (mode === 'refresh') {
         setRefreshing(true);
         refreshPreset();
+        void refreshQueue().catch(() => undefined);
       }
       try {
         const next = await authorized((serverUrl, token) =>
@@ -372,12 +412,9 @@ function ChatScreenContent() {
           (highest, message) => Math.max(highest, message.seq),
           0,
         );
-        const finalized = next.messages.some(
-          (message) => message.role === 'assistant' && message.seq > streamClearAfter.current,
-        );
-        if (finalized) {
-          setStreamText((current) => (current ? '' : current));
-        }
+        setAssistantStream((current) => shouldClearAssistantStream(current, next.messages) && current.text
+          ? { ...current, text: '' }
+          : current);
         if (!cursorInitialized.current) {
           cursorInitialized.current = true;
           setOlderCursor(next.nextCursor);
@@ -393,7 +430,7 @@ function ChatScreenContent() {
         setRefreshing(false);
       }
     },
-    [authorized, deviceId, sessionId, workspaceId, refreshPreset],
+    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
   );
 
   useEffect(() => {
@@ -464,11 +501,14 @@ function ChatScreenContent() {
             onClose: () => {
               scheduleReconnect();
             },
-            onStart: () => undefined,
-            onDelta: (text) => {
-              setStreamText((currentText) => currentText + text);
+            onStart: (attemptId) => {
+              setAssistantStream((current) => beginAssistantStream(current, attemptId, latestSeqRef.current));
             },
-            onEnd: () => {
+            onDelta: (text, attemptId) => {
+              setAssistantStream((current) => appendAssistantDelta(current, attemptId, text));
+            },
+            onEnd: (attemptId) => {
+              setAssistantStream((current) => endAssistantStream(current, attemptId));
               void loadLatest('silent');
             },
             onRefresh: () => {
@@ -485,7 +525,9 @@ function ChatScreenContent() {
       }
     }
 
-    if (streamClearAfter.current === 0) streamClearAfter.current = latestSeqRef.current;
+    setAssistantStream((current) => current.clearAfter === 0
+      ? { ...current, clearAfter: latestSeqRef.current }
+      : current);
     void connect();
     return () => {
       disposed = true;
@@ -721,26 +763,37 @@ function ChatScreenContent() {
 
   const send = async () => {
     const text = draft.trim();
-    if (!canSubmitPrompt(text, attachments) || sending || uploadingAttachments || !canPrompt || modelPending) return;
+    if (submittingPrompt.current || !canSubmitPrompt(text, attachments) || sending || uploadingAttachments || !canPrompt || modelPending) return;
     // Use the post-upload snapshot: the original React state still contains
     // local/failed entries and none of the ids returned by these uploads.
+    submittingPrompt.current = true;
     let stagedAttachments = attachments;
     if (attachments.some((item) => item.state !== 'ready')) {
       setUploadingAttachments(true);
       try {
         stagedAttachments = await uploadPendingAttachments(attachments, uploadAttachment);
+      } catch (cause) {
+        submittingPrompt.current = false;
+        Alert.alert('附件上传失败', describeMobileApiError(cause));
+        return;
       } finally {
         setUploadingAttachments(false);
       }
     }
-    if (!readyToSend(stagedAttachments)) return;
+    if (!readyToSend(stagedAttachments)) {
+      submittingPrompt.current = false;
+      return;
+    }
     const stagedIds = attachmentIds(stagedAttachments);
-    const requestId = createRequestId('mpr');
+    const attachmentKey = JSON.stringify(stagedIds);
+    const previous = promptAttempt.current;
+    const requestId = previous?.text === text && previous.attachments === attachmentKey
+      ? previous.requestId : createRequestId('mpr');
+    promptAttempt.current = { text, attachments: attachmentKey, requestId };
     const afterSeq = (transcript?.messages ?? []).reduce(
       (highest, message) => Math.max(highest, message.seq),
       0,
     );
-    streamClearAfter.current = afterSeq;
     setSending(true);
     setDraft('');
     setAttachments([]);
@@ -753,7 +806,7 @@ function ChatScreenContent() {
       source: 'message',
       state: 'ready',
     }));
-    setOptimistic({
+    if (!running) setOptimistic({
       id: `local-${requestId}`,
       seq: Number.MAX_SAFE_INTEGER,
       role: 'user',
@@ -761,7 +814,7 @@ function ChatScreenContent() {
       ...(optimisticAttachments.length > 0 ? { attachments: optimisticAttachments } : {}),
       occurredAt: new Date().toISOString(),
     });
-    stickToBottom.current = true;
+    if (!running) stickToBottom.current = true;
     try {
       await authorized((serverUrl, token) =>
         promptMobileSession(serverUrl, token, sessionId, {
@@ -772,16 +825,33 @@ function ChatScreenContent() {
           ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
         }),
       );
-      setPendingReply({ since: Date.now(), afterSeq, text });
+      promptAttempt.current = null;
+      const queueItems = await refreshQueue().catch(() => null);
+      if (queueItems?.some((item) => item.requestId === requestId)) {
+        // The actual Host placement, not the click-time running snapshot, wins.
+        setOptimistic(null);
+      } else {
+        // It may have started or been consumed before the queue read; keep a
+        // conservative pending state until the matching user/turn is observed.
+        setPendingReply({ since: Date.now(), afterSeq, text });
+        if (queueItems === null) Alert.alert('指令已提交', '暂时无法读取桌面队列，请稍后刷新。');
+      }
       setNowTick(Date.now());
       await loadLatest('silent');
     } catch (cause) {
-      setOptimistic(null);
-      setPendingReply(null);
+      if (!running) {
+        setOptimistic(null);
+        setPendingReply(null);
+      }
+      // A definite refusal permits a corrected submission, while an unknown
+      // result must retain the original requestId for this draft.
+      if (cause instanceof MobileApiError && cause.status >= 400 && cause.status < 500
+        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code)) promptAttempt.current = null;
       setDraft(text);
       setAttachments(stagedAttachments);
       Alert.alert('发送失败', describeMobileApiError(cause));
     } finally {
+      submittingPrompt.current = false;
       setSending(false);
     }
   };
@@ -990,6 +1060,7 @@ function ChatScreenContent() {
     if (next !== 'sessions') router.navigate({ pathname: '/', params: { tab: next } });
   };
   const voiceActive = voiceMode && (voicePreparing || voiceListening || voiceStopping);
+  const queueInset = !voiceActive && queue.items.length > 0 ? queueHeight : 0;
   const showSend =
     !voiceMode && (inputFocused || draft.trim().length > 0 || attachments.length > 0 || sending || uploadingAttachments);
   const voiceActiveText = voiceCancelArmed
@@ -1055,9 +1126,10 @@ function ChatScreenContent() {
         </Pressable>
       ) : null}
 
+      <View style={styles.historyViewport} onLayout={(event) => setHistoryHeight(event.nativeEvent.layout.height)}>
       <ScrollView
         ref={scrollRef}
-        contentContainerStyle={styles.messages}
+        contentContainerStyle={[styles.messages, { paddingBottom: 18 + queueInset }]}
         keyboardShouldPersistTaps="handled"
         onContentSizeChange={() => {
           if (stickToBottom.current) scrollRef.current?.scrollToEnd({ animated: false });
@@ -1184,6 +1256,11 @@ function ChatScreenContent() {
           </Text>
         ) : null}
       </ScrollView>
+      {canPrompt && !voiceActive && queue.items.length > 0 && (
+        <SessionQueueOverlay items={queue.items} busy={queue.busy} stale={queue.stale} running={running}
+          colors={theme} height={historyHeight} onAction={actOnQueue} onHeightChange={setQueueHeight} />
+      )}
+      </View>
 
       <SessionInteractionLayer
         sessionKey={playbackScope}
@@ -1340,10 +1417,10 @@ function ChatScreenContent() {
               )}
             </View>
           </View>
-          {!voiceMode && awaitingReply ? (
+          {!voiceMode && awaitingReply && !running ? (
             <View style={styles.composeFoot}>
               <Text style={[styles.mode, { color: theme.textSecondary }]}>
-                {transcript?.active ? '排队发送 · 桌面执行中' : '等待桌面响应…'}
+                等待桌面响应…
               </Text>
             </View>
           ) : null}
@@ -1589,6 +1666,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     fontWeight: '700',
   },
+  historyViewport: { flex: 1, minHeight: 0 },
   messages: {
     paddingHorizontal: 16,
     paddingTop: 8,

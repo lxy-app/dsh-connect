@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import type { RawData } from 'ws';
 import type {
+  HostQueueItem,
   HostWorkspace,
   ModelSelection,
   RuntimeHostContext,
@@ -499,6 +500,22 @@ async function main(): Promise<void> {
       { type: 'file', receiptId: 'e2e-file-receipt' },
     ]);
 
+    const queueUrl = `/v1/mobile/sessions/${mobileCreated.sessionId}/queue`;
+    const queueQuery = `?deviceId=${deviceId}&workspaceId=ws-1`;
+    const readQueue = () => mobileRequest<{ items: { id: string; text: string }[] }>(queueUrl + queueQuery, phone.accessToken);
+    const { items } = await readQueue();
+    assert.deepEqual(items.map((item) => item.text), ['mobile follow-up', '附件消息']);
+    const callsBeforeMutation = host.promptCalls;
+    for (const [index, action] of ['steer', 'remove'].entries()) {
+      const body = { requestId: `${mobilePromptRequestId}-${action}`, workspaceId: 'ws-1', deviceId, itemId: items[index]!.id, action };
+      const mutate = (request = body) => mobileRequest(queueUrl, phone.accessToken, { method: 'POST', body: request });
+      await assert.rejects(mutate({ ...body, requestId: body.requestId + '-denied', workspaceId: 'foreign' }), /403/);
+      assert.deepEqual(await mutate(), { accepted: true });
+      assert.deepEqual(await mutate(), { accepted: true });
+      await assert.rejects(mutate({ ...body, requestId: body.requestId + '-stale' }), /409/);
+    }
+    assert.deepEqual((await readQueue()).items, []);
+    assert.equal(host.promptCalls, callsBeforeMutation);
     await mobileRequest('/v1/mobile/auth/logout', phone.accessToken, { method: 'POST' });
 
     runtime.stop();
@@ -674,6 +691,7 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
   const defaultModel: ModelSelection = { provider: 'deepseek', model: 'deepseek-chat' };
   const interactionListeners = new Map<string, (...args: never[]) => unknown>();
   let selectedModel = defaultModel;
+  const pending = new Map<string, HostQueueItem[]>();
   const host: HostFixture = {
     createCalls: 0,
     createPresets: [],
@@ -792,7 +810,20 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
             hasMore: false,
           };
         },
+        async state({ sessionId }) { return { queue: pending.get(sessionId) ?? [] }; },
+        async updateQueue({ sessionId, itemId, action }) {
+          const items = pending.get(sessionId) ?? [];
+          assert.ok(items.some((item) => item.id === itemId));
+          assert.ok(action.kind === 'remove' || action.kind === 'steer');
+          pending.set(sessionId, items.filter((item) => item.id !== itemId));
+          return { accepted: true };
+        },
         async prompt(request: SessionPromptRequest) {
+          if (request.requestId === mobilePromptRequestId || request.requestId === mobileAttachmentPromptRequestId) {
+            const items = pending.get(request.sessionId) ?? [];
+            items.push({ id: request.requestId + '-occurrence', placement: 'queued', content: request.content });
+            pending.set(request.sessionId, items);
+          }
           host.promptCalls += 1;
           host.prompts.push(request);
           if (request.requestId === promptRequestId) {
