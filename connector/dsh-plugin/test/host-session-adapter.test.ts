@@ -886,3 +886,57 @@ test('transcript applies one attachment budget across user and delivery sources'
   assert.equal(result.truncated, true);
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 64 * 1024);
 });
+
+test('queue actions target one authorized pending Host occurrence without submitting another prompt', async () => {
+  const signal = new AbortController().signal;
+  const address = { sessionId: 's1', workspaceId: 'ws-a' };
+  const items = ['first', 'second'].map((id) => ({ id, rpcId: `req-${id}`, placement: 'queued' as const, content: [{ type: 'text', text: 'same' }] }));
+  const changed: string[] = [];
+  const { adapter } = setup({ controller: {
+    async state() { return { queue: items }; },
+    async updateQueue({ itemId, action }) {
+      const index = items.findIndex((entry) => entry.id === itemId);
+      assert.notEqual(index, -1);
+      items.splice(index, 1);
+      changed.push(action.kind);
+      return { accepted: true };
+    },
+  } });
+  assert.deepEqual(await adapter['queue.list'](address, { signal }), { items: items.map(({ id, rpcId }) => ({ id, requestId: rpcId, text: 'same' })) });
+  await assert.rejects(adapter['queue.update']({ ...address, workspaceId: 'ws-b', itemId: 'first', action: 'remove' }, { signal }));
+  const steer = { ...address, itemId: 'second', action: 'steer' as const };
+  await adapter['queue.update'](steer, { signal });
+  await assert.rejects(adapter['queue.update'](steer, { signal }), { code: 'conflict' });
+  await adapter['queue.update']({ ...address, itemId: 'first', action: 'remove' }, { signal });
+  assert.deepEqual(changed, ['steer', 'remove']);
+  assert.deepEqual(await adapter['queue.list'](address, { signal }), { items: [] });
+});
+
+test('desktop edits invalidate a partial queue read and long Unicode instructions survive paging', async () => {
+  const signal = new AbortController().signal;
+  const address = { sessionId: 's1', workspaceId: 'ws-a' };
+  let text = 'a'.repeat(8191) + '🌈继续\n';
+  const { adapter } = setup({ controller: { async state() {
+    return { queue: [{ id: 'item', placement: 'queued', content: [{ type: 'text', text }] },
+      { id: 'hidden', placement: 'context', content: [{ type: 'text', text: 'private context' }] }] };
+  } } });
+  const first = await adapter['queue.list'](address, { signal });
+  assert.ok(first.next);
+  const second = await adapter['queue.list']({ ...address, ...first.next }, { signal });
+  assert.equal(first.items[0]?.text + String(second.items[0]?.text), text);
+  text = 'b' + text;
+  await assert.rejects(adapter['queue.list']({ ...address, ...first.next }, { signal }), { code: 'conflict' });
+});
+
+test('cold Session queue null fails closed without treating it as empty or updating it', async () => {
+  const signal = new AbortController().signal;
+  const address = { sessionId: 's1', workspaceId: 'ws-a' };
+  let updates = 0;
+  const { adapter } = setup({ controller: {
+    async state() { return { queue: null }; },
+    async updateQueue() { updates += 1; return { accepted: true }; },
+  } });
+  await assert.rejects(adapter['queue.list'](address, { signal }), { code: 'conflict' });
+  await assert.rejects(adapter['queue.update']({ ...address, itemId: 'pending', action: 'remove' }, { signal }), { code: 'conflict' });
+  assert.equal(updates, 0);
+});

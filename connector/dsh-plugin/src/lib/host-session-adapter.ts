@@ -47,6 +47,7 @@ import type {
 import { PromptAttachmentAdmitter } from './prompt-attachments.js';
 import type { AttachmentByteDownloader } from './prompt-attachments.js';
 import { protocolError } from './request-cache.js';
+import { queuePage } from './session-queue.js';
 import { fitTranscriptBudget } from './transcript-budget.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
 
@@ -133,6 +134,21 @@ export interface SessionAttachmentFetchParams {
   readonly sessionId: unknown;
   readonly workspaceId?: string;
   readonly attachmentId: unknown;
+}
+
+export interface SessionQueueListParams {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly itemId?: string;
+  readonly offset?: number;
+  readonly revision?: string;
+}
+
+export interface SessionQueueUpdateParams {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly itemId: string;
+  readonly action: 'remove' | 'steer';
 }
 
 export interface SessionCancelParams {
@@ -593,6 +609,43 @@ export class HostSessionAdapter {
         requestId,
         selected: projectModelSelection(selection),
       };
+    });
+  }
+
+  async 'queue.list'(params: SessionQueueListParams, { signal }: { signal: AbortSignal }) {
+    const sessionId = sessionAddress(params.sessionId).sessionId;
+    if (!params.workspaceId || (params.offset !== undefined && (!Number.isSafeInteger(params.offset) || params.offset < 0 || !params.itemId))) {
+      throw protocolError('invalid_request', 'Invalid workspace or queue cursor');
+    }
+    await this.#authorizeSession(sessionId, 'read', params.workspaceId);
+    if (!this.#controller.state) throw protocolError('method_not_supported', 'Host queue state is unavailable');
+    const state = await this.#controller.state({ sessionId }, signal);
+    if (state.queue === null) throw protocolError('conflict', 'Queue state is unavailable until the Session is active');
+    return queuePage(state.queue, params.itemId, params.offset, params.revision);
+  }
+
+  async 'queue.update'(params: SessionQueueUpdateParams, { signal }: { signal: AbortSignal }) {
+    const sessionId = sessionAddress(params.sessionId).sessionId;
+    if (!params.workspaceId || !params.itemId || (params.action !== 'remove' && params.action !== 'steer')) {
+      throw protocolError('invalid_request', 'Invalid queue action or target');
+    }
+    return this.#serializeSession(sessionId, async () => {
+      await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+      if (!this.#controller.state || !this.#controller.updateQueue) throw protocolError('method_not_supported', 'Host queue actions are unavailable');
+      const state = await this.#controller.state({ sessionId }, signal);
+      if (state.queue === null) throw protocolError('conflict', 'Queue state is unavailable until the Session is active');
+      if (!state.queue.some((item) => item.id === params.itemId && item.placement === 'queued')) {
+        throw protocolError('conflict', 'Queue item is no longer pending');
+      }
+      signal.throwIfAborted();
+      try {
+        return await this.#controller.updateQueue({ sessionId, itemId: params.itemId, action: { kind: params.action } });
+      } catch (error) {
+        if (['session/queue-item-not-found', 'session/steer-unavailable'].includes(errorCode(error))) {
+          throw protocolError('conflict', 'Queue item or current turn is no longer available');
+        }
+        throw error;
+      }
     });
   }
 

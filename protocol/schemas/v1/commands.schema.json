@@ -38,6 +38,8 @@
             "session.preset.get",
             "session.follow",
             "session.unfollow",
+            "session.queue.list",
+            "session.queue.update",
             "session.cancel",
             "session.attachment.fetch",
             "interaction.respond"
@@ -305,6 +307,87 @@
       "properties": {
         "sessionId": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionQueueListParams": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "workspaceId"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false,
+      "dependentRequired": {
+        "itemId": [
+          "offset",
+          "revision"
+        ],
+        "offset": [
+          "itemId",
+          "revision"
+        ],
+        "revision": [
+          "itemId",
+          "offset"
+        ]
+      }
+    },
+    "SessionQueueUpdateParams": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "workspaceId",
+        "itemId",
+        "action"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "action": {
+          "enum": [
+            "remove",
+            "steer"
+          ]
         }
       },
       "additionalProperties": false

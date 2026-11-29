@@ -212,7 +212,16 @@ export interface SessionFollowRequest {
   readonly turnWindow?: TurnWindow;
 }
 
+export interface HostQueueItem {
+  readonly id: string;
+  readonly placement: 'queued' | 'steering' | 'context';
+  readonly rpcId?: string;
+  readonly content: readonly unknown[];
+}
+
 export interface SessionController {
+  state?(request: { sessionId: string }, signal: AbortSignal): Promise<{ queue: readonly HostQueueItem[] | null }>;
+  updateQueue?(request: { sessionId: string; itemId: string; action: { kind: 'steer' | 'remove' } }): Promise<{ accepted: boolean }>;
   list(request: SessionListRequest, signal: AbortSignal): Promise<{ readonly items: readonly SessionSummary[] }>;
   create(request: SessionCreateRequest): Promise<SessionCreateValue>;
   events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionPage>;

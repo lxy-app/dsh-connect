@@ -32,7 +32,8 @@ channels:
       description: |
         Frames produced by Server and sent to Connector, including follow/unfollow
         commands carrying a followId, read-only `session.model.catalog` and
-        `session.preset.get`, durable idempotent `session.model.select`, and one-shot
+        `session.preset.get`, paginated read-only `session.queue.list`, durable
+        idempotent `session.queue.update` (remove/steer an existing item), durable idempotent `session.model.select`, and one-shot
         `interaction.respond` decisions.
       message:
         oneOf:

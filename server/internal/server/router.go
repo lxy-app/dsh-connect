@@ -174,7 +174,7 @@ func (r *Router) executeDirect(ctx context.Context, method, deviceID, requestID 
 
 func isDurableIdempotentMethod(method string) bool {
 	switch method {
-	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect:
+	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate:
 		return true
 	default:
 		return false
@@ -183,9 +183,9 @@ func isDurableIdempotentMethod(method string) bool {
 
 func requiredScope(method string) (string, bool) {
 	switch method {
-	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet:
+	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet, protocol.MethodSessionQueueList:
 		return "read", true
-	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect:
+	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate:
 		return "prompt", true
 	case protocol.MethodSessionCancel:
 		return "cancel", true

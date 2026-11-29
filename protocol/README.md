@@ -117,3 +117,5 @@ POST /v1/mobile/sessions/{id}/cancel   → 需要 cancel scope
 - 单个手机可访问策略内的多个桌面；会话列表按桌面聚合，离线桌面只产生 warning，不阻塞其他桌面。
 
 **边界：** `/v1/devices`、`/v1/sessions`、`/v1/events/ws` 等调试 API 仍只接受 bootstrap token。移动 Access Token 只能访问上述 `/v1/mobile/*` 接口，且受用户策略约束；移动端通过 `/v1/mobile/events/ws` 订阅 `assistant.stream` 增量（Connector 已归一化为 `start/delta/end`），HTTP transcript 仍作为断线恢复和最终消息的兜底。原生 App 使用 `Authorization` 头；浏览器不能在 WebSocket 握手中设置自定义头，因此该路径额外接受短时 `accessToken` 查询参数，生产必须使用 WSS 并避免记录完整 URL。
+
+运行中发送沿用 `session.prompt(mode=queue)`。手机读取当前会话的 `session.queue.list`，将同一 itemId 的分页文本片段按 UTF-16 offset 拼接；Host 提供 `rpcId` 时，队列项还携带可选 `requestId`，供手机正向确认本次 prompt 确实仍在排队。查不到 requestId 不能单独证明立即执行，可能已经消费或旧服务未提供该字段。遇到队列游标冲突时重新读取第一页；冷会话 `queue:null` 表示尚无 live 快照，返回 `conflict` 提示先在桌面打开会话，而不是伪造空队列。删除和插话通过 `session.queue.update` 在 Host 上按 itemId 修改，要求 prompt 授权，requestId 重放返回首次结果；结果不确定时复用同一 itemId+action 的 requestId，明确冲突后可使用新 requestId。桌面已消费该项或已无法插话时返回 conflict。Server 不持久化队列正文。

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/deepseek/dsh-connect/server/internal/protocol"
@@ -639,11 +640,11 @@ func (s *Server) handleMobileSessionPrompt(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "mode must be queue or steer", false))
 		return
 	}
-	if !validText(request.Text, 64*1024) && len(request.Attachments) == 0 {
+	if strings.TrimSpace(request.Text) == "" && len(request.Attachments) == 0 {
 		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "text or attachments are required", false))
 		return
 	}
-	if request.Text != "" && !validText(request.Text, 64*1024) {
+	if len(request.Text) > 64*1024 || strings.ContainsRune(request.Text, 0) {
 		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "text is limited to 64 KiB", false))
 		return
 	}

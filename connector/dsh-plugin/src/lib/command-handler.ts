@@ -1,6 +1,8 @@
 import type { CommandMessage, MessageTransport, TransportEnvelope, UnknownRecord } from '../types.js';
 import { errorCode, errorMessage, errorRetryable, isRecord } from '../types.js';
 import type {
+  SessionQueueListParams,
+  SessionQueueUpdateParams,
   SessionCancelParams,
   SessionCreateParams,
   SessionFollowParams,
@@ -28,12 +30,14 @@ const METHODS = new Set([
   'session.preset.get',
   'session.follow',
   'session.unfollow',
+  'session.queue.list',
+  'session.queue.update',
   'session.cancel',
   'session.attachment.fetch',
   'interaction.respond',
 ]);
 
-type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'cancel' | 'attachment.fetch';
+type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'cancel' | 'attachment.fetch';
 type CommandMethod = SessionMethod | 'interaction.respond';
 
 export interface CommandContext {
@@ -56,6 +60,8 @@ export interface CommandHost {
   'preset.get'?(params: SessionPresetGetParams, context: CommandContext): ReturnType<HostMethod>;
   follow?(params: SessionFollowParams, context: CommandContext): ReturnType<HostMethod>;
   unfollow?(params: SessionUnfollowParams, context: CommandContext): ReturnType<HostMethod>;
+  'queue.list'?(params: SessionQueueListParams, context: CommandContext): ReturnType<HostMethod>;
+  'queue.update'?(params: SessionQueueUpdateParams, context: CommandContext): ReturnType<HostMethod>;
   cancel?(params: SessionCancelParams, context: CommandContext): ReturnType<HostMethod>;
   'attachment.fetch'?(params: SessionAttachmentFetchParams, context: CommandContext): ReturnType<HostMethod>;
   respondInteraction?(params: InteractionRespondParams): ReturnType<HostMethod>;
@@ -172,6 +178,10 @@ export class CommandHandler {
           return await this.#requireMethod('follow', command.method).call(this.#host, params as SessionFollowParams, context);
         case 'unfollow':
           return await this.#requireMethod('unfollow', command.method).call(this.#host, params as SessionUnfollowParams, context);
+        case 'queue.list':
+          return await this.#requireMethod('queue.list', command.method).call(this.#host, params as SessionQueueListParams, context);
+        case 'queue.update':
+          return await this.#requireMethod('queue.update', command.method).call(this.#host, params as SessionQueueUpdateParams, context);
         case 'cancel':
           return await this.#requireMethod('cancel', command.method).call(this.#host, params as SessionCancelParams, context);
         case 'attachment.fetch':

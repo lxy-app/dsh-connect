@@ -6,9 +6,9 @@ import { isModelSelectionEvent } from '@shared/lib/session-model';
 export type SessionStreamHandlers = {
   onOpen: () => void;
   onClose: () => void;
-  onStart: () => void;
-  onDelta: (text: string) => void;
-  onEnd: () => void;
+  onStart: (attemptId?: string) => void;
+  onDelta: (text: string, attemptId?: string) => void;
+  onEnd: (attemptId?: string) => void;
   onRefresh: () => void;
   onModelRefresh: () => void;
   onError: (message: string) => void;
@@ -56,6 +56,7 @@ export function openSessionStream(
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingText = '';
+  let pendingAttemptId: string | undefined;
 
   const RNWebSocket = WebSocket as unknown as new (
     target: string,
@@ -70,7 +71,7 @@ export function openSessionStream(
       : { headers: { Authorization: `Bearer ${options.accessToken}` } },
   );
 
-  const flush = () => {
+  const flush = (attemptId = pendingAttemptId) => {
     if (flushTimer !== undefined) {
       clearTimeout(flushTimer);
       flushTimer = undefined;
@@ -78,10 +79,12 @@ export function openSessionStream(
     if (pendingText.length === 0) return;
     const text = pendingText;
     pendingText = '';
-    handlers.onDelta(text);
+    pendingAttemptId = undefined;
+    handlers.onDelta(text, attemptId);
   };
 
-  const queue = (text: string) => {
+  const queue = (text: string, attemptId?: string) => {
+    pendingAttemptId = attemptId;
     pendingText += text;
     if (flushTimer === undefined) {
       flushTimer = setTimeout(() => {
@@ -119,14 +122,14 @@ export function openSessionStream(
       if (typeof data.phase === 'string') {
         switch (data.phase) {
           case 'start':
-            handlers.onStart();
+            handlers.onStart(typeof data.attemptId === 'string' ? data.attemptId : undefined);
             return;
           case 'delta':
-            if (typeof data.text === 'string' && data.text.length > 0) queue(data.text);
+            if (typeof data.text === 'string' && data.text.length > 0) queue(data.text, typeof data.attemptId === 'string' ? data.attemptId : undefined);
             return;
           case 'end':
             flush();
-            handlers.onEnd();
+            handlers.onEnd(typeof data.attemptId === 'string' ? data.attemptId : undefined);
             return;
           default:
             return;
@@ -134,13 +137,13 @@ export function openSessionStream(
       }
       // Compatibility with Connectors that still forward the DSH wire frame.
       if (data.type === 'start') {
-        handlers.onStart();
+        handlers.onStart(typeof data.attemptId === 'string' ? data.attemptId : undefined);
       } else if (data.type === 'end') {
         flush();
-        handlers.onEnd();
+        handlers.onEnd(typeof data.attemptId === 'string' ? data.attemptId : undefined);
       } else if (data.type === 'chunk' && isRecord(data.chunk)) {
         if (data.chunk.type === 'text-delta' && typeof data.chunk.text === 'string') {
-          queue(data.chunk.text);
+          queue(data.chunk.text, typeof data.attemptId === 'string' ? data.attemptId : undefined);
         }
       }
       return;
@@ -185,6 +188,7 @@ export function openSessionStream(
       refreshTimer = undefined;
       flushTimer = undefined;
       pendingText = '';
+      pendingAttemptId = undefined;
       try {
         socket.close();
       } catch {
