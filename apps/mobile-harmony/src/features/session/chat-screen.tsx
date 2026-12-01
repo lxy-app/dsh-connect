@@ -26,7 +26,11 @@ import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
 import { useSessionQueue } from '@shared/hooks/use-session-queue';
 import type { QueueAction } from '@shared/lib/session-queue';
 import { SessionInteractionLayer } from '@shared/components/session-interaction-layer';
+import { ReplyPlaybackBar } from '@shared/components/reply-playback-bar';
+import { useMessageFeedback } from '@shared/hooks/use-message-feedback';
+import type { MessageFeedbackClient, MessageFeedbackDraft } from '@shared/lib/message-feedback';
 import { ModelSheet } from '@/features/session/model-sheet';
+import { MessageFeedbackSheet } from '@/features/session/message-feedback-sheet';
 import { MoreOptionsSheet } from '@/features/session/more-options-sheet';
 import { usePickedAttachmentCache } from '@/features/session/use-picked-attachment-cache';
 import { SessionModelProvider, useSessionModel } from '@/features/session/session-model-provider';
@@ -65,6 +69,9 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileTranscript,
+  getMobileMessageFeedback,
+  putMobileMessageFeedback,
+  deleteMobileMessageFeedback,
   getSessionQueue,
   updateSessionQueue,
   getSessionPreset,
@@ -86,7 +93,7 @@ import { AttachmentViewer, type AttachmentViewerSelection } from '@/components/a
 import type { AttachmentAuth } from '@/components/attachment-grid';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import { useVoice } from '@/providers/voice-provider';
-import type { MobileMessage, MobileSession, MobileTranscript } from '@shared/types/mobile';
+import type { MobileMessage, MobileMessageFeedbackRating, MobileSession, MobileTranscript } from '@shared/types/mobile';
 
 const VOICE_WAVE_BARS = [6, 6, 10, 6, 14, 10, 20, 10, 14, 6, 10, 20, 14, 10, 6, 14, 20, 10, 6, 14, 10, 20, 10, 6, 6] as const;
 
@@ -124,7 +131,7 @@ function ChatScreenContent() {
   // Attachment images need a live bearer token in their request headers, so the
   // screen resolves one connection snapshot and refreshes it with the session.
   const [attachmentAuth, setAttachmentAuth] = useState<AttachmentAuth | null>(null);
-  const { settings: voiceSettings, hydrated: voiceHydrated, speak, pauseSpeaking, restorePlaybackAudioMode } = useVoice();
+  const { settings: voiceSettings, hydrated: voiceHydrated, speak, playback, pauseSpeaking, resumeSpeaking, stopSpeaking, restorePlaybackAudioMode } = useVoice();
   const { interactions, pendingCount, feedback, busyId, decide } = useInteractions();
   const params = useLocalSearchParams<{
     sessionId: string;
@@ -168,6 +175,8 @@ function ChatScreenContent() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [feedbackDraft, setFeedbackDraft] = useState<MessageFeedbackDraft | null>(null);
+  const [feedbackDraftScope, setFeedbackDraftScope] = useState(playbackScope);
   const fetchPreset = useCallback(
     (id: string, device: string, workspace: string) => authorized((serverUrl, token) =>
       getSessionPreset(serverUrl, token, id, { deviceId: device, workspaceId: workspace }),
@@ -220,6 +229,7 @@ function ChatScreenContent() {
   const latestSeqRef = useRef(0);
   const streamText = assistantStream.text;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const turnOffsets = useRef(new Map<string, number>());
   const stickToBottom = useRef(true);
 
   const resetVoice = useCallback(() => {
@@ -359,6 +369,46 @@ function ChatScreenContent() {
   }, [clearVoiceFinishTimer, stopCloudAudio]);
 
   const canPrompt = scopes.includes('prompt');
+  const feedbackClient = useMemo<MessageFeedbackClient>(() => ({
+    list: () => authorized((url, token) => getMobileMessageFeedback(url, token, sessionId, { deviceId, workspaceId })),
+    put: (messageId, input) => authorized((url, token) => putMobileMessageFeedback(url, token, sessionId, messageId, {
+      ...input, deviceId, workspaceId,
+    })),
+    delete: (messageId, input) => authorized((url, token) => deleteMobileMessageFeedback(url, token, sessionId, messageId, {
+      ...input, deviceId, workspaceId,
+    })),
+  }), [authorized, deviceId, sessionId, workspaceId]);
+  const messageFeedback = useMessageFeedback({
+    sessionKey: playbackScope,
+    enabled: canPrompt && Boolean(sessionId && deviceId && workspaceId),
+    client: feedbackClient,
+    createRequestId: () => createRequestId('mfb'),
+    describeError: describeMobileApiError,
+    notify: Alert.alert,
+  });
+  const openFeedback = (messageId: string, rating: MobileMessageFeedbackRating): void => {
+    const { state } = messageFeedback;
+    if (state.busyId !== null) return;
+    if (state.status === 'error') {
+      void messageFeedback.refresh().then((loaded) => {
+        if (!loaded) Alert.alert('评价暂不可用', '暂时无法读取回复评价，请检查网络后重试。');
+      });
+      return;
+    }
+    if (state.status !== 'ready') return;
+    const existing = state.items[messageId];
+    if (existing?.rating === rating) {
+      void messageFeedback.remove(messageId);
+      return;
+    }
+    setFeedbackDraftScope(playbackScope);
+    setFeedbackDraft({
+      messageId,
+      rating,
+      ...(existing?.category ? { category: existing.category } : {}),
+      note: existing?.note ?? '',
+    });
+  };
   const [historyHeight, setHistoryHeight] = useState(0);
   const [queueHeight, setQueueHeight] = useState(0);
   const readQueue = useCallback(() => authorized((url, token) =>
@@ -1090,6 +1140,18 @@ function ChatScreenContent() {
   const changeTab = (next: HomeTab) => {
     if (next !== 'sessions') router.navigate({ pathname: '/', params: { tab: next } });
   };
+  const sessionPlayback = playback?.key?.startsWith(`${playbackScope}:turn-`) ? playback : null;
+  const activeFeedbackDraft = feedbackDraftScope === playbackScope ? feedbackDraft : null;
+  const locatePlayingReply = (): void => {
+    const key = sessionPlayback?.key;
+    const offset = key ? turnOffsets.current.get(key) : undefined;
+    if (offset === undefined) {
+      Alert.alert('暂时无法定位', '正在朗读的回复尚未出现在当前消息列表中。');
+      return;
+    }
+    stickToBottom.current = false;
+    scrollRef.current?.scrollTo({ y: Math.max(0, offset - 8), animated: true });
+  };
   const voiceActive = voiceMode && (voicePreparing || voiceListening || voiceStopping);
   const queueInset = !voiceActive && queue.items.length > 0 ? queueHeight : 0;
   const showSend =
@@ -1203,7 +1265,10 @@ function ChatScreenContent() {
               ? formatTime(new Date(group.startedAt).toISOString())
               : '';
             return (
-              <View key={group.key}>
+              <View
+                key={group.key}
+                onLayout={(event) => turnOffsets.current.set(`${playbackScope}:turn-${group.key}`, event.nativeEvent.layout.y)}
+              >
                 {timeLabel ? (
                   <Text style={[styles.timeDivider, { color: theme.statusNeutral }]}>{timeLabel}</Text>
                 ) : null}
@@ -1229,6 +1294,12 @@ function ChatScreenContent() {
                   playbackScope={playbackScope}
                   running={running}
                   readAloudDisabled={voiceMode}
+                  feedback={group.final ? messageFeedback.state.items[group.final.id] ?? null : null}
+                  feedbackVisible={canPrompt && messageFeedback.state.status !== 'unavailable'}
+                  feedbackDisabled={messageFeedback.state.busyId !== null
+                    || messageFeedback.state.status === 'idle' || messageFeedback.state.status === 'loading'}
+                  feedbackBusy={group.final?.id !== undefined && messageFeedback.state.busyId === group.final.id}
+                  onFeedback={openFeedback}
                 />
               </View>
             );
@@ -1299,6 +1370,19 @@ function ChatScreenContent() {
         sheetMaxWidth={layout.sheetMaxWidth}
         onDecision={decide}
       />
+
+      {sessionPlayback ? (
+        <ReplyPlaybackBar
+          status={sessionPlayback.status}
+          canPause={sessionPlayback.canPause}
+          colors={theme}
+          onPause={pauseSpeaking}
+          onResume={resumeSpeaking}
+          onStop={stopSpeaking}
+          onLocate={locatePlayingReply}
+          notify={Alert.alert}
+        />
+      ) : null}
 
       {canPrompt ? (
         <View
@@ -1504,6 +1588,19 @@ function ChatScreenContent() {
         onClose={() => setModelSheetOpen(false)}
         onRefresh={refreshModel}
         onSelect={(selection) => { void selectModel(selection); }}
+      />
+      <MessageFeedbackSheet
+        draft={messageFeedback.state.status === 'unavailable' ? null : activeFeedbackDraft}
+        busy={activeFeedbackDraft !== null && messageFeedback.state.busyId === activeFeedbackDraft.messageId}
+        onChange={(patch) => setFeedbackDraft((current) => current ? { ...current, ...patch } : null)}
+        onCancel={() => setFeedbackDraft(null)}
+        onSubmit={() => {
+          const draft = activeFeedbackDraft;
+          if (!draft) return;
+          void messageFeedback.submit(draft).then((saved) => {
+            if (saved) setFeedbackDraft((current) => current === draft ? null : current);
+          });
+        }}
       />
       {!layout.isExpanded ? (
         <SessionDrawer

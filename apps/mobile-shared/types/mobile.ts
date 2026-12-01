@@ -147,6 +147,8 @@ export type MobileAttachment = {
 
 export type MobileMessage = {
   id: string;
+  /** True only for a real persistent Host message.id, never a message-{seq} fallback. */
+  idPersistent?: true;
   seq: number;
   role: 'user' | 'assistant' | 'tool' | string;
   text: string;
@@ -163,6 +165,28 @@ export type MobileMessage = {
   /** Synthesized message that only carries a turn's delivered files. */
   delivery?: boolean;
   occurredAt: string;
+};
+
+export type MobileMessageFeedbackRating = 'positive' | 'negative';
+
+export type MobileMessageFeedbackCategory =
+  | 'task-result'
+  | 'instruction-following'
+  | 'product-interaction'
+  | 'service-stability'
+  | 'resource-cost'
+  | 'security-privacy-permission'
+  | 'other';
+
+/** Authoritative DSH Session Log feedback for one persistent assistant message. */
+export type MobileMessageFeedback = {
+  messageId: string;
+  rating: MobileMessageFeedbackRating;
+  note?: string;
+  category?: MobileMessageFeedbackCategory;
+  version: string;
+  createdAt: number;
+  updatedAt: number;
 };
 
 export type MobileTranscript = {

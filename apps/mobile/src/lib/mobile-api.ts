@@ -9,6 +9,9 @@ import type {
   MobileInteractionQuestion,
   MobileMeResponse,
   MobileMessage,
+  MobileMessageFeedback,
+  MobileMessageFeedbackCategory,
+  MobileMessageFeedbackRating,
   MobileModelBadge,
   MobileModelCatalogFailure,
   MobileModelCatalogModel,
@@ -32,6 +35,11 @@ import type {
 } from '@shared/types/mobile';
 
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
+import {
+  normalizeMessageFeedbackNote,
+  readMobileMessageFeedback,
+  readMobileMessageFeedbackList,
+} from '@shared/lib/message-feedback';
 
 export function getSessionQueue(serverUrl: string, accessToken: string, sessionId: string, scope: { deviceId: string; workspaceId: string }) {
   return readSessionQueue((cursor) => {
@@ -495,6 +503,80 @@ export async function uploadMobileAttachment(
   };
 }
 
+export async function getMobileMessageFeedback(
+  serverUrl: string,
+  accessToken: string,
+  sessionId: string,
+  scope: { deviceId: string; workspaceId: string },
+): Promise<MobileMessageFeedback[]> {
+  const query = new URLSearchParams(scope);
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/feedback?${query.toString()}`,
+    { method: 'GET', accessToken },
+  );
+  const items = readMobileMessageFeedbackList(payload);
+  if (!items) throw invalidResponse();
+  return items;
+}
+
+export async function putMobileMessageFeedback(
+  serverUrl: string,
+  accessToken: string,
+  sessionId: string,
+  messageId: string,
+  input: {
+    deviceId: string;
+    workspaceId: string;
+    requestId: string;
+    rating: MobileMessageFeedbackRating;
+    category?: MobileMessageFeedbackCategory;
+    note?: string;
+    ifVersion: string | null;
+  },
+): Promise<MobileMessageFeedback> {
+  const query = new URLSearchParams({ deviceId: input.deviceId, workspaceId: input.workspaceId });
+  const note = normalizeMessageFeedbackNote(input.note);
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/feedback?${query.toString()}`,
+    {
+      method: 'PUT',
+      accessToken,
+      body: {
+        requestId: input.requestId,
+        rating: input.rating,
+        ...(input.category ? { category: input.category } : {}),
+        ...(note ? { note } : {}),
+        ifVersion: input.ifVersion,
+      },
+    },
+  );
+  const item = readMobileMessageFeedback(payload);
+  if (!item || item.messageId !== messageId) throw invalidResponse();
+  return item;
+}
+
+export async function deleteMobileMessageFeedback(
+  serverUrl: string,
+  accessToken: string,
+  sessionId: string,
+  messageId: string,
+  input: { deviceId: string; workspaceId: string; requestId: string; ifVersion: string },
+): Promise<void> {
+  const query = new URLSearchParams({ deviceId: input.deviceId, workspaceId: input.workspaceId });
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/feedback?${query.toString()}`,
+    {
+      method: 'DELETE',
+      accessToken,
+      body: { requestId: input.requestId, ifVersion: input.ifVersion },
+    },
+  );
+  if (!isRecord(payload) || payload.absent !== true) throw invalidResponse();
+}
+
 export async function cancelMobileSession(
   serverUrl: string,
   accessToken: string,
@@ -531,7 +613,7 @@ async function requestJSON(baseUrl: string, path: string, options: RequestOption
 }
 
 type RequestOptions = {
-  method: 'GET' | 'POST' | 'DELETE';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
   accessToken?: string;
   timeoutMs?: number;
@@ -971,6 +1053,7 @@ function parseMessage(value: unknown): MobileMessage {
   const role = requiredString(value.role);
   return {
     id: requiredString(value.id),
+    ...(value.idPersistent === true ? { idPersistent: true as const } : {}),
     seq: typeof value.seq === 'number' && Number.isFinite(value.seq) ? value.seq : 0,
     role,
     text: typeof value.text === 'string' ? value.text : '',

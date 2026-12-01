@@ -24,7 +24,7 @@ import {
   VOLC_TTS_DEFAULT_VOICE,
   type VolcTtsVoiceId,
 } from '@/lib/volc-tts-voices';
-import { voicePlaybackStatusFromAudio, type VoicePlayback, type VoicePlaybackStatus } from '@/lib/voice-playback';
+import { systemSpeechCanPause, voicePlaybackStatusFromAudio, type VoicePlayback, type VoicePlaybackStatus } from '@/lib/voice-playback';
 
 export type { VoicePlayback, VoicePlaybackStatus } from '@/lib/voice-playback';
 
@@ -286,7 +286,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       key,
       status: 'preparing',
       provider: config.ttsProvider,
-      canPause: config.ttsProvider === 'volcengine' || Platform.OS !== 'android',
+      canPause: config.ttsProvider === 'volcengine' || systemSpeechCanPause(Platform.OS),
     });
     const settle = () => {
       if (generation === playbackGeneration.current) markPlayback(null);

@@ -13,6 +13,12 @@ const CHAT_ICONS = {
   voice: { source: require('../../assets/chat-icons/voice-input.png'), aspect: 59 / 66 },
   keyboard: { source: require('../../assets/chat-icons/keyboard-input.png'), aspect: 67 / 56 },
   read: { source: require('../../assets/chat-icons/read-aloud.png'), aspect: 79 / 60 },
+  copy: { source: require('../../assets/chat-icons/copy.png'), aspect: 1 },
+  check: { source: require('../../assets/chat-icons/check.png'), aspect: 1 },
+  thumbUp: { source: require('../../assets/chat-icons/thumbUp.png'), aspect: 1 },
+  thumbDown: { source: require('../../assets/chat-icons/thumbDown.png'), aspect: 1 },
+  play: { source: require('../../assets/chat-icons/play.png'), aspect: 1 },
+  stop: { source: require('../../assets/chat-icons/stop.png'), aspect: 1 },
 } as const;
 
 export type ChatIconName = keyof typeof CHAT_ICONS;

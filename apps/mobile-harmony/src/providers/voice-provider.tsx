@@ -26,7 +26,7 @@ import {
   VOLC_TTS_DEFAULT_VOICE,
   type VolcTtsVoiceId,
 } from '@/lib/volc-tts-voices';
-import { shouldUseHarmonyPcm, shouldUseStreamingPcm, voicePlaybackStatusFromAudio, type VoicePlayback, type VoicePlaybackStatus } from '@/lib/voice-playback';
+import { shouldUseHarmonyPcm, shouldUseStreamingPcm, systemSpeechCanPause, voicePlaybackStatusFromAudio, type VoicePlayback, type VoicePlaybackStatus } from '@/lib/voice-playback';
 
 export type { VoicePlayback, VoicePlaybackStatus } from '@/lib/voice-playback';
 
@@ -229,8 +229,8 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     }
     const generation = playbackGeneration.current;
     if (current.provider === 'system') {
-      // expo-speech has no pause/resume implementation on Android.
-      if (Platform.OS === 'android') {
+      // expo-speech has no pause/resume implementation on Android or HarmonyOS.
+      if (!systemSpeechCanPause(Platform.OS)) {
         await stopSpeaking();
         if (options?.forRecording) await waitForRecordingAudioSession();
         return;
@@ -264,7 +264,10 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     await applyAudioMode(PLAYBACK_AUDIO_MODE);
     if (generation !== playbackGeneration.current || playbackRef.current !== current) return;
     if (current.provider === 'system') {
-      if (Platform.OS === 'android') return;
+      if (!systemSpeechCanPause(Platform.OS)) {
+        await stopSpeaking();
+        return;
+      }
       await Speech.resume();
     } else {
       if (pcmPlayer) {
@@ -297,7 +300,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       key,
       status: 'preparing',
       provider: config.ttsProvider,
-      canPause: config.ttsProvider === 'volcengine' || Platform.OS !== 'android',
+      canPause: config.ttsProvider === 'volcengine' || systemSpeechCanPause(Platform.OS),
     });
     const settle = () => {
       if (generation === playbackGeneration.current) markPlayback(null);

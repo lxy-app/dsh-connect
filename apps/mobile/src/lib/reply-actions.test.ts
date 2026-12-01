@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+
+import type { MessageFeedbackForm as Form } from '@shared/components/message-feedback-form';
+import type { ReplyActionBar as ActionBar } from '@shared/components/reply-action-bar';
+import type { ReplyPlaybackBar as PlaybackBar } from '@shared/components/reply-playback-bar';
+import * as feedbackLogic from '@shared/lib/message-feedback';
+
+const load = createRequire(import.meta.url);
+function loadComponent<T>(name: string): T {
+  const source = readFileSync(new URL(`../../../mobile-shared/components/${name}.tsx`, import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {} as T;
+  runInNewContext(outputText, {
+    exports,
+    require: (id: string) => {
+      if (id === 'react-native') return load('react-native-web');
+      if (id === '../lib/message-feedback') return feedbackLogic;
+      return load(id);
+    },
+  });
+  return exports;
+}
+
+const { ReplyActionBar } = loadComponent<{ ReplyActionBar: typeof ActionBar }>('reply-action-bar');
+const { MessageFeedbackForm } = loadComponent<{ MessageFeedbackForm: typeof Form }>('message-feedback-form');
+const { ReplyPlaybackBar } = loadComponent<{ ReplyPlaybackBar: typeof PlaybackBar }>('reply-playback-bar');
+const actionSource = readFileSync(new URL('../../../mobile-shared/components/reply-action-bar.tsx', import.meta.url), 'utf8');
+const formSource = readFileSync(new URL('../../../mobile-shared/components/message-feedback-form.tsx', import.meta.url), 'utf8');
+const React = load('react') as typeof import('react');
+const { renderToStaticMarkup } = load('react-dom/server') as { renderToStaticMarkup: (element: unknown) => string };
+const colors = {
+  surface: '#fff', surfaceMuted: '#eee', border: '#ddd', text: '#111', textSecondary: '#777',
+  accent: '#248', accentSoft: '#def', onAccent: '#fff', success: '#080',
+};
+const Icon = ({ name }: { name: string }) => React.createElement('span', { 'data-reply-icon': name });
+const noopAsync = async () => undefined;
+
+function renderAction(overrides: Record<string, unknown> = {}): string {
+  return renderToStaticMarkup(React.createElement(ReplyActionBar, {
+    copyText: '最终回复原文', copy: async () => true, elapsed: '用时 3 秒',
+    feedback: null, feedbackVisible: true, feedbackDisabled: false, feedbackBusy: false,
+    onFeedback() {}, voiceAction: 'start' as const, voiceDisabled: false, onVoice: noopAsync,
+    colors, Icon, notify() {}, ...overrides,
+  }));
+}
+
+test('reply action order is copy, positive, negative, read with time on the right and no visible voice text', () => {
+  const html = renderAction({ voiceAction: 'pause' });
+  const labels = ['复制回复', '点赞回复', '点踩回复', '暂停朗读'];
+  const positions = labels.map((label) => html.indexOf(`aria-label="${label}"`));
+  assert.ok(positions.every((position) => position >= 0));
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+  assert.ok(html.indexOf('暂停朗读') < html.indexOf('用时 3 秒'));
+  for (const visibleLabel of ['>朗读<', '>暂停<', '>继续<']) assert.equal(html.includes(visibleLabel), false);
+  assert.match(html, /aria-label="暂停朗读"/);
+});
+
+test('feedback can be hidden independently and copy/read remain available without prompt scope', () => {
+  const html = renderAction({ feedbackVisible: false, voiceAction: 'resume' });
+  assert.match(html, /复制回复/);
+  assert.match(html, /继续朗读/);
+  assert.doesNotMatch(html, /点赞回复|点踩回复|撤销点赞|撤销点踩/);
+});
+
+test('selected rating exposes撤销 and preparing exposes a busy cancel control', () => {
+  const html = renderAction({
+    feedback: { messageId: 'msg-1', rating: 'positive', version: 'v1', createdAt: 1, updatedAt: 1 },
+    voiceAction: 'cancel',
+  });
+  assert.match(html, /aria-label="撤销点赞"/);
+  assert.match(html, /aria-label="取消朗读准备"/);
+  assert.match(actionSource, /accessibilityHint=\{hint\}/);
+  assert.match(actionSource, /accessibilityState=\{\{ disabled, busy, selected \}\}/);
+});
+
+test('feedback form has seven cancellable radio categories, optional details and mandatory log notice', () => {
+  const html = renderToStaticMarkup(React.createElement(MessageFeedbackForm, {
+    draft: { messageId: 'msg-1', rating: 'negative', category: 'task-result' as const, note: '结果不完整' },
+    busy: false, colors, bottomInset: 20, onChange() {}, onCancel() {}, onSubmit() {},
+  }));
+  assert.match(html, /提交内容会包括当前对话日志/);
+  assert.equal((html.match(/role="radio"/g) ?? []).length, 7);
+  for (const label of ['任务结果', '指令理解与遵循', '产品功能与交互', '稳定性和速度', '资源使用与费用', '安全隐私与权限', '其他']) {
+    assert.match(html, new RegExp(`aria-label="${label}"`));
+  }
+  assert.match(html, /详情（选填）/);
+  assert.match(html, /结果不完整/);
+  assert.match(formSource, /accessibilityHint="再次点击可取消选择"/);
+});
+
+test('both TurnCards remove the header read button and pass only final text/id to bottom actions', () => {
+  for (const shell of ['mobile', 'mobile-harmony']) {
+    const source = readFileSync(new URL(`../../../${shell}/src/components/turn-card.tsx`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /import \{ ReadAloudButton \}/);
+    assert.match(source, /copyText=\{finalText\}/);
+    assert.match(source, /onFeedback\(group\.final\.id, rating\)/);
+    assert.match(source, /feedbackVisible=\{feedbackVisible && !running && group\.final\.idPersistent === true\}/);
+    assert.match(source, /group\.final\?\.idPersistent === true/);
+    assert.ok(source.indexOf('{collapsible ? (') < source.indexOf('<ReplyActionBar'));
+    assert.equal(source.includes('copyText={preview}'), false);
+  }
+});
+
+test('feedback drafts are isolated by session without a setState effect', () => {
+  for (const shell of ['mobile', 'mobile-harmony']) {
+    const source = readFileSync(new URL(`../../../${shell}/src/features/session/chat-screen.tsx`, import.meta.url), 'utf8');
+    assert.match(source, /setFeedbackDraftScope\(playbackScope\)/);
+    assert.match(source, /feedbackDraftScope === playbackScope \? feedbackDraft : null/);
+    assert.match(source, /const draft = activeFeedbackDraft/);
+    assert.doesNotMatch(source, /useEffect\(\(\) => \{ setFeedbackDraft\(null\); \}/);
+  }
+});
+
+test('playback bar exposes locate and honest stop-only behavior when pause is unsupported', () => {
+  const html = renderToStaticMarkup(React.createElement(ReplyPlaybackBar, {
+    status: 'playing', canPause: false, colors, onPause: noopAsync, onResume: noopAsync, onStop: noopAsync,
+    onLocate() {}, notify() {},
+  }));
+  assert.match(html, /正在朗读回复/);
+  assert.match(html, /aria-label="定位到正在朗读的回复"/);
+  assert.match(html, /aria-label="停止朗读"/);
+  assert.doesNotMatch(html, /aria-label="暂停朗读"|aria-label="继续朗读"/);
+  const preparing = renderToStaticMarkup(React.createElement(ReplyPlaybackBar, {
+    status: 'preparing', canPause: true, colors, onPause: noopAsync, onResume: noopAsync, onStop: noopAsync,
+    onLocate() {}, notify() {},
+  }));
+  assert.match(preparing, /正在准备朗读/);
+  assert.match(preparing, /aria-label="取消朗读准备"/);
+});

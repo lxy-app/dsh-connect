@@ -9,6 +9,9 @@ import {
   getMobileSessionModel,
   getSessionPreset,
   getMobileTranscript,
+  getMobileMessageFeedback,
+  putMobileMessageFeedback,
+  deleteMobileMessageFeedback,
   getMobileWorkspaceModel,
   getMobileWorkspaces,
   loginMobileDevice,
@@ -250,6 +253,22 @@ test('mobile transcript keeps folded tool steps and their turn metadata', async 
     },
     { role: 'tool', summary: 'pnpm test --workspace server', status: 'ok', durationMs: 1_500, turn: 3 },
   );
+});
+
+test('mobile transcript preserves the persistent Host message marker and fallback identity', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1', hasMore: false, active: false,
+    messages: [
+      { id: 'host-msg-1', idPersistent: true, seq: 1, role: 'assistant', text: '真实', occurredAt: '2026-12-01T01:00:00.000Z' },
+      { id: 'message-2', seq: 2, role: 'assistant', text: '回退', occurredAt: '2026-12-01T01:00:01.000Z' },
+    ],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const transcript = await getMobileTranscript('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
+  assert.equal(transcript.messages[0]?.idPersistent, true);
+  assert.equal(transcript.messages[1]?.id, 'message-2');
+  assert.equal(transcript.messages[1]?.idPersistent, undefined);
 });
 
 test('mobile model catalog uses the granted query and parses nested reasoning metadata', async (t) => {
@@ -514,4 +533,37 @@ test('rate limited login has a specific retry message', () => {
     describeMobileApiError(new MobileApiError('rate_limited', 'too many attempts', 429, true)),
     '登录尝试过多，请稍后重试。',
   );
+});
+
+test('message feedback REST calls preserve scope, stable ids, versions and direct item responses', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  const item = {
+    messageId: 'msg/final', rating: 'negative', category: 'task-result', version: 'v2', createdAt: 1, updatedAt: 2,
+  };
+  globalThis.fetch = async (input, init) => {
+    calls.push({ url: String(input), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : null });
+    const payload = calls.length === 1 ? { items: [] } : calls.length === 2 ? item : { absent: true };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const scope = { deviceId: 'dev-1', workspaceId: 'ws-1' };
+  assert.deepEqual(await getMobileMessageFeedback('https://connect.example.com', 'token', 'sess/1', scope), []);
+  assert.deepEqual(await putMobileMessageFeedback('https://connect.example.com', 'token', 'sess/1', 'msg/final', {
+    ...scope, requestId: 'mfb-stable', rating: 'negative', category: 'task-result', note: '  ', ifVersion: null,
+  }), item);
+  await deleteMobileMessageFeedback('https://connect.example.com', 'token', 'sess/1', 'msg/final', {
+    ...scope, requestId: 'mfb-stable', ifVersion: 'v2',
+  });
+  assert.deepEqual(calls.map((call) => ({ method: call.method, body: call.body })), [
+    { method: 'GET', body: null },
+    { method: 'PUT', body: { requestId: 'mfb-stable', rating: 'negative', category: 'task-result', ifVersion: null } },
+    { method: 'DELETE', body: { requestId: 'mfb-stable', ifVersion: 'v2' } },
+  ]);
+  for (const call of calls) {
+    const url = new URL(call.url);
+    assert.equal(url.pathname, '/v1/mobile/sessions/sess%2F1/' + (call.method === 'GET' ? 'feedback' : 'messages/msg%2Ffinal/feedback'));
+    assert.equal(url.searchParams.get('deviceId'), 'dev-1');
+    assert.equal(url.searchParams.get('workspaceId'), 'ws-1');
+  }
 });
