@@ -114,6 +114,100 @@ func allowUserAccess(t *testing.T, environment *adminEnvironment, userID, device
 	return created
 }
 
+func TestMobileSessionListQueriesDevicesConcurrentlyAndAggregatesWarnings(t *testing.T) {
+	environment := newAdminEnvironment(t)
+	first := pairConnector(t, environment.testEnvironment)
+	second := pairConnector(t, environment.testEnvironment)
+	phone := loginMobile(t, environment, testOwnerEmail, testOwnerPassword, "Parallel iPhone")
+	allowUserAccess(t, environment, phone.User.ID, first.deviceID, []string{"ws-1"}, []string{"read"})
+	allowUserAccess(t, environment, phone.User.ID, second.deviceID, []string{"ws-1"}, []string{"read"})
+	arrivals := make(chan protocol.Command, 2)
+	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	errCh := make(chan error, 2)
+	for _, connector := range []pairedConnector{first, second} {
+		connector := connector
+		go func() {
+			command, err := readWS[protocol.Command](connector.connection)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			arrivals <- command
+			<-release
+			if connector.deviceID == first.deviceID {
+				err = writeWS(connector.connection, protocol.Result{V: 1, Type: protocol.TypeResult, RequestID: command.RequestID, Result: json.RawMessage(`{"sessions":[{"sessionId":"parallel-sess","workspaceId":"ws-1","title":"Parallel","updatedAt":"2026-10-31T12:00:00Z"}]}`)})
+			} else {
+				err = writeWS(connector.connection, protocol.ErrorEnvelope{V: 1, Type: protocol.TypeError, RequestID: command.RequestID, Error: protocol.NewError(protocol.CodeCommandTimeout, "desktop timed out", true)})
+			}
+			errCh <- err
+		}()
+	}
+	response := make(chan protocol.MobileSessionListResponse, 1)
+	failure := make(chan string, 1)
+	go func() {
+		request, err := http.NewRequest(http.MethodGet, environment.http.URL+"/v1/mobile/sessions", nil)
+		if err != nil {
+			failure <- err.Error()
+			return
+		}
+		request.Header.Set("Authorization", "Bearer "+phone.AccessToken)
+		reply, err := http.DefaultClient.Do(request)
+		if err != nil {
+			failure <- err.Error()
+			return
+		}
+		defer reply.Body.Close()
+		var listed protocol.MobileSessionListResponse
+		if reply.StatusCode != http.StatusOK || json.NewDecoder(reply.Body).Decode(&listed) != nil {
+			failure <- "invalid mobile session list response"
+			return
+		}
+		response <- listed
+	}()
+	// Both commands must arrive before either desktop replies. Sequential
+	// aggregation would stall here until its first command timed out.
+	for range 2 {
+		select {
+		case command := <-arrivals:
+			if command.Method != protocol.MethodSessionList {
+				t.Fatalf("unexpected method %s", command.Method)
+			}
+		case err := <-failure:
+			t.Fatal(err)
+		case <-time.After(750 * time.Millisecond):
+			t.Fatal("devices were not queried in parallel")
+		}
+	}
+	close(release)
+	for range 2 {
+		select {
+		case err := <-errCh:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("desktop response did not complete")
+		}
+	}
+	select {
+	case listed := <-response:
+		if len(listed.Sessions) != 1 || listed.Sessions[0].DeviceID != first.deviceID || len(listed.Warnings) != 1 || listed.Warnings[0].DeviceID != second.deviceID || listed.Warnings[0].Code != protocol.CodeCommandTimeout {
+			t.Fatalf("unexpected aggregation: %+v", listed)
+		}
+	case err := <-failure:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("mobile session list did not finish")
+	}
+}
+
 func TestUserPolicyControlsSessionsWorkspacesAndPrompt(t *testing.T) {
 	environment := newAdminEnvironment(t)
 	ownerToken, _ := environment.login(t, testOwnerEmail, testOwnerPassword)

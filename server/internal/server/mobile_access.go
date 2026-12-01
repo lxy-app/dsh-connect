@@ -3,12 +3,16 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/deepseek/dsh-connect/server/internal/protocol"
@@ -166,6 +170,16 @@ type connectorSessionList struct {
 	Sessions []connectorSessionSummary `json:"sessions"`
 }
 
+type workspaceAccess struct {
+	summary protocol.MobileWorkspaceSummary
+	scopes  []string
+}
+
+type mobileDeviceSessionResult struct {
+	sessions []protocol.MobileSessionView
+	warning  *protocol.MobileAccessWarning
+}
+
 // handleMobileSessionList aggregates session metadata from every desktop with
 // an effective user read policy. Sessions outside the user's authorized workspaces
 // are filtered locally even though the desktop only returns authorized ones.
@@ -185,10 +199,6 @@ func (s *Server) handleMobileSessionList(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not resolve user desktop access", true))
 		return
-	}
-	type workspaceAccess struct {
-		summary protocol.MobileWorkspaceSummary
-		scopes  []string
 	}
 	type accessGroup struct {
 		deviceID   string
@@ -224,67 +234,44 @@ func (s *Server) handleMobileSessionList(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	// Each worker owns one result slot; the HTTP goroutine alone merges slices.
+	// Workers stop on request cancellation and the pool limits concurrent RPCs.
+	ordered := make([]*accessGroup, 0, len(groups))
+	for _, group := range groups {
+		ordered = append(ordered, group)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].deviceID < ordered[j].deviceID })
+	results := make([]mobileDeviceSessionResult, len(ordered))
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for worker := 0; worker < len(ordered) && worker < 4; worker++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for index := range jobs {
+				results[index] = s.listMobileDeviceSessions(r.Context(), ordered[index].deviceID, ordered[index].workspaces)
+			}
+		}()
+	}
+feed:
+	for index := range ordered {
+		select {
+		case <-r.Context().Done():
+			break feed
+		case jobs <- index:
+		}
+	}
+	close(jobs)
+	workers.Wait()
+	if r.Context().Err() != nil {
+		return
+	}
 	sessions := make([]protocol.MobileSessionView, 0)
 	warnings := make([]protocol.MobileAccessWarning, 0)
-	for _, group := range groups {
-		if len(group.workspaces) == 0 {
-			continue
-		}
-		device, err := s.store.Device(r.Context(), group.deviceID)
-		if err != nil {
-			continue
-		}
-		requestID, err := randomToken("req_")
-		if err != nil {
-			continue
-		}
-		result, commandError := s.router.Execute(r.Context(), protocol.MethodSessionList, group.deviceID, requestID, map[string]any{}, s.config.CommandTimeout)
-		if commandError != nil {
-			warnings = append(warnings, protocol.MobileAccessWarning{
-				DeviceID:   group.deviceID,
-				DeviceName: device.Device.DeviceName,
-				Code:       commandError.Code,
-				Message:    commandError.Message,
-			})
-			continue
-		}
-		var listed connectorSessionList
-		if err := json.Unmarshal(result, &listed); err != nil {
-			warnings = append(warnings, protocol.MobileAccessWarning{
-				DeviceID:   group.deviceID,
-				DeviceName: device.Device.DeviceName,
-				Code:       protocol.CodeInternalError,
-				Message:    "desktop returned an invalid session list",
-			})
-			continue
-		}
-		for _, summary := range listed.Sessions {
-			workspace, allowed := group.workspaces[summary.WorkspaceID]
-			if !allowed {
-				continue
-			}
-			sessionID := summary.SessionID
-			if sessionID == "" {
-				sessionID = summary.ID
-			}
-			if !validID(sessionID) {
-				continue
-			}
-			title := summary.Title
-			if title == "" {
-				title = sessionID
-			}
-			sessions = append(sessions, protocol.MobileSessionView{
-				SessionID:     sessionID,
-				Title:         title,
-				WorkspaceID:   summary.WorkspaceID,
-				WorkspaceName: workspace.summary.Name,
-				DeviceID:      group.deviceID,
-				DeviceName:    device.Device.DeviceName,
-				Status:        summary.Status,
-				Scopes:        orderScopes(workspace.scopes),
-				UpdatedAt:     summary.UpdatedAt,
-			})
+	for _, result := range results {
+		sessions = append(sessions, result.sessions...)
+		if result.warning != nil {
+			warnings = append(warnings, *result.warning)
 		}
 	}
 	sort.Slice(sessions, func(i, j int) bool {
@@ -294,6 +281,76 @@ func (s *Server) handleMobileSessionList(w http.ResponseWriter, r *http.Request)
 		warnings = []protocol.MobileAccessWarning{}
 	}
 	writeJSON(w, http.StatusOK, protocol.MobileSessionListResponse{Sessions: sessions, Warnings: warnings})
+}
+
+// listMobileDeviceSessions returns only authorized sessions and never logs session data.
+func (s *Server) listMobileDeviceSessions(ctx context.Context, deviceID string, workspaces map[string]workspaceAccess) mobileDeviceSessionResult {
+	var output mobileDeviceSessionResult
+	started := time.Now()
+	stage, code := "device.lookup", ""
+	requestHash := "none"
+	deviceHash := sha256.Sum256([]byte(deviceID))
+	defer func() {
+		log.Printf("mobile session.list deviceHash=%s requestHash=%s stage=%s durationMs=%d errorCode=%s", hex.EncodeToString(deviceHash[:8]), requestHash, stage, time.Since(started).Milliseconds(), code)
+	}()
+	device, err := s.store.Device(ctx, deviceID)
+	if err != nil || ctx.Err() != nil {
+		code = "device_lookup_failed"
+		return output
+	}
+	requestID, err := randomToken("req_")
+	if err != nil {
+		code = "request_id_failed"
+		return output
+	}
+	requestDigest := sha256.Sum256([]byte(requestID))
+	requestHash = hex.EncodeToString(requestDigest[:8])
+	stage = "connector.rpc"
+	result, commandError := s.router.Execute(ctx, protocol.MethodSessionList, deviceID, requestID, map[string]any{}, s.config.CommandTimeout)
+	if ctx.Err() != nil {
+		code = "request_cancelled"
+		return output
+	}
+	if commandError != nil {
+		code = "connector_error"
+		if commandError.Code == protocol.CodeCommandTimeout || commandError.Code == protocol.CodeDeviceOffline {
+			code = commandError.Code
+		}
+		output.warning = &protocol.MobileAccessWarning{DeviceID: deviceID, DeviceName: device.Device.DeviceName, Code: commandError.Code, Message: commandError.Message}
+		return output
+	}
+	stage = "decode"
+	var listed connectorSessionList
+	if err := json.Unmarshal(result, &listed); err != nil {
+		code = protocol.CodeInternalError
+		output.warning = &protocol.MobileAccessWarning{DeviceID: deviceID, DeviceName: device.Device.DeviceName, Code: code, Message: "desktop returned an invalid session list"}
+		return output
+	}
+	for _, summary := range listed.Sessions {
+		workspace, allowed := workspaces[summary.WorkspaceID]
+		if !allowed {
+			continue
+		}
+		sessionID := summary.SessionID
+		if sessionID == "" {
+			sessionID = summary.ID
+		}
+		if !validID(sessionID) {
+			continue
+		}
+		title := summary.Title
+		if title == "" {
+			title = sessionID
+		}
+		output.sessions = append(output.sessions, protocol.MobileSessionView{
+			SessionID: sessionID, Title: title, WorkspaceID: summary.WorkspaceID,
+			WorkspaceName: workspace.summary.Name, DeviceID: deviceID,
+			DeviceName: device.Device.DeviceName, Status: summary.Status,
+			Scopes: orderScopes(workspace.scopes), UpdatedAt: summary.UpdatedAt,
+		})
+	}
+	stage = "complete"
+	return output
 }
 
 // handleMobileSessionCreate creates a session in a workspace allowed by the

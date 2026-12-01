@@ -5,6 +5,7 @@ import {
   createMobileSession,
   describeMobileApiError,
   getMobileAccessOverview,
+  getMobileSessions,
   getMobileSessionModel,
   getSessionPreset,
   getMobileTranscript,
@@ -16,6 +17,28 @@ import {
   selectMobileSessionModel,
   uploadMobileAttachment,
 } from './mobile-api';
+
+test('session list allows Server command timeout before aborting without extending access calls', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  });
+  const timeouts: number[] = [];
+  globalThis.setTimeout = ((callback: () => void, delay?: number) => {
+    timeouts.push(delay ?? 0);
+    return originalSetTimeout(callback, delay);
+  }) as typeof setTimeout;
+  globalThis.fetch = async (input) => new Response(
+    JSON.stringify(String(input).endsWith('/access') ? { desktops: [] } : { sessions: [], warnings: [] }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+
+  await getMobileAccessOverview('https://connect.example.com', 'mobile-token');
+  await getMobileSessions('https://connect.example.com', 'mobile-token');
+  assert.deepEqual(timeouts, [15_000, 25_000]);
+});
 
 test('mobile session create posts only the supported grant-scoped fields', async (t) => {
   const originalFetch = globalThis.fetch;

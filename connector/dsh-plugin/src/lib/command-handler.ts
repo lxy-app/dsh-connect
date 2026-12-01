@@ -1,4 +1,5 @@
-import type { CommandMessage, MessageTransport, TransportEnvelope, UnknownRecord } from '../types.js';
+import { createHash } from 'node:crypto';
+import type { CommandMessage, Logger, MessageTransport, TransportEnvelope, UnknownRecord } from '../types.js';
 import { errorCode, errorMessage, errorRetryable, isRecord } from '../types.js';
 import type {
   SessionQueueListParams,
@@ -73,6 +74,8 @@ export interface CommandHandlerOptions {
   readonly interactions?: Pick<InteractionBridge, 'respond'>;
   readonly cache?: RequestCache;
   readonly maxTimeoutMs?: number;
+  /** Optional, best-effort diagnostics; never receives command data or Host errors. */
+  readonly logger?: Pick<Logger, 'info'>;
 }
 
 /** Validates, de-duplicates and executes commands on an injected Host adapter. */
@@ -82,19 +85,27 @@ export class CommandHandler {
   readonly #cache: RequestCache;
   readonly #interactions: Pick<InteractionBridge, 'respond'> | undefined;
   readonly #maxTimeoutMs: number;
+  readonly #logger: Pick<Logger, 'info'> | undefined;
+  #diagnosticSequence = 0;
   readonly #controllers = new Map<string, AbortController>();
 
-  constructor({ transport, host, interactions, cache = new RequestCache(), maxTimeoutMs = 120_000 }: CommandHandlerOptions) {
+  constructor({ transport, host, interactions, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
     this.#transport = transport;
     this.#host = host;
     this.#interactions = interactions;
     this.#cache = cache;
     this.#maxTimeoutMs = maxTimeoutMs;
+    this.#logger = logger;
   }
 
   async handle(input: unknown): Promise<void> {
     if (!isCommand(input)) return;
     const command = input;
+    // A local ordinal correlates stages without exposing untrusted request IDs.
+    const listTrace = command.method === 'session.list' && this.#logger?.info
+      ? `trace=${++this.#diagnosticSequence} requestHash=${createHash('sha256').update(command.requestId).digest('hex').slice(0, 16)}`
+      : undefined;
+    if (listTrace !== undefined) this.#diagnose(listTrace, 'command_received');
     let response: TransportEnvelope;
     try {
       if (!METHODS.has(command.method)) {
@@ -103,11 +114,13 @@ export class CommandHandler {
       const result = await this.#cache.execute(
         command.requestId,
         command.method,
-        () => this.#execute(command),
+        () => this.#execute(command, listTrace),
         stableSerialize(command.params ?? {}),
       );
       response = { v: 1, type: 'result', requestId: command.requestId, result };
+      if (listTrace !== undefined) this.#diagnose(listTrace, 'response_constructed outcome=success');
     } catch (error) {
+      if (listTrace !== undefined) this.#diagnose(listTrace, `response_constructed outcome=error category=${listErrorCategory(error)}`);
       response = {
         v: 1,
         type: 'error',
@@ -132,7 +145,8 @@ export class CommandHandler {
     this.#controllers.clear();
   }
 
-  async #execute(command: CommandMessage): Promise<unknown> {
+  async #execute(command: CommandMessage, listTrace?: string): Promise<unknown> {
+    const listState = listTrace === undefined ? undefined : { pending: false, startedAt: 0 };
     const method: CommandMethod = command.method === 'interaction.respond'
       ? 'interaction.respond'
       : command.method.slice('session.'.length) as SessionMethod;
@@ -145,6 +159,9 @@ export class CommandHandler {
     }
     const timeoutMs = requested;
     const timer = setTimeout(() => {
+      if (listState?.pending && listTrace !== undefined) {
+        this.#diagnose(listTrace, `host_timeout pending=true elapsedMs=${elapsedMs(listState.startedAt)}`);
+      }
       controller.abort(protocolError(
         'command_timeout',
         `${command.method} did not complete within ${timeoutMs}ms`,
@@ -156,7 +173,7 @@ export class CommandHandler {
       const context: CommandContext = { signal: controller.signal, requestId: command.requestId };
       switch (method) {
         case 'list':
-          return await this.#requireMethod('list', command.method).call(this.#host, params as SessionListParams, context);
+          return await this.#executeList(params as SessionListParams, context, command.method, listTrace, listState);
         case 'create':
           return await this.#requireMethod('create', command.method).call(this.#host, params as SessionCreateParams, context);
         case 'page':
@@ -203,12 +220,62 @@ export class CommandHandler {
     }
   }
 
+  async #executeList(
+    params: SessionListParams, context: CommandContext, method: string,
+    trace?: string, state?: { pending: boolean; startedAt: number },
+  ): Promise<unknown> {
+    // Timing spans only the Host invocation, not cache lookup or response transport.
+    const startedAt = trace === undefined ? 0 : performance.now();
+    if (state) {
+      state.startedAt = startedAt;
+      state.pending = true;
+    }
+    if (trace !== undefined) this.#diagnose(trace, 'host_started');
+    try {
+      const result = await this.#requireMethod('list', method).call(this.#host, params, context);
+      if (trace !== undefined) this.#diagnose(trace, `host_finished outcome=success elapsedMs=${elapsedMs(startedAt)}`);
+      return result;
+    } catch (error) {
+      const cause = context.signal.aborted ? context.signal.reason : error;
+      if (trace !== undefined) {
+        this.#diagnose(trace, `host_finished outcome=error category=${listErrorCategory(cause)} elapsedMs=${elapsedMs(startedAt)}`);
+      }
+      throw error;
+    } finally {
+      if (state) state.pending = false;
+    }
+  }
+
+  #diagnose(trace: string, stage: string): void {
+    try {
+      this.#logger?.info?.(`DSH Connect session.list ${trace} ${stage}`);
+    } catch {
+      // Logging must never change the Host result or the wire response.
+    }
+  }
+
   #requireMethod<K extends SessionMethod>(method: K, commandMethod: string): NonNullable<CommandHost[K]> {
     const handler = this.#host[method];
     if (!handler) {
       throw protocolError('method_not_found', `Host adapter does not implement ${commandMethod}`);
     }
     return handler as NonNullable<CommandHost[K]>;
+  }
+}
+
+function elapsedMs(startedAt: number): number {
+  return Math.max(0, Math.round(performance.now() - startedAt));
+}
+
+/** Never print an arbitrary Host code/message: both may contain private data. */
+function listErrorCategory(error: unknown): 'timeout' | 'cancelled' | 'request' | 'host' {
+  switch (errorCode(error)) {
+    case 'command_timeout': return 'timeout';
+    case 'connector_stopped': return 'cancelled';
+    case 'invalid_request':
+    case 'idempotency_conflict':
+    case 'method_not_found': return 'request';
+    default: return 'host';
   }
 }
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { CommandHandler } from '../src/lib/command-handler.js';
 import type { CommandContext } from '../src/lib/command-handler.js';
@@ -42,6 +43,131 @@ test('routes Host calls with requestId and AbortSignal', async () => {
     requestId: 'req-1',
     result: { sessions: [{ id: 'session-1' }] },
   });
+});
+
+test('session.list records received, Host duration and result without private command or session data', async () => {
+  const transport = new FakeTransport();
+  const logs: string[] = [];
+  const secret = 'token-PRIVATE-abc';
+  const path = '/private/desk/sessions';
+  const handler = new CommandHandler({
+    transport,
+    logger: { info: (message) => { logs.push(message); } },
+    host: { async list() { return { sessions: [{ title: 'private-conversation', path }] }; } },
+  });
+  const command = {
+    v: 1, type: 'command', method: 'session.list', requestId: secret,
+    params: { cursor: path, workspaceId: secret },
+  };
+  await handler.handle(command);
+  await handler.handle(command); // cached response must not claim another Host invocation
+  assert.equal(transport.sent[0]?.type, 'result');
+  assert.equal(transport.sent[1]?.type, 'result');
+  const requestHash = createHash('sha256').update(secret).digest('hex').slice(0, 16);
+  assert.deepEqual(logs.map((line) => line.replace(/elapsedMs=\d+/, 'elapsedMs=N')),
+    [
+      `DSH Connect session.list trace=1 requestHash=${requestHash} command_received`,
+      `DSH Connect session.list trace=1 requestHash=${requestHash} host_started`,
+      `DSH Connect session.list trace=1 requestHash=${requestHash} host_finished outcome=success elapsedMs=N`,
+      `DSH Connect session.list trace=1 requestHash=${requestHash} response_constructed outcome=success`,
+      `DSH Connect session.list trace=2 requestHash=${requestHash} command_received`,
+      `DSH Connect session.list trace=2 requestHash=${requestHash} response_constructed outcome=success`,
+    ]);
+  assert.equal(logs.join('\n').includes(secret), false);
+  assert.equal(logs.join('\n').includes(path), false);
+  assert.equal(logs.join('\n').includes('private-conversation'), false);
+});
+
+test('session.list timeout logs a fixed category while preserving AbortSignal and response', async () => {
+  const transport = new FakeTransport();
+  const logs: string[] = [];
+  let receivedSignal: AbortSignal | undefined;
+  const handler = new CommandHandler({
+    transport,
+    maxTimeoutMs: 5,
+    logger: { info: (message) => { logs.push(message); } },
+    host: {
+      list(_params, { signal }) {
+        receivedSignal = signal;
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      },
+    },
+  });
+  await handler.handle({ v: 1, type: 'command', requestId: '/private/token', method: 'session.list' });
+  assert.equal(receivedSignal?.aborted, true);
+  assert.equal(transport.sent[0]?.error?.code, 'command_timeout');
+  assert.equal(logs.length, 5);
+  assert.match(logs[2] ?? '', /host_timeout pending=true elapsedMs=\d+$/);
+  assert.match(logs[3] ?? '', /host_finished outcome=error category=timeout elapsedMs=\d+$/);
+  assert.match(logs[4] ?? '', /response_constructed outcome=error category=timeout$/);
+  assert.equal(logs.join('\n').includes('/private/token'), false);
+});
+
+test('session.list marks Host still pending at timeout without claiming it finished', async () => {
+  const transport = new FakeTransport();
+  const logs: string[] = [];
+  let rejectHost: ((reason: unknown) => void) | undefined;
+  let hostSignal: AbortSignal | undefined;
+  const handler = new CommandHandler({
+    transport,
+    maxTimeoutMs: 5,
+    logger: { info: (message) => { logs.push(message); } },
+    host: {
+      list(_params, { signal }) {
+        hostSignal = signal;
+        return new Promise((_resolve, reject) => { rejectHost = reject; });
+      },
+    },
+  });
+  const pending = handler.handle({ v: 1, type: 'command', requestId: 'pending-host', method: 'session.list' });
+  await new Promise<void>((resolve) => setTimeout(resolve, 15));
+  assert.equal(hostSignal?.aborted, true);
+  assert.ok(logs.some((line) => /host_timeout pending=true elapsedMs=\d+$/.test(line)));
+  assert.equal(logs.some((line) => line.includes('host_finished')), false);
+  assert.equal(transport.sent.length, 0); // existing AbortSignal behavior: no forced Host race
+  assert.ok(rejectHost);
+  rejectHost(hostSignal.reason);
+  await pending;
+  assert.equal(transport.sent[0]?.error?.code, 'command_timeout');
+});
+
+test('session.list Host failures and throwing logger do not leak or alter the protocol outcome', async () => {
+  const transport = new FakeTransport();
+  const logs: string[] = [];
+  const sensitive = '/private/token-from-host';
+  const hostError = Object.assign(new Error(sensitive), { code: sensitive });
+  const handler = new CommandHandler({
+    transport,
+    logger: { info(message) { logs.push(message); throw new Error('logger failure'); } },
+    host: { list() { throw hostError; } },
+  });
+  await handler.handle({ v: 1, type: 'command', requestId: sensitive, method: 'session.list' });
+  assert.equal(transport.sent[0]?.type, 'error');
+  assert.equal(transport.sent[0]?.error?.code, sensitive); // unchanged wire semantics
+  assert.equal(logs.length, 4);
+  assert.match(logs[2] ?? '', /host_finished outcome=error category=host elapsedMs=\d+$/);
+  assert.match(logs[3] ?? '', /response_constructed outcome=error category=host$/);
+  assert.equal(logs.join('\n').includes(sensitive), false);
+});
+
+test('session.list invalid timeout is classified without claiming a Host call', async () => {
+  const transport = new FakeTransport();
+  const logs: string[] = [];
+  const handler = new CommandHandler({
+    transport,
+    maxTimeoutMs: 5,
+    logger: { info: (message) => { logs.push(message); } },
+    host: { list() { throw new Error('Host must not be called'); } },
+  });
+  await handler.handle({ v: 1, type: 'command', requestId: 'invalid-timeout', method: 'session.list', timeoutMs: 6 });
+  assert.equal(transport.sent[0]?.error?.code, 'invalid_request');
+  const requestHash = createHash('sha256').update('invalid-timeout').digest('hex').slice(0, 16);
+  assert.deepEqual(logs, [
+    `DSH Connect session.list trace=1 requestHash=${requestHash} command_received`,
+    `DSH Connect session.list trace=1 requestHash=${requestHash} response_constructed outcome=error category=request`,
+  ]);
 });
 
 test('the same prompt requestId reaches Host exactly once', async () => {

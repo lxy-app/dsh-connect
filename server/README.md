@@ -168,6 +168,8 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 | GET | `/v1/admin/mobile-devices` | 登录设备管理列表 |
 | POST | `/v1/admin/mobile-devices/{id}/revoke` | 管理员吊销单台登录设备 |
 
+会话列表对授权桌面最多并行查询 4 台，单台失败保留其他桌面的会话并附 `warnings`。排查慢查询时，Server 的 `mobile session.list` 日志记录设备 ID 与请求 ID 的 SHA-256 短摘要、阶段、耗时和固定错误分类；实际发送命令的 `connector session.list` 日志还记录本进程连接代次。不记录会话正文、设备名、原始 requestId 或 Connector 返回的错误文本。Connector WebSocket 对桌面反向请求最多同时处理 16 个，超限关闭连接，避免拖住同连接的 `session.list` 结果帧。
+
 安全约束：
 
 - 密码只用于当次登录，不持久化；Access/Refresh Token 明文只返回一次，数据库只保存 SHA-256 hash。
