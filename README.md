@@ -205,14 +205,14 @@ npm start
 | 查看进度 | 按工作区浏览会话，查看历史、工具步骤摘要和 Markdown 回复。运行中的回复通过 WebSocket 实时显示，连接中断时回退到轮询。 |
 | 推进会话 | 在授权工作区新建会话、发送或排队指令。有发送权限时，可在当前会话切换模型与推理强度。有取消权限时，可停止当前轮次。 |
 | 审批与提问 | 有审批权限的手机在前台检查待处理项时，优先收到一次性请求。默认 6 秒内未作答，Connector 先撤回手机卡片，再转交桌面。系统通知（APNs/FCM）尚未接入。 |
-| 收发附件 | 手机可全屏查看图片，应用内阅读 MD/TXT/PDF；Word、PowerPoint、Excel 可通过可选 preview-worker 转 PDF 后预览。iOS/Android 可拍照、选图或选文件，上传后单独发送或附在指令中。上传需要 Server 开启 `DSH_CONNECT_ATTACHMENTS=readwrite` 且手机具有该工作区的发送权限。 |
-| 语音交互 | iOS/Android 支持按住说话转写、确认后发送，以及朗读回复。可使用系统语音，也可配置火山 Agent Plan 的 ASR/TTS。 |
+| 收发附件 | 手机可全屏查看图片，应用内阅读 MD/TXT/PDF；Word、PowerPoint、Excel 可通过可选 preview-worker 转 PDF 后预览。iOS/Android 与 HarmonyOS 均可拍照、选图或选文件，上传后单独发送或附在指令中。上传需要 Server 开启 `DSH_CONNECT_ATTACHMENTS=readwrite` 且手机具有该工作区的发送权限。 |
+| 语音交互 | iOS/Android 支持按住说话转写、确认后发送，以及朗读回复，可使用系统语音或配置火山 Agent Plan 的 ASR/TTS。HarmonyOS 通过火山 ASR 和 TTS 提供语音输入及朗读，不依赖尚无鸿蒙实现的系统语音识别模块。 |
 | 后台管理 | 管理用户、设备和访问策略，查看运行中的会话元数据、待处理审批与提问、服务配置和审计记录。管理员可配置远程审批开关和有效期。 |
 
 **平台与验收范围**
 
 - **iOS / Android** 使用 Expo SDK 58 Development Build。附件上传已有单元测试与可控 Host 跨端测试记录，拍照、选择附件和上传仍待真机验收。[移动端说明](apps/mobile/README.md) · [附件验证记录](docs/06-mobile-attachments-design.md)
-- **HarmonyOS** 使用 Expo SDK 55 + RNOH 0.84.1，与主线共享业务源码。已在 HUAWEI Mate 80 Pro（HarmonyOS 7 / API 26）验证签名 HAP 安装、配对与远程会话。当前不支持在手机上选择附件，扫码、语音和远程审批仍需逐项真机验收。[鸿蒙端说明](apps/mobile-harmony/README.md)
+- **HarmonyOS** 使用 Expo SDK 55 + RNOH 0.84.1，与主线共享业务源码。已在 HUAWEI Mate 80 Pro（HarmonyOS 7 / API 26）验证签名 HAP 安装、账号登录与远程会话；鸿蒙端现支持拍照、选择照片和文件并上传，拍照发送已完成真机验证。语音朗读和远程审批的真机路径也已有验证；语音输入及附件选择的不同设备与异常路径仍需按具体场景复验。手机端使用邮箱密码登录，**无需扫码配对**。[鸿蒙端说明](apps/mobile-harmony/README.md)
 - **桌面** 的 Host API 适配锁定 DSH `0.2.2-rc.5`。插件生命周期及真实 Agent 执行需按对应版本单独验收。[Connector 说明](connector/dsh-plugin/README.md)
 
 ## 本地开发
