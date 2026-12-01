@@ -9,12 +9,13 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Appearance, Platform, useColorScheme } from 'react-native';
+import { Appearance, Platform } from 'react-native';
 
 import {
   DEFAULT_THEME_PREFERENCE,
   parseThemePreference,
   resolveColorScheme,
+  trackSystemColorScheme,
   type AppColorScheme,
   type ThemePreference,
 } from '@/lib/theme-preference';
@@ -30,9 +31,25 @@ type ThemeContextValue = {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function AppThemeProvider({ children }: { children: ReactNode }) {
-  const systemColorScheme = useColorScheme();
   const [preference, setPreferenceState] = useState<ThemePreference>(DEFAULT_THEME_PREFERENCE);
+  const [systemColorScheme, setSystemColorScheme] = useState<AppColorScheme | null>(() =>
+    trackSystemColorScheme(DEFAULT_THEME_PREFERENCE, Appearance.getColorScheme(), null),
+  );
+  const preferenceRef = useRef(preference);
   const selectedBeforeHydration = useRef(false);
+
+  useEffect(() => {
+    preferenceRef.current = preference;
+  }, [preference]);
+
+  useEffect(() => {
+    const subscription = Appearance.addChangeListener(({ colorScheme }) => {
+      setSystemColorScheme((current) =>
+        trackSystemColorScheme(preferenceRef.current, colorScheme, current),
+      );
+    });
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -62,10 +79,7 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
     await SecureStore.setItemAsync(STORAGE_KEY, next);
   }, []);
 
-  const colorScheme = resolveColorScheme(
-    preference,
-    systemColorScheme === 'unspecified' ? null : systemColorScheme,
-  );
+  const colorScheme = resolveColorScheme(preference, systemColorScheme);
   const value = useMemo(
     () => ({ preference, colorScheme, setPreference }),
     [colorScheme, preference, setPreference],
