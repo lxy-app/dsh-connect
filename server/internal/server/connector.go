@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -19,7 +22,10 @@ type commandResponse struct {
 	err    *protocol.Error
 }
 
+var connectorGeneration atomic.Uint64
+
 type connectorConn struct {
+	generation    uint64
 	server        *Server
 	ws            *websocket.Conn
 	deviceID      string
@@ -27,6 +33,7 @@ type connectorConn struct {
 	authenticated bool
 
 	writeMu   sync.Mutex
+	grantsMu  sync.Mutex // serialize grant updates on this connection
 	mu        sync.Mutex
 	pending   map[string]chan commandResponse
 	done      chan struct{}
@@ -63,6 +70,7 @@ func (s *Server) handleConnector(w http.ResponseWriter, r *http.Request) {
 	}
 	connection.SetReadLimit(s.config.MaxPayloadBytes)
 	c := &connectorConn{
+		generation:    connectorGeneration.Add(1),
 		server:        s,
 		ws:            connection,
 		deviceID:      deviceID,
@@ -85,7 +93,11 @@ func (s *Server) handleConnector(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *connectorConn) readLoop() {
+	connectionContext, cancel := context.WithCancel(context.Background())
 	defer c.close()
+	defer cancel()
+	// Never queue unbounded work behind slow persistence or a blocked writer.
+	requestSlots := make(chan struct{}, 16)
 	for {
 		messageType, data, err := c.ws.Read(context.Background())
 		if err != nil {
@@ -151,21 +163,16 @@ func (c *connectorConn) readLoop() {
 				c.sendError(header.RequestID, protocol.NewError(protocol.CodeInvalidRequest, "invalid Connector request envelope", false))
 				continue
 			}
-			requestContext, cancel := context.WithTimeout(context.Background(), c.server.config.CommandTimeout)
-			result, commandError := c.server.handleConnectorRequest(requestContext, c, request)
-			cancel()
-			if commandError != nil {
-				c.sendError(request.RequestID, *commandError)
-				continue
-			}
-			payload, err := json.Marshal(result)
-			if err != nil || !json.Valid(payload) {
-				c.sendError(request.RequestID, protocol.NewError(protocol.CodeInternalError, "could not encode Connector request result", false))
-				continue
-			}
-			if err := c.writeJSON(context.Background(), protocol.Result{
-				V: protocol.Version, Type: protocol.TypeResult, RequestID: request.RequestID, Result: payload,
-			}); err != nil {
+			select {
+			case requestSlots <- struct{}{}:
+				go func() {
+					defer func() { <-requestSlots }()
+					c.serveConnectorRequest(connectionContext, request)
+				}()
+			default:
+				// Closing instead of spawning an unbounded rejection writer keeps
+				// the read loop and goroutine count bounded under overload.
+				c.shutdown("too many Connector requests in flight")
 				return
 			}
 		case protocol.TypeEvent:
@@ -183,6 +190,39 @@ func (c *connectorConn) readLoop() {
 			c.sendError(header.RequestID, protocol.NewError(protocol.CodeInvalidRequest, "unexpected authenticated Connector frame", false))
 		}
 	}
+}
+
+func (c *connectorConn) serveConnectorRequest(connectionContext context.Context, request protocol.ConnectorRequest) {
+	ctx, cancel := context.WithTimeout(connectionContext, c.server.config.CommandTimeout)
+	defer cancel()
+	if request.Method == protocol.ConnectorMethodPairUpdateGrants {
+		c.grantsMu.Lock()
+		defer c.grantsMu.Unlock()
+	}
+	if ctx.Err() != nil || c.server.hub.Get(c.deviceID) != c {
+		return
+	}
+	result, commandError := c.server.handleConnectorRequest(ctx, c, request)
+	if ctx.Err() != nil {
+		return
+	}
+	if commandError != nil {
+		_ = c.writeJSON(ctx, protocol.ErrorEnvelope{
+			V: protocol.Version, Type: protocol.TypeError, RequestID: request.RequestID, Error: *commandError,
+		})
+		return
+	}
+	payload, err := json.Marshal(result)
+	if err != nil || !json.Valid(payload) {
+		_ = c.writeJSON(ctx, protocol.ErrorEnvelope{
+			V: protocol.Version, Type: protocol.TypeError, RequestID: request.RequestID,
+			Error: protocol.NewError(protocol.CodeInternalError, "could not encode Connector request result", false),
+		})
+		return
+	}
+	_ = c.writeJSON(ctx, protocol.Result{
+		V: protocol.Version, Type: protocol.TypeResult, RequestID: request.RequestID, Result: payload,
+	})
 }
 
 func (c *connectorConn) handlePairStart(data []byte) bool {
@@ -336,7 +376,22 @@ func validGrants(workspaces []protocol.Workspace, scopes []string) bool {
 	return true
 }
 
-func (c *connectorConn) execute(ctx context.Context, command protocol.Command) (json.RawMessage, *protocol.Error) {
+func (c *connectorConn) execute(ctx context.Context, command protocol.Command) (result json.RawMessage, commandError *protocol.Error) {
+	if command.Method == protocol.MethodSessionList {
+		started := time.Now()
+		deviceHash := sha256.Sum256([]byte(c.deviceID))
+		requestHash := sha256.Sum256([]byte(command.RequestID))
+		defer func() {
+			code := "success"
+			if commandError != nil {
+				code = "connector_error"
+				if commandError.Code == protocol.CodeCommandTimeout || commandError.Code == protocol.CodeDeviceOffline {
+					code = commandError.Code
+				}
+			}
+			log.Printf("connector session.list deviceHash=%s requestHash=%s connectionGeneration=%d durationMs=%d errorCode=%s", hex.EncodeToString(deviceHash[:8]), hex.EncodeToString(requestHash[:8]), c.generation, time.Since(started).Milliseconds(), code)
+		}()
+	}
 	response := make(chan commandResponse, 1)
 	c.mu.Lock()
 	select {

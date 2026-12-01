@@ -55,6 +55,9 @@ export async function updateSessionQueue(serverUrl: string, accessToken: string,
 }
 
 const API_TIMEOUT_MS = 15_000;
+// Session aggregation may wait for a desktop command up to 15 seconds before
+// returning partial results. Leave room for Server processing and mobile RTT.
+const SESSION_LIST_TIMEOUT_MS = 25_000;
 const ATTACHMENT_UPLOAD_TIMEOUT_MS = 120_000;
 
 export class MobileApiError extends Error {
@@ -292,6 +295,7 @@ export async function getMobileSessions(
   const payload = await requestJSON(serverUrl, `/v1/mobile/sessions${suffix}`, {
     method: 'GET',
     accessToken,
+    timeoutMs: SESSION_LIST_TIMEOUT_MS,
   });
   return parseSessionList(payload);
 }
@@ -530,6 +534,7 @@ type RequestOptions = {
   method: 'GET' | 'POST' | 'DELETE';
   body?: unknown;
   accessToken?: string;
+  timeoutMs?: number;
 };
 
 type RawRequestOptions = {
@@ -580,7 +585,7 @@ async function requestRaw(baseUrl: string, path: string, options: RawRequestOpti
 
 async function request(baseUrl: string, path: string, options: RequestOptions): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? API_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(`${normalizeServerUrl(baseUrl)}${path}`, {

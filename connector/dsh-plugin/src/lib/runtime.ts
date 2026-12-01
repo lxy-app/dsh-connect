@@ -346,6 +346,7 @@ export class ConnectorRuntime extends EventEmitter {
       transport: this.#transport,
       host: this.#host,
       interactions: this.#interactions,
+      logger: this.#logger,
     });
   }
 }

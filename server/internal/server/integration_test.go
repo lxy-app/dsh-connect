@@ -273,6 +273,57 @@ func TestPairingStoreErrorDoesNotMisclassifyInternalFailures(t *testing.T) {
 	}
 }
 
+func TestConnectorReverseRequestDoesNotBlockCommandResult(t *testing.T) {
+	environment := newTestEnvironment(t)
+	connector := pairConnector(t, environment)
+	serverConn := environment.server.hub.Get(connector.deviceID)
+	if serverConn == nil {
+		t.Fatal("paired Connector missing from hub")
+	}
+	outcome := make(chan *protocol.Error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		defer cancel()
+		_, commandError := serverConn.execute(ctx, protocol.Command{
+			V: protocol.Version, Type: protocol.TypeCommand, RequestID: "parallel-result",
+			Method: protocol.MethodSessionList, Params: json.RawMessage(`{}`), TimeoutMS: 800,
+		})
+		outcome <- commandError
+	}()
+	command := readTestFrame[protocol.Command](t, connector.connection)
+	if command.RequestID != "parallel-result" {
+		t.Fatalf("unexpected command: %+v", command)
+	}
+	// Block only the Server's response writer. The reverse request will wait
+	// there; its read loop must nevertheless consume the independent result.
+	serverConn.writeMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			serverConn.writeMu.Unlock()
+		}
+	}()
+	writeTestFrame(t, connector.connection, protocol.ConnectorRequest{
+		V: protocol.Version, Type: protocol.TypeRequest, RequestID: "reverse-audience",
+		Method: protocol.ConnectorMethodInteractionAudience, Params: json.RawMessage(`{"workspaceId":"ws-1"}`),
+	})
+	time.Sleep(40 * time.Millisecond) // let the reverse handler reach the blocked writer
+	writeTestFrame(t, connector.connection, protocol.Result{
+		V: protocol.Version, Type: protocol.TypeResult, RequestID: command.RequestID,
+		Result: json.RawMessage(`{"sessions":[]}`),
+	})
+	select {
+	case commandError := <-outcome:
+		if commandError != nil {
+			t.Fatalf("result blocked behind reverse request: %+v", commandError)
+		}
+	case <-time.After(400 * time.Millisecond):
+		t.Fatal("result frame blocked behind reverse request writer")
+	}
+	serverConn.writeMu.Unlock()
+	locked = false
+}
+
 func TestSessionListRoutesOverAuthorizedConnector(t *testing.T) {
 	environment := newTestEnvironment(t)
 	connector := pairConnector(t, environment)
