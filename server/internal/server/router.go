@@ -185,7 +185,8 @@ func requiredScope(method string) (string, bool) {
 	switch method {
 	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet, protocol.MethodSessionQueueList:
 		return "read", true
-	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate:
+	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate,
+		protocol.MethodSessionFeedbackList, protocol.MethodSessionFeedbackPut, protocol.MethodSessionFeedbackDelete:
 		return "prompt", true
 	case protocol.MethodSessionCancel:
 		return "cancel", true

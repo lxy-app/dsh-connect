@@ -114,6 +114,53 @@ export interface SessionPromptRequest {
   readonly clientTimeZone?: string;
 }
 
+export type HostMessageFeedbackRating = 'positive' | 'negative';
+export type HostMessageFeedbackCategory =
+  | 'task-result'
+  | 'instruction-following'
+  | 'product-interaction'
+  | 'service-stability'
+  | 'resource-cost'
+  | 'security-privacy-permission'
+  | 'other';
+
+export interface HostMessageFeedbackItem {
+  readonly messageId: string;
+  readonly rating: HostMessageFeedbackRating;
+  readonly note?: string;
+  readonly category?: HostMessageFeedbackCategory;
+  readonly version: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface HostMessageFeedbackFailure {
+  readonly code: 'session-not-found' | 'target-not-found' | 'version-conflict' | 'note-blank' | 'note-too-large';
+  readonly current?: HostMessageFeedbackItem | null;
+}
+
+export type HostMessageFeedbackResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: HostMessageFeedbackFailure };
+
+/** Optional DSH 0.2.2-rc.5 Cordis service resolved with ctx.get(). */
+export interface HostMessageFeedbackService {
+  list(request: { readonly sessionId: string }): Promise<HostMessageFeedbackResult<{ readonly items: readonly HostMessageFeedbackItem[] }>>;
+  put(request: {
+    readonly sessionId: string;
+    readonly messageId: string;
+    readonly rating: HostMessageFeedbackRating;
+    readonly note?: string;
+    readonly category?: HostMessageFeedbackCategory;
+    readonly ifVersion: string | null;
+  }): Promise<HostMessageFeedbackResult<HostMessageFeedbackItem>>;
+  delete(request: {
+    readonly sessionId: string;
+    readonly messageId: string;
+    readonly ifVersion: string;
+  }): Promise<HostMessageFeedbackResult<{ readonly absent: true }>>;
+}
+
 export interface ModelSelection {
   readonly provider: string;
   readonly model: string;
@@ -362,6 +409,8 @@ export interface HostContext {
    */
   readonly fileUploads?: HostFileUploads;
   readonly logger?: Logger;
+  /** Optional Cordis service lookup; absence keeps older Hosts loadable. */
+  get?(name: string): unknown;
   provide(name: string, service: unknown): void;
   effect(register: () => void | (() => void), description?: string): void;
   /**
@@ -372,7 +421,7 @@ export interface HostContext {
   on?(name: string, listener: (...args: never[]) => unknown, options?: { readonly prepend?: boolean }): () => void;
 }
 
-export type RuntimeHostContext = Pick<HostContext, 'sessionController' | 'llm' | 'workspaceRegistry' | 'on' | 'workspaceFiles' | 'attachments' | 'fileUploads'>;
+export type RuntimeHostContext = Pick<HostContext, 'sessionController' | 'llm' | 'workspaceRegistry' | 'on' | 'get' | 'workspaceFiles' | 'attachments' | 'fileUploads'>;
 
 /** Minimal agent identity carried by DSH interaction requests. */
 export interface InteractionAgent {

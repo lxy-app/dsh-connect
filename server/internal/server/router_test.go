@@ -9,18 +9,21 @@ import (
 func TestRequiredScope(t *testing.T) {
 	t.Parallel()
 	tests := map[string]string{
-		protocol.MethodSessionList:         "read",
-		protocol.MethodSessionPage:         "read",
-		protocol.MethodSessionFollow:       "read",
-		protocol.MethodSessionUnfollow:     "read",
-		protocol.MethodSessionCreate:       "prompt",
-		protocol.MethodSessionPrompt:       "prompt",
-		protocol.MethodSessionModelCatalog: "read",
-		protocol.MethodSessionModelSelect:  "prompt",
-		protocol.MethodSessionPresetGet:    "read",
-		protocol.MethodSessionQueueList:    "read",
-		protocol.MethodSessionQueueUpdate:  "prompt",
-		protocol.MethodSessionCancel:       "cancel",
+		protocol.MethodSessionList:           "read",
+		protocol.MethodSessionPage:           "read",
+		protocol.MethodSessionFollow:         "read",
+		protocol.MethodSessionUnfollow:       "read",
+		protocol.MethodSessionCreate:         "prompt",
+		protocol.MethodSessionPrompt:         "prompt",
+		protocol.MethodSessionModelCatalog:   "read",
+		protocol.MethodSessionModelSelect:    "prompt",
+		protocol.MethodSessionPresetGet:      "read",
+		protocol.MethodSessionQueueList:      "read",
+		protocol.MethodSessionQueueUpdate:    "prompt",
+		protocol.MethodSessionFeedbackList:   "prompt",
+		protocol.MethodSessionFeedbackPut:    "prompt",
+		protocol.MethodSessionFeedbackDelete: "prompt",
+		protocol.MethodSessionCancel:         "cancel",
 	}
 	for method, expected := range tests {
 		actual, ok := requiredScope(method)
@@ -36,5 +39,9 @@ func TestRequiredScope(t *testing.T) {
 	}
 	if isDurableIdempotentMethod(protocol.MethodSessionModelCatalog) {
 		t.Fatal("read-only model catalog must not create idempotency records")
+	}
+	if isDurableIdempotentMethod(protocol.MethodSessionFeedbackList) ||
+		isDurableIdempotentMethod(protocol.MethodSessionFeedbackPut) || isDurableIdempotentMethod(protocol.MethodSessionFeedbackDelete) {
+		t.Fatal("feedback must not persist results in the Server idempotency store")
 	}
 }

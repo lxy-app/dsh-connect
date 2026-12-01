@@ -159,6 +159,35 @@ export interface SessionModelSelectResult {
   readonly selected: SessionModelSelection;
 }
 
+export type MessageFeedbackRating = 'positive' | 'negative';
+export type MessageFeedbackCategory =
+  | 'task-result'
+  | 'instruction-following'
+  | 'product-interaction'
+  | 'service-stability'
+  | 'resource-cost'
+  | 'security-privacy-permission'
+  | 'other';
+
+/** Stable v1 feedback DTO. Host objects and branded ids never cross this boundary. */
+export interface MessageFeedbackItem {
+  readonly messageId: string;
+  readonly rating: MessageFeedbackRating;
+  readonly note?: string;
+  readonly category?: MessageFeedbackCategory;
+  readonly version: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface MessageFeedbackListResult {
+  readonly items: readonly MessageFeedbackItem[];
+}
+
+export interface MessageFeedbackDeleteResult {
+  readonly absent: true;
+}
+
 export type SessionAgentPreset = 'standard' | 'cordis';
 
 export type SessionPresetGetResult =

@@ -26,19 +26,22 @@ const (
 )
 
 const (
-	MethodSessionList         = "session.list"
-	MethodSessionCreate       = "session.create"
-	MethodSessionPage         = "session.page"
-	MethodSessionTranscript   = "session.transcript"
-	MethodSessionPrompt       = "session.prompt"
-	MethodSessionModelCatalog = "session.model.catalog"
-	MethodSessionModelSelect  = "session.model.select"
-	MethodSessionPresetGet    = "session.preset.get"
-	MethodSessionFollow       = "session.follow"
-	MethodSessionUnfollow     = "session.unfollow"
-	MethodSessionQueueList    = "session.queue.list"
-	MethodSessionQueueUpdate  = "session.queue.update"
-	MethodSessionCancel       = "session.cancel"
+	MethodSessionList           = "session.list"
+	MethodSessionCreate         = "session.create"
+	MethodSessionPage           = "session.page"
+	MethodSessionTranscript     = "session.transcript"
+	MethodSessionPrompt         = "session.prompt"
+	MethodSessionModelCatalog   = "session.model.catalog"
+	MethodSessionModelSelect    = "session.model.select"
+	MethodSessionPresetGet      = "session.preset.get"
+	MethodSessionFollow         = "session.follow"
+	MethodSessionUnfollow       = "session.unfollow"
+	MethodSessionQueueList      = "session.queue.list"
+	MethodSessionQueueUpdate    = "session.queue.update"
+	MethodSessionFeedbackList   = "session.feedback.list"
+	MethodSessionFeedbackPut    = "session.feedback.put"
+	MethodSessionFeedbackDelete = "session.feedback.delete"
+	MethodSessionCancel         = "session.cancel"
 	// MethodSessionAttachmentFetch asks the Connector to re-read one declared
 	// file and upload its bytes to the Server attachment store. Bytes never
 	// travel back through this command.
@@ -408,13 +411,16 @@ type MobileAttachment struct {
 }
 
 type MobileMessage struct {
-	ID         string `json:"id"`
-	Seq        uint64 `json:"seq"`
-	Role       string `json:"role"`
-	Text       string `json:"text"`
-	ToolName   string `json:"toolName,omitempty"`
-	ToolCallID string `json:"toolCallId,omitempty"`
-	IsError    bool   `json:"isError,omitempty"`
+	ID string `json:"id"`
+	// IDPersistent is true only when ID is a real persisted Host message.id.
+	// Synthetic transcript fallback ids never qualify as feedback targets.
+	IDPersistent bool   `json:"idPersistent,omitempty"`
+	Seq          uint64 `json:"seq"`
+	Role         string `json:"role"`
+	Text         string `json:"text"`
+	ToolName     string `json:"toolName,omitempty"`
+	ToolCallID   string `json:"toolCallId,omitempty"`
+	IsError      bool   `json:"isError,omitempty"`
 	// Summary is the display-safe one-line description of a tool step. It never
 	// carries raw arguments, command output or desktop paths.
 	Summary    string `json:"summary,omitempty"`
@@ -427,6 +433,41 @@ type MobileMessage struct {
 	// delivered files, so the App can render it as a delivery card.
 	Delivery   bool      `json:"delivery,omitempty"`
 	OccurredAt time.Time `json:"occurredAt"`
+}
+
+// MobileMessageFeedback mirrors the Host's display-safe current feedback item.
+// Times are Unix epoch milliseconds; version is an opaque compare-and-set token.
+type MobileMessageFeedback struct {
+	MessageID string `json:"messageId"`
+	Rating    string `json:"rating"`
+	Note      string `json:"note,omitempty"`
+	Category  string `json:"category,omitempty"`
+	Version   string `json:"version"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+type MobileMessageFeedbackListResponse struct {
+	Items []MobileMessageFeedback `json:"items"`
+}
+
+// Raw optional fields let the Server reject JSON null and distinguish a missing
+// ifVersion from an explicit null create precondition during strict decoding.
+type MobileMessageFeedbackPutRequest struct {
+	RequestID string          `json:"requestId"`
+	Rating    string          `json:"rating"`
+	Category  json.RawMessage `json:"category,omitempty"`
+	Note      json.RawMessage `json:"note,omitempty"`
+	IfVersion json.RawMessage `json:"ifVersion"`
+}
+
+type MobileMessageFeedbackDeleteRequest struct {
+	RequestID string          `json:"requestId"`
+	IfVersion json.RawMessage `json:"ifVersion"`
+}
+
+type MobileMessageFeedbackDeleteResponse struct {
+	Absent bool `json:"absent"`
 }
 
 type MobileQueueUpdateRequest struct {
@@ -623,6 +664,28 @@ type SessionCancelRequest struct {
 	RequestID string `json:"requestId"`
 	DeviceID  string `json:"deviceId"`
 	TimeoutMS int    `json:"timeoutMs,omitempty"`
+}
+
+type SessionFeedbackListParams struct {
+	SessionID   string `json:"sessionId"`
+	WorkspaceID string `json:"workspaceId"`
+}
+
+type SessionFeedbackPutParams struct {
+	SessionID   string  `json:"sessionId"`
+	WorkspaceID string  `json:"workspaceId"`
+	MessageID   string  `json:"messageId"`
+	Rating      string  `json:"rating"`
+	Category    *string `json:"category,omitempty"`
+	Note        *string `json:"note,omitempty"`
+	IfVersion   *string `json:"ifVersion"`
+}
+
+type SessionFeedbackDeleteParams struct {
+	SessionID   string `json:"sessionId"`
+	WorkspaceID string `json:"workspaceId"`
+	MessageID   string `json:"messageId"`
+	IfVersion   string `json:"ifVersion"`
 }
 
 type SessionFollowParams struct {

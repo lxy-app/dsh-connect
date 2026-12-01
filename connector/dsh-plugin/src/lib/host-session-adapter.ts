@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type {
   HostFileUploads,
+  HostMessageFeedbackFailure,
+  HostMessageFeedbackItem,
+  HostMessageFeedbackService,
   HostPromptContentPart,
   LlmRuntime,
   ModelCatalog,
@@ -16,6 +19,10 @@ import type {
 import type {
   ConnectorScope,
   Logger,
+  MessageFeedbackCategory,
+  MessageFeedbackDeleteResult,
+  MessageFeedbackItem,
+  MessageFeedbackListResult,
   SessionModelCatalogResult,
   SessionModelSelectResult,
   SessionModelSelection,
@@ -37,10 +44,23 @@ import { AttachmentFetcher, guessKind, guessMime } from './attachment-fetch.js';
 import type { AttachmentByteReader, AttachmentUploader, MessageAttachmentByteReader } from './attachment-fetch.js';
 import { displayName, evaluateAttachmentPath, ATTACHMENT_ERROR_TOO_LARGE, ATTACHMENT_ERROR_UNAVAILABLE } from './attachment-policy.js';
 import { CursorJournal } from './cursor-journal.js';
-import { modelCatalogInput, modelSelectInput, pageInput, presetGetInput, promptInput, sessionAddress } from './input-validation.js';
+import {
+  feedbackDeleteInput,
+  feedbackListInput,
+  feedbackPutInput,
+  modelCatalogInput,
+  modelSelectInput,
+  pageInput,
+  presetGetInput,
+  promptInput,
+  sessionAddress,
+} from './input-validation.js';
 import type {
   PageInputParams,
   PromptInputParams,
+  SessionFeedbackDeleteInputParams,
+  SessionFeedbackListInputParams,
+  SessionFeedbackPutInputParams,
   SessionModelCatalogInputParams,
   SessionModelSelectInputParams,
 } from './input-validation.js';
@@ -74,6 +94,8 @@ export interface SessionTranscriptParams extends PageInputParams {
 
 export interface TranscriptMessage {
   readonly id: string;
+  /** True only for a real non-empty Host payload.id, never a display fallback. */
+  readonly idPersistent?: true;
   readonly seq: number;
   readonly role: 'user' | 'assistant' | 'tool';
   readonly text: string;
@@ -122,6 +144,9 @@ export interface SessionPromptParams extends PromptInputParams {
 export type SessionModelCatalogParams = SessionModelCatalogInputParams;
 export type SessionPresetGetParams = SessionModelCatalogInputParams;
 export type SessionModelSelectParams = SessionModelSelectInputParams;
+export type SessionFeedbackListParams = SessionFeedbackListInputParams;
+export type SessionFeedbackPutParams = SessionFeedbackPutInputParams;
+export type SessionFeedbackDeleteParams = SessionFeedbackDeleteInputParams;
 
 /** Wiring for phone-uploaded prompt attachments. */
 export interface PromptAttachmentAdmitterWiring {
@@ -193,6 +218,8 @@ export interface HostSessionAdapterOptions {
   readonly emit: (event: TransportEnvelope) => void;
   readonly journal?: CursorJournal;
   readonly logger?: Logger;
+  /** Optional Host service; old Hosts fail with method_not_supported. */
+  readonly messageFeedback?: HostMessageFeedbackService;
   readonly attachments?: AttachmentWiring;
   /** Turns Server-verified phone attachment ids into DSH prompt receipts. */
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
@@ -231,6 +258,7 @@ export class HostSessionAdapter {
   readonly #deviceId: string;
   readonly #emit: (event: TransportEnvelope) => void;
   readonly #logger: Logger;
+  readonly #messageFeedback: HostMessageFeedbackService | undefined;
   readonly #journal: CursorJournal;
   readonly #attachments: AttachmentWiring | undefined;
   readonly #attachmentIndex: AttachmentIndex | undefined;
@@ -249,6 +277,7 @@ export class HostSessionAdapter {
     emit,
     journal = new CursorJournal(),
     logger = console,
+    messageFeedback,
     attachments,
     promptAttachments,
   }: HostSessionAdapterOptions) {
@@ -260,6 +289,7 @@ export class HostSessionAdapter {
     this.#emit = emit;
     this.#journal = journal;
     this.#logger = logger;
+    this.#messageFeedback = messageFeedback;
     this.#attachments = attachments;
     this.#promptAttachments = promptAttachments === undefined
       ? undefined
@@ -423,8 +453,11 @@ export class HostSessionAdapter {
           )
         : [];
       if (!text && messageAttachments.length === 0) continue;
+      const persistentId = typeof payload.id === 'string' && payload.id ? payload.id : undefined;
       const message: TranscriptMessage = {
-        id: typeof payload.id === 'string' && payload.id ? payload.id : `message-${seq}`,
+        // Keep the historical display fallback; only a real Host id gains the marker.
+        id: persistentId ?? `message-${seq}`,
+        ...(persistentId === undefined ? {} : { idPersistent: true }),
         seq,
         role: event.type === 'user/message' ? 'user' : 'assistant',
         text,
@@ -647,6 +680,77 @@ export class HostSessionAdapter {
         throw error;
       }
     });
+  }
+
+  async 'feedback.list'(
+    params: SessionFeedbackListParams,
+    { signal }: { readonly signal: AbortSignal; readonly requestId?: string },
+  ): Promise<MessageFeedbackListResult> {
+    const input = feedbackListInput(params);
+    await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
+    const service = this.#requireMessageFeedback('list');
+    signal.throwIfAborted();
+    const result: unknown = await service.list({ sessionId: input.sessionId });
+    signal.throwIfAborted();
+    if (!isRecord(result) || result.ok !== true) throwMessageFeedbackResult(result);
+    if (!isRecord(result.value) || !Array.isArray(result.value.items)) invalidMessageFeedbackResponse();
+    return { items: result.value.items.map(projectMessageFeedbackItem) };
+  }
+
+  async 'feedback.put'(
+    params: SessionFeedbackPutParams,
+    { signal }: { readonly signal: AbortSignal; readonly requestId?: string },
+  ): Promise<MessageFeedbackItem> {
+    const input = feedbackPutInput(params);
+    await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
+    return this.#serializeSession(input.sessionId, async () => {
+      await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
+      const service = this.#requireMessageFeedback('put');
+      signal.throwIfAborted();
+      const result: unknown = await service.put({
+        sessionId: input.sessionId,
+        messageId: input.messageId,
+        rating: input.rating,
+        ...input.category === undefined ? {} : { category: input.category },
+        ...input.note === undefined ? {} : { note: input.note },
+        ifVersion: input.ifVersion,
+      });
+      signal.throwIfAborted();
+      if (!isRecord(result) || result.ok !== true) throwMessageFeedbackResult(result);
+      return projectMessageFeedbackItem(result.value);
+    });
+  }
+
+  async 'feedback.delete'(
+    params: SessionFeedbackDeleteParams,
+    { signal }: { readonly signal: AbortSignal; readonly requestId?: string },
+  ): Promise<MessageFeedbackDeleteResult> {
+    const input = feedbackDeleteInput(params);
+    await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
+    return this.#serializeSession(input.sessionId, async () => {
+      await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
+      const service = this.#requireMessageFeedback('delete');
+      signal.throwIfAborted();
+      const result: unknown = await service.delete({
+        sessionId: input.sessionId,
+        messageId: input.messageId,
+        ifVersion: input.ifVersion,
+      });
+      signal.throwIfAborted();
+      if (!isRecord(result) || result.ok !== true) throwMessageFeedbackResult(result);
+      if (!isRecord(result.value) || result.value.absent !== true || Object.keys(result.value).length !== 1) {
+        invalidMessageFeedbackResponse();
+      }
+      return { absent: true };
+    });
+  }
+
+  #requireMessageFeedback(method: 'list' | 'put' | 'delete'): HostMessageFeedbackService {
+    const service = this.#messageFeedback;
+    if (!service || typeof service[method] !== 'function') {
+      throw protocolError('method_not_supported', `Host message feedback ${method} is unavailable`);
+    }
+    return service;
   }
 
   async cancel(params: SessionCancelParams, _context?: { readonly signal?: AbortSignal }): Promise<TransportEnvelope> {
@@ -1210,6 +1314,68 @@ export class HostSessionAdapter {
     }
     return workspaceId;
   }
+}
+
+const MESSAGE_FEEDBACK_CATEGORIES: ReadonlySet<string> = new Set([
+  'task-result',
+  'instruction-following',
+  'product-interaction',
+  'service-stability',
+  'resource-cost',
+  'security-privacy-permission',
+  'other',
+]);
+const MESSAGE_FEEDBACK_ITEM_KEYS: ReadonlySet<string> = new Set([
+  'messageId', 'rating', 'note', 'category', 'version', 'createdAt', 'updatedAt',
+]);
+
+function projectMessageFeedbackItem(value: unknown): MessageFeedbackItem {
+  if (!isRecord(value) || Object.keys(value).some((key) => !MESSAGE_FEEDBACK_ITEM_KEYS.has(key))) {
+    invalidMessageFeedbackResponse();
+  }
+  const item = value as Partial<HostMessageFeedbackItem>;
+  if (typeof item.messageId !== 'string' || !item.messageId || item.messageId.length > 128
+    || (item.rating !== 'positive' && item.rating !== 'negative')
+    || (item.note !== undefined && (typeof item.note !== 'string' || item.note.trim().length === 0))
+    || (item.category !== undefined && (typeof item.category !== 'string' || !MESSAGE_FEEDBACK_CATEGORIES.has(item.category)))
+    || typeof item.version !== 'string' || !item.version || item.version.length > 512
+    || !Number.isSafeInteger(item.createdAt) || Number(item.createdAt) < 0
+    || !Number.isSafeInteger(item.updatedAt) || Number(item.updatedAt) < Number(item.createdAt)) {
+    invalidMessageFeedbackResponse();
+  }
+  return {
+    messageId: item.messageId,
+    rating: item.rating,
+    ...item.note === undefined ? {} : { note: item.note },
+    ...item.category === undefined ? {} : { category: item.category as MessageFeedbackCategory },
+    version: item.version,
+    createdAt: Number(item.createdAt),
+    updatedAt: Number(item.updatedAt),
+  };
+}
+
+function throwMessageFeedbackResult(result: unknown): never {
+  if (isRecord(result) && result.ok === false && isRecord(result.error) && typeof result.error.code === 'string') {
+    const failure = result.error as unknown as HostMessageFeedbackFailure;
+    switch (failure.code) {
+      case 'version-conflict':
+        throw protocolError('conflict', 'Message feedback changed; reload the current version');
+      case 'session-not-found':
+      case 'target-not-found':
+        throw protocolError('not_found', 'The Session or assistant message was not found');
+      case 'note-blank':
+        throw protocolError('invalid_request', 'Feedback note must not be blank');
+      case 'note-too-large':
+        throw protocolError('payload_too_large', 'Feedback note exceeds the Host size limit');
+      default:
+        throw protocolError('internal_error', 'Host rejected the message feedback operation');
+    }
+  }
+  invalidMessageFeedbackResponse();
+}
+
+function invalidMessageFeedbackResponse(): never {
+  throw protocolError('internal_error', 'Host returned an invalid message feedback response');
 }
 
 function projectModelSelection(selection: ModelSelection): SessionModelSelection {
