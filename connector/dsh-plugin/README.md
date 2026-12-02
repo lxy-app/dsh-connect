@@ -2,7 +2,7 @@
 
 这是实际的 DeepSeek Harness 桌面 Connector，不是根目录的交互原型。
 
-当前版本锁定 **DSH `0.2.2-rc.5`**（对应插件 `0.1.7`）。`engines.dsh` 是精确版本：插件版本与 DSH 版本不匹配时，DSH 的兼容性预检会在启动时直接禁用该 bundle，侧边栏不会出现 Connector 面板，必须先安装匹配的插件版本。Host API 属于版本敏感接口，升级 DSH 后必须重新核对方法签名和事件 DTO。0.2.2-rc.1 适配建立的基础保持不变：历史读取使用 `SessionController.events()`，按 `approval/request` / `user-questions/request` 的 `agent.id` 解析会话，审批的本地化 `displayReason` 在 Connector 内投影为协议 v1 的有界文本；模型选择使用公开的 `resolveAgent + llm + agent.model.select` 会话级路径，不依赖上游尚未提供的 `persistDefault` 参数。0.2.2-rc.5 的 `events()` 支持省略 `throughSeq` 并在响应中返回精确 `cursor`；交互与模型选择仍沿用上述路径，`selectModel` 仍会无条件写回桌面默认模型，因此不切换到该接口。该历史契约在 rc.3 发布包中已经存在，本次同步修正 Connector 本地 DTO 与水位逻辑；rc.3→rc.5 升级指南不要求其他 Host 调用迁移。
+当前版本锁定 **DSH `0.2.2-rc.5`**（对应插件 `0.2.0`）。`engines.dsh` 是精确版本：插件版本与 DSH 版本不匹配时，DSH 的兼容性预检会在启动时直接禁用该 bundle，侧边栏不会出现 Connector 面板，必须先安装匹配的插件版本。Host API 属于版本敏感接口，升级 DSH 后必须重新核对方法签名和事件 DTO。0.2.2-rc.1 适配建立的基础保持不变：历史读取使用 `SessionController.events()`，按 `approval/request` / `user-questions/request` 的 `agent.id` 解析会话，审批的本地化 `displayReason` 在 Connector 内投影为协议 v1 的有界文本；模型选择使用公开的 `resolveAgent + llm + agent.model.select` 会话级路径，不依赖上游尚未提供的 `persistDefault` 参数。0.2.2-rc.5 的 `events()` 支持省略 `throughSeq` 并在响应中返回精确 `cursor`；交互与模型选择仍沿用上述路径，`selectModel` 仍会无条件写回桌面默认模型，因此不切换到该接口。该历史契约在 rc.3 发布包中已经存在，本次同步修正 Connector 本地 DTO 与水位逻辑；rc.3→rc.5 升级指南不要求其他 Host 调用迁移。
 
 ## 已实现
 
@@ -74,7 +74,7 @@ APP='/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
 CLI='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
 
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop add \
-  '/absolute/path/to/lxyapp-dsh-connect-0.1.7.tgz'
+  '/absolute/path/to/lxyapp-dsh-connect-0.2.0.tgz'
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop why \
   '@lxyapp/dsh-connect'
 ```

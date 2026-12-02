@@ -67,7 +67,7 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 ### 首次连接与日常使用
 
-1. **管理员生成桌面配对码。** 在后台进入“设备管理” → “桌面 Connector” → “添加桌面”。 桌面用户在 DSH `0.2.2-rc.5` 的 Plugin Manager 中将 `@lxyapp/dsh-connect@0.1.7` 填入“包名或地址”，确认安装并启用。[npm 包主页](https://www.npmjs.com/package/@lxyapp/dsh-connect)。自行打包时，从仓库根目录进入 `connector/dsh-plugin`，依次运行 `npm ci`、`npm run build`、`npm pack`，选用输出的 `.tgz`。在 Plugins 页确认 active。[桌面安装说明](connector/dsh-plugin/README.md)
+1. **管理员生成桌面配对码。** 在后台进入“设备管理” → “桌面 Connector” → “添加桌面”。 桌面用户在 DSH `0.2.2-rc.5` 的 Plugin Manager 中将 `@lxyapp/dsh-connect@0.2.0` 填入“包名或地址”，确认安装并启用。[npm 包主页](https://www.npmjs.com/package/@lxyapp/dsh-connect)。自行打包时，从仓库根目录进入 `connector/dsh-plugin`，依次运行 `npm ci`、`npm run build`、`npm pack`，选用输出的 `.tgz`。在 Plugins 页确认 active。[桌面安装说明](connector/dsh-plugin/README.md)
 2. **桌面用户开放工作区。** 在 DSH Connect 面板填写 Server 地址和桌面配对码，点“保存并配对”，在桌面核对设备指纹，选择已有会话的工作区和允许的动作，点“确认授权并上线”。管理后台应能看到该桌面在线。
 3. **管理员配置用户与访问策略。** 在后台创建或选择用户，在“访问策略”中为该账号分配桌面、工作区和允许的动作。未配置策略时，手机登录后默认没有任何桌面权限。
 4. **手机使用账号登录。** 手机打开 App →“登录”，填写 Server 地址、用户邮箱和密码。密码只用于本次登录，App 仅保存移动 Access/Refresh Token；同一账号的其他手机登录后获得相同权限。
