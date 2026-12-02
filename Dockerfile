@@ -26,6 +26,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-
 # Office conversion is isolated from the API image. This target is deployed only
 # when application-internal Office preview is enabled.
 FROM docker.m.daocloud.io/library/alpine:3.22 AS preview-worker
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.source="https://github.com/lxy-app/dsh-connect"
 ARG APK_REPOSITORY_HOST=
 RUN if [ -n "$APK_REPOSITORY_HOST" ]; then \
         sed -i "s#dl-cdn.alpinelinux.org#${APK_REPOSITORY_HOST}#g" /etc/apk/repositories; \
@@ -35,6 +37,7 @@ RUN if [ -n "$APK_REPOSITORY_HOST" ]; then \
     && adduser -S -D -H -u 10001 -G app app
 WORKDIR /app
 COPY --from=server-build /out/dsh-connect-preview-worker /usr/local/bin/dsh-connect-preview-worker
+COPY LICENSE NOTICE TRADEMARK.md /usr/local/share/dsh-connect/legal/
 ENV DSH_CONNECT_PREVIEW_LISTEN_ADDR=0.0.0.0:8788 \
     DSH_CONNECT_PREVIEW_SOFFICE=soffice \
     HOME=/tmp
@@ -45,6 +48,8 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
 ENTRYPOINT ["/usr/local/bin/dsh-connect-preview-worker"]
 
 FROM docker.m.daocloud.io/library/alpine:3.22 AS server-runtime
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.source="https://github.com/lxy-app/dsh-connect"
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app \
@@ -53,6 +58,7 @@ RUN apk add --no-cache ca-certificates tzdata \
 WORKDIR /app
 COPY --from=server-build /out/dsh-connect-server /usr/local/bin/dsh-connect-server
 COPY --from=admin-build /src/admin/dist/ ./admin/
+COPY LICENSE NOTICE TRADEMARK.md /usr/local/share/dsh-connect/legal/
 
 ENV DSH_CONNECT_LISTEN_ADDR=0.0.0.0:8787 \
     DSH_CONNECT_ADMIN_DIR=/app/admin \

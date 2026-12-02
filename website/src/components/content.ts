@@ -87,6 +87,6 @@ export const faqs = [
   },
   {
     question: '可以私有部署吗？',
-    answer: '可以。项目提供 Go Server、Web Admin、桌面 Connector 与移动 App，并支持使用 Docker 部署 Server 与 Admin。项目以 Apache License 2.0 发布。',
+    answer: '可以。项目提供 Go Server、Web Admin、桌面 Connector 与移动 App，并支持使用 Docker 部署 Server 与 Admin。原创代码以 GNU AGPLv3（仅第 3 版）发布；修改后提供网络服务需遵守对应源代码义务，官方品牌素材另有使用政策。',
   },
 ] as const;
