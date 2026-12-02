@@ -8,6 +8,13 @@ DSH Connect 的鸿蒙运行时壳。与 `apps/mobile/` 的 iOS/Android 主线并
 
 会话过程与主线共用有序分组：整轮标题只显示状态和用时，不提供整轮折叠；相邻工具步骤形成可独立折叠的过程组，可见中间回复与最终回复始终留在折叠区外。组身份使用首个成员的事件 seq，手动开合状态优先于运行态默认值。会话页标题栏以实际预设「标准模式／创作模式」替代运行状态徽章；通过只读 preset 接口在进入会话和手动刷新时获取，未知或失败时显示「模式未获取」，不使用新建草稿冒充当前值。
 
+## 回复操作与消息反馈
+
+- 最终回复尾部与主线共用“复制 → 点赞 → 点踩 → 朗读”纯图标操作条，播放中使用四竖条声纹，暂停后显示继续三角形；输入区上方的控制条支持定位、暂停/继续与停止。
+- 复制使用 `expo-clipboard@55.0.17` 与 `@expo-harmony/expo-clipboard` 原生适配，通过 Autolinking 调用真实 `setStringAsync`。只写剪贴板，不申请 `READ_PASTEBOARD`；新增模块后必须重新 `setup:native` 并构建 HAP。
+- 系统 TTS 与 Android 一样只提供停止，不调用鸿蒙未实现的 `Speech.pause()/resume()`；火山 PCM 播放仍支持真实暂停/续播。
+- 反馈只面向具有 `idPersistent=true` 的闭合回复，要求 `prompt` scope，经 DSH Host `messageFeedback` 写入 Session Log。分类、详情、撤销和版本冲突逻辑与主线一致；Server 不保存反馈结果或持久幂等副本。
+
 ## 环境要求
 
 - Node.js 24（npm / Metro / prebuild）。

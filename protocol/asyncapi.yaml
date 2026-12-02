@@ -33,8 +33,13 @@ channels:
         Frames produced by Server and sent to Connector, including follow/unfollow
         commands carrying a followId, read-only `session.model.catalog` and
         `session.preset.get`, paginated read-only `session.queue.list`, durable
-        idempotent `session.queue.update` (remove/steer an existing item), durable idempotent `session.model.select`, and one-shot
-        `interaction.respond` decisions.
+        idempotent `session.queue.update` (remove/steer an existing item), durable idempotent `session.model.select`, prompt-scoped
+        `session.feedback.list`, requestId-correlated `session.feedback.put/delete`
+        (messageId, rating/category/note and opaque ifVersion), and one-shot
+        `interaction.respond` decisions. Feedback remains in the DSH Session Log;
+        the Server does not persist feedback results or idempotency copies. Connector
+        de-duplicates only while its process cache survives; Host CAS and absent-on-delete
+        protect uncertain retries after that cache is lost.
       message:
         oneOf:
           - $ref: schemas/v1/pairing.schema.json#/$defs/PairChallenge

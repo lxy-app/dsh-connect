@@ -457,6 +457,13 @@ func (s *Server) handleMobileSessionMessages(w http.ResponseWriter, r *http.Requ
 	if transcript.Messages == nil {
 		transcript.Messages = []protocol.MobileMessage{}
 	}
+	for _, message := range transcript.Messages {
+		fallbackID := "message-" + strconv.FormatUint(message.Seq, 10)
+		if message.IDPersistent && (!validID(message.ID) || message.ID == fallbackID) {
+			writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "desktop marked a synthetic message id as persistent", false))
+			return
+		}
+	}
 	// Learn every attachment the desktop declared, then overwrite the state with
 	// the Server-owned value so all phones agree on one attachment's fate.
 	if s.attachmentsEnabled() {

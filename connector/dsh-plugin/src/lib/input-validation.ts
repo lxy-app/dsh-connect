@@ -1,4 +1,5 @@
 import type { SessionAddress, SessionPageRequest, TurnWindow } from '../host-api.js';
+import type { MessageFeedbackCategory, MessageFeedbackRating } from '../types.js';
 import { isRecord } from '../types.js';
 import { protocolError } from './request-cache.js';
 
@@ -182,6 +183,105 @@ export function modelSelectInput(params: SessionModelSelectInputParams): {
       ? {}
       : { reasoningEffort: requiredText(params.reasoningEffort, 'reasoningEffort', 64) },
   };
+}
+
+export interface SessionFeedbackListInputParams {
+  readonly sessionId: unknown;
+  readonly workspaceId: unknown;
+}
+
+export interface SessionFeedbackPutInputParams extends SessionFeedbackListInputParams {
+  readonly messageId: unknown;
+  readonly rating: unknown;
+  readonly category?: unknown;
+  readonly note?: unknown;
+  readonly ifVersion?: unknown;
+}
+
+export interface SessionFeedbackDeleteInputParams extends SessionFeedbackListInputParams {
+  readonly messageId: unknown;
+  readonly ifVersion?: unknown;
+}
+
+export interface FeedbackListInput {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+}
+
+export interface FeedbackPutInput extends FeedbackListInput {
+  readonly messageId: string;
+  readonly rating: MessageFeedbackRating;
+  readonly category?: MessageFeedbackCategory;
+  readonly note?: string;
+  readonly ifVersion: string | null;
+}
+
+export interface FeedbackDeleteInput extends FeedbackListInput {
+  readonly messageId: string;
+  readonly ifVersion: string;
+}
+
+const FEEDBACK_CATEGORIES: ReadonlySet<string> = new Set([
+  'task-result',
+  'instruction-following',
+  'product-interaction',
+  'service-stability',
+  'resource-cost',
+  'security-privacy-permission',
+  'other',
+]);
+
+export function feedbackListInput(params: SessionFeedbackListInputParams): FeedbackListInput {
+  assertAllowedKeys(params, ['sessionId', 'workspaceId']);
+  return feedbackAddress(params);
+}
+
+function feedbackAddress(params: SessionFeedbackListInputParams): FeedbackListInput {
+  return {
+    sessionId: sessionAddress(params.sessionId).sessionId,
+    workspaceId: requiredText(params.workspaceId, 'workspaceId', 128),
+  };
+}
+
+export function feedbackPutInput(params: SessionFeedbackPutInputParams): FeedbackPutInput {
+  assertAllowedKeys(params, ['sessionId', 'workspaceId', 'messageId', 'rating', 'category', 'note', 'ifVersion']);
+  if (params.rating !== 'positive' && params.rating !== 'negative') {
+    throw protocolError('invalid_request', 'rating must be positive or negative');
+  }
+  if (params.category !== undefined && (typeof params.category !== 'string' || !FEEDBACK_CATEGORIES.has(params.category))) {
+    throw protocolError('invalid_request', 'category is not a supported message feedback category');
+  }
+  if (params.note !== undefined && (typeof params.note !== 'string' || params.note.trim().length === 0)) {
+    throw protocolError('invalid_request', 'note must be a non-blank string when supplied');
+  }
+  if (!Object.hasOwn(params, 'ifVersion')
+    || (params.ifVersion !== null && !isFeedbackVersion(params.ifVersion))) {
+    throw protocolError('invalid_request', 'ifVersion must be an opaque version string or null');
+  }
+  return {
+    ...feedbackAddress(params),
+    messageId: requiredText(params.messageId, 'messageId', 128),
+    rating: params.rating,
+    ...params.category === undefined ? {} : { category: params.category as MessageFeedbackCategory },
+    ...params.note === undefined ? {} : { note: params.note as string },
+    ifVersion: params.ifVersion as string | null,
+  };
+}
+
+export function feedbackDeleteInput(params: SessionFeedbackDeleteInputParams): FeedbackDeleteInput {
+  assertAllowedKeys(params, ['sessionId', 'workspaceId', 'messageId', 'ifVersion']);
+  if (!Object.hasOwn(params, 'ifVersion') || !isFeedbackVersion(params.ifVersion)) {
+    throw protocolError('invalid_request', 'ifVersion must be an opaque version string');
+  }
+  return {
+    ...feedbackAddress(params),
+    messageId: requiredText(params.messageId, 'messageId', 128),
+    ifVersion: params.ifVersion,
+  };
+}
+
+function isFeedbackVersion(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 && !value.includes('\0');
 }
 
 function assertAllowedKeys(value: unknown, allowed: readonly string[]): void {

@@ -19,6 +19,11 @@
 - `components/session-header.tsx`：会话页用圆形菜单展开侧栏，胶囊内分别新建会话和刷新，保留会话运行中/等待中/空闲状态。设备图标在副标题和抽屉中复用，绿点表示设备在线，副标题依次显示设备名和工作区名，窄屏点击可打开侧栏。
 - `components/device-picker-sheet.tsx`：点击抽屉顶部设备行打开设备选择面板。手机使用底部面板，鸿蒙常驻主栏使用居中面板；点选设备后返回工作区列表。
 - `components/session-master-detail.tsx`：会话主栏与详情的通用容器，不持有路由或会话状态。
+- `components/reply-action-bar.tsx`：最终回复的复制、反馈与朗读纯图标操作条；图标、Clipboard、主题与提示由壳注入。
+- `components/reply-playback-bar.tsx`：输入区上方的定位、暂停/继续与停止控制条。
+- `components/message-feedback-form.tsx`：七类单选反馈、可选详情与对话日志披露；Modal 壳由平台提供。
+- `lib/message-feedback.ts`、`hooks/use-message-feedback.ts`：按 Session 懒加载、权威版本恢复与稳定请求身份。
+- `lib/voice-playback.ts`：播放按钮状态、系统 TTS 平台暂停能力与音频状态归一化。
 - `hooks/use-responsive-layout.ts`：监听旋转、分屏和窗口尺寸变化。
 
 调用方通过 `@shared/*` 引用；共享目录内部使用相对导入。平台能力和原生 Expo 模块由对应 App 注入，不在这里写平台分叉。共享 TSX 的 React 类型声明由两端 `tsconfig.json` 分别映射到各自锁定版本。

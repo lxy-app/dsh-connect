@@ -40,6 +40,9 @@
             "session.unfollow",
             "session.queue.list",
             "session.queue.update",
+            "session.feedback.list",
+            "session.feedback.put",
+            "session.feedback.delete",
             "session.cancel",
             "session.attachment.fetch",
             "interaction.respond"
@@ -389,6 +392,49 @@
             "steer"
           ]
         }
+      },
+      "additionalProperties": false
+    },
+    "SessionFeedbackListParams": {
+      "type": "object",
+      "required": ["sessionId", "workspaceId"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "additionalProperties": false
+    },
+    "SessionFeedbackPutParams": {
+      "type": "object",
+      "required": ["sessionId", "workspaceId", "messageId", "rating", "ifVersion"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "messageId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "rating": {"type": "string", "enum": ["positive", "negative"]},
+        "category": {
+          "type": "string",
+          "enum": ["task-result", "instruction-following", "product-interaction", "service-stability", "resource-cost", "security-privacy-permission", "other"]
+        },
+        "note": {"type": "string"},
+        "ifVersion": {
+          "description": "Observed opaque item version, or null to require that no feedback exists.",
+          "anyOf": [
+            {"type": "string", "minLength": 1, "maxLength": 512},
+            {"type": "null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionFeedbackDeleteParams": {
+      "type": "object",
+      "required": ["sessionId", "workspaceId", "messageId", "ifVersion"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "messageId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "ifVersion": {"type": "string", "minLength": 1, "maxLength": 512}
       },
       "additionalProperties": false
     },

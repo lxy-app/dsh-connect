@@ -1,13 +1,17 @@
 import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AttachmentGrid, type AttachmentAuth } from '@/components/attachment-grid';
 import { AttachmentViewer, type AttachmentViewerSelection } from '@/components/attachment-viewer';
 import { MarkdownText } from '@/components/markdown';
-import { ReadAloudButton } from '@/components/read-aloud-button';
+import { ChatIcon } from '@/components/chat-icon';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { markdownToPlainText } from '@/lib/markdown';
+import { copyReplyText } from '@/lib/clipboard';
+import { voiceControlAction } from '@/lib/voice-playback';
+import { useVoice } from '@/providers/voice-provider';
+import { ReplyActionBar } from '@shared/components/reply-action-bar';
 import {
   processGroupOpen,
   processGroupTitle,
@@ -15,7 +19,7 @@ import {
   type TurnGroup,
   type TurnProcessGroup,
 } from '@shared/lib/turn-grouping';
-import type { MobileMessage } from '@shared/types/mobile';
+import type { MobileMessage, MobileMessageFeedback, MobileMessageFeedbackRating } from '@shared/types/mobile';
 
 const COLLAPSE_CHARS = 700;
 
@@ -31,6 +35,11 @@ export function TurnCard({
   liveText = '',
   attachmentAuth = null,
   readAloudDisabled = false,
+  feedback,
+  feedbackVisible,
+  feedbackDisabled,
+  feedbackBusy,
+  onFeedback,
 }: {
   group: TurnGroup;
   running: boolean;
@@ -39,6 +48,11 @@ export function TurnCard({
   liveText?: string;
   attachmentAuth?: AttachmentAuth | null;
   readAloudDisabled?: boolean;
+  feedback: MobileMessageFeedback | null;
+  feedbackVisible: boolean;
+  feedbackDisabled: boolean;
+  feedbackBusy: boolean;
+  onFeedback: (messageId: string, rating: MobileMessageFeedbackRating) => void;
 }) {
   const theme = useAppTheme();
   const [expanded, setExpanded] = useState(false);
@@ -48,6 +62,20 @@ export function TurnCard({
   const collapsible = finalText.length > COLLAPSE_CHARS;
   const preview = useMemo(() => markdownToPlainText(finalText), [finalText]);
   const renderedAsMarkdown = !collapsible || expanded;
+  const playbackKey = `${playbackScope}:turn-${group.key}`;
+  const { hydrated, playback, speak, pauseSpeaking, resumeSpeaking, stopSpeaking } = useVoice();
+  const voiceAction = voiceControlAction(playback, playbackKey);
+  const runVoice = async (): Promise<void> => {
+    if (voiceAction === 'cancel' || voiceAction === 'stop') {
+      await stopSpeaking();
+    } else if (voiceAction === 'pause') {
+      await pauseSpeaking();
+    } else if (voiceAction === 'resume') {
+      await resumeSpeaking();
+    } else {
+      await speak(preview, { key: playbackKey });
+    }
+  };
 
   const imageAttachments = useMemo(
     () => group.attachments.filter((attachment) => attachment.kind === 'image'),
@@ -89,9 +117,6 @@ export function TurnCard({
           {running ? <ActivityIndicator color={theme.textSecondary} size="small" /> : null}
           <Text style={[styles.title, { color: theme.textSecondary }]}>{running ? '深度求索中' : '已完成'}</Text>
         </View>
-        {group.final && finalText ? (
-          <ReadAloudButton text={preview} playbackKey={`${playbackScope}:turn-${group.key}`} disabled={readAloudDisabled} style={styles.tts} />
-        ) : null}
       </View>
 
       {parts.length > 0 ? (
@@ -124,8 +149,6 @@ export function TurnCard({
       {parts.length === 0 && !liveText && !group.final ? (
         <Text style={[styles.empty, { color: theme.textSecondary }]}>正在等待执行步骤…</Text>
       ) : null}
-      <Text style={[styles.elapsed, { color: theme.textSecondary }]}>用时 {elapsed}</Text>
-
       {finalText || group.attachments.length > 0 ? (
         <View style={styles.final}>
           {finalText ? (
@@ -165,7 +188,30 @@ export function TurnCard({
               </Text>
             </Pressable>
           ) : null}
+          {group.final && finalText ? (
+            <ReplyActionBar
+              copyText={finalText}
+              copy={copyReplyText}
+              elapsed={`用时 ${elapsed}`}
+              feedback={feedback}
+              feedbackVisible={feedbackVisible && !running && group.final.idPersistent === true}
+              feedbackDisabled={feedbackDisabled}
+              feedbackBusy={feedbackBusy}
+              onFeedback={(rating) => {
+                if (group.final?.idPersistent === true) onFeedback(group.final.id, rating);
+              }}
+              voiceAction={voiceAction}
+              voiceDisabled={!hydrated || readAloudDisabled}
+              onVoice={runVoice}
+              colors={theme}
+              Icon={ChatIcon}
+              notify={Alert.alert}
+            />
+          ) : null}
         </View>
+      ) : null}
+      {!group.final || !finalText ? (
+        <Text style={[styles.elapsed, { color: theme.textSecondary }]}>用时 {elapsed}</Text>
       ) : null}
     </View>
   );
@@ -246,7 +292,6 @@ const styles = StyleSheet.create({
   card: { marginTop: 10, marginBottom: 6 },
   headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, alignSelf: 'flex-start' },
-  tts: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 4, borderRadius: 8 },
   title: { fontSize: Typography.control, fontWeight: '600' },
   chevron: { fontSize: 17, lineHeight: 18 },
   parts: { gap: 4 },

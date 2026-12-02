@@ -11,6 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import type { RawData } from 'ws';
 import type {
+  HostMessageFeedbackItem,
+  HostMessageFeedbackService,
   HostQueueItem,
   HostWorkspace,
   ModelSelection,
@@ -48,6 +50,8 @@ const mobileAttachmentPromptRequestId = `mobile-attachment-prompt-e2e-${Date.now
 const mobileCreateRequestId = `mobile-create-e2e-${Date.now()}-${process.pid}`;
 const mobileModelRequestId = `mobile-model-e2e-${Date.now()}-${process.pid}`;
 const mobileNewSessionModelRequestId = `mobile-new-session-model-e2e-${Date.now()}-${process.pid}`;
+const mobileFeedbackPutRequestId = `mobile-feedback-put-e2e-${Date.now()}-${process.pid}`;
+const mobileFeedbackDeleteRequestId = `mobile-feedback-delete-e2e-${Date.now()}-${process.pid}`;
 const existingSessionId = `existing-session-${Date.now()}-${process.pid}`;
 const binary = join(temp, process.platform === 'win32' ? 'server.exe' : 'server');
 let server: ChildProcess | null = null;
@@ -66,6 +70,16 @@ interface SessionListResponse {
 interface PromptResponse {
   readonly status: string;
   readonly requestId: string;
+}
+
+interface MobileFeedbackItem {
+  readonly messageId: string;
+  readonly rating: 'positive' | 'negative';
+  readonly note?: string;
+  readonly category?: string;
+  readonly version: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
 }
 
 async function main(): Promise<void> {
@@ -377,6 +391,104 @@ async function main(): Promise<void> {
     assert.equal(declared?.state, 'known');
     assert.ok(declared, 'present file must be projected into the mobile transcript');
 
+    // Message feedback is relayed through the controlled Host service. Server checks
+    // the mobile prompt grant; Connector enforces real workspaceRegistry ownership.
+    const feedbackListUrl = `/v1/mobile/sessions/${existingSessionId}/feedback?deviceId=${deviceId}&workspaceId=ws-1`;
+    const feedbackItemUrl = `/v1/mobile/sessions/${existingSessionId}/messages/e2e-assistant/feedback?deviceId=${deviceId}&workspaceId=ws-1`;
+    const emptyFeedback = await mobileRequest<{ readonly items: readonly MobileFeedbackItem[] }>(feedbackListUrl, phone.accessToken);
+    assert.deepEqual(emptyFeedback.items, []);
+    const feedbackPutBody = {
+      requestId: mobileFeedbackPutRequestId,
+      rating: 'positive',
+      category: 'task-result',
+      note: 'E2E feedback note must not enter audit logs',
+      ifVersion: null,
+    };
+    const putFeedback = await mobileRequest<MobileFeedbackItem>(feedbackItemUrl, phone.accessToken, {
+      method: 'PUT', body: feedbackPutBody,
+    });
+    assert.equal(putFeedback.messageId, 'e2e-assistant');
+    assert.equal(putFeedback.rating, 'positive');
+    assert.equal(putFeedback.category, 'task-result');
+    assert.equal(Number.isSafeInteger(putFeedback.createdAt), true);
+    assert.equal(Number.isSafeInteger(putFeedback.updatedAt), true);
+    assert.deepEqual(await mobileRequest<MobileFeedbackItem>(feedbackItemUrl, phone.accessToken, {
+      method: 'PUT', body: feedbackPutBody,
+    }), putFeedback);
+    assert.equal(host.feedbackPutCalls, 1, 'Connector process-cache replay must not reach Host twice');
+    const listedFeedback = await mobileRequest<{ readonly items: readonly MobileFeedbackItem[] }>(feedbackListUrl, phone.accessToken);
+    assert.deepEqual(listedFeedback.items, [putFeedback]);
+
+    // Rebuilding the Connector drops its process request cache. Server has no
+    // durable feedback result to replay, so Host CAS must reject the repeated
+    // create-if-absent request without creating a second item.
+    runtime.stop();
+    await delay(150);
+    await runtime.start();
+    await waitFor(() => runtime?.transport.connected === true, 'Connector reconnect before feedback retry');
+    const uncertainRetry = await fetch(`${serverUrl}${feedbackItemUrl}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${phone.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(feedbackPutBody),
+    });
+    const uncertainValue: unknown = await uncertainRetry.json();
+    assert.equal(uncertainRetry.status, 409);
+    assert.ok(isRecord(uncertainValue) && isRecord(uncertainValue.error));
+    assert.equal(uncertainValue.error.code, 'conflict');
+    assert.equal(host.feedbackPutCalls, 1, 'CAS retry must not create another feedback item');
+    assert.deepEqual((await mobileRequest<{ readonly items: readonly MobileFeedbackItem[] }>(feedbackListUrl, phone.accessToken)).items, [putFeedback]);
+
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/sessions/${existingSessionId}/feedback?deviceId=${deviceId}&workspaceId=ws-2`, phone.accessToken,
+    ), /403 forbidden/);
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/sessions/${existingSessionId}/messages/e2e-assistant/feedback?deviceId=${deviceId}&workspaceId=ws-2`,
+      phone.accessToken,
+      { method: 'PUT', body: { requestId: `${mobileFeedbackPutRequestId}-denied`, rating: 'negative', ifVersion: null } },
+    ), /403 forbidden/);
+
+    const conflictResponse = await fetch(`${serverUrl}${feedbackItemUrl}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${phone.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: `${mobileFeedbackPutRequestId}-conflict`, rating: 'negative', ifVersion: 'stale-version',
+      }),
+    });
+    const conflictValue: unknown = await conflictResponse.json();
+    assert.equal(conflictResponse.status, 409);
+    assert.ok(isRecord(conflictValue) && isRecord(conflictValue.error));
+    assert.equal(conflictValue.error.code, 'conflict');
+    assert.equal('current' in conflictValue.error, false, 'version conflict need not expose the current item');
+
+    const deleteFeedback = await mobileRequest<{ readonly absent: true }>(feedbackItemUrl, phone.accessToken, {
+      method: 'DELETE', body: { requestId: mobileFeedbackDeleteRequestId, ifVersion: putFeedback.version },
+    });
+    assert.deepEqual(deleteFeedback, { absent: true });
+    assert.deepEqual(await mobileRequest<{ readonly absent: true }>(feedbackItemUrl, phone.accessToken, {
+      method: 'DELETE', body: { requestId: mobileFeedbackDeleteRequestId, ifVersion: putFeedback.version },
+    }), deleteFeedback);
+    assert.equal(host.feedbackDeleteCalls, 1, 'Connector process-cache delete replay must not reach Host twice');
+    assert.deepEqual((await mobileRequest<{ readonly items: readonly MobileFeedbackItem[] }>(feedbackListUrl, phone.accessToken)).items, []);
+
+    // After another cache rebuild, the same delete reaches Host again. This is
+    // not a Server replay: Host's absent-on-delete postcondition makes it safe.
+    runtime.stop();
+    await delay(150);
+    await runtime.start();
+    await waitFor(() => runtime?.transport.connected === true, 'Connector reconnect before delete retry');
+    assert.deepEqual(await mobileRequest<{ readonly absent: true }>(feedbackItemUrl, phone.accessToken, {
+      method: 'DELETE', body: { requestId: mobileFeedbackDeleteRequestId, ifVersion: putFeedback.version },
+    }), { absent: true });
+    assert.equal(host.feedbackDeleteCalls, 2, 'cache-loss delete retry reaches Host once and remains absent');
+    assert.deepEqual((await mobileRequest<{ readonly items: readonly MobileFeedbackItem[] }>(feedbackListUrl, phone.accessToken)).items, []);
+
+    // Re-reading the transcript after Connector reconstruction restores its
+    // in-memory attachment declarations before the existing download test.
+    const recoveredTranscript = await mobileRequest<{
+      readonly messages: readonly { readonly attachments?: readonly { readonly attachmentId: string }[] }[];
+    }>(`/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${deviceId}&workspaceId=ws-1`, phone.accessToken);
+    assert.equal(recoveredTranscript.messages[1]?.attachments?.[0]?.attachmentId, declared.attachmentId);
+
     const mobileEvents = new EventClient(
       `${serverUrl.replace('http:', 'ws:')}/v1/mobile/events/ws?deviceId=${deviceId}&workspaceId=ws-1&sessionId=${existingSessionId}`,
       phone.accessToken,
@@ -516,6 +628,23 @@ async function main(): Promise<void> {
     }
     assert.deepEqual((await readQueue()).items, []);
     assert.equal(host.promptCalls, callsBeforeMutation);
+
+    // Removing the optional Host service and rebuilding the adapter is the E2E
+    // old-capability path. It is not a real DSH installation/lifecycle test.
+    // Keep it after attachment cases because grant replacement intentionally
+    // rebuilds the Adapter and its in-memory attachment declaration index.
+    host.setMessageFeedbackAvailable(false);
+    await runtime.updateGrants({
+      workspaces: [{ id: 'ws-1', name: 'E2E Workspace', path: workspaceRoot }],
+      scopes: ['read', 'prompt', 'cancel', 'approve'],
+    });
+    const unsupportedResponse = await fetch(`${serverUrl}${feedbackListUrl}`, {
+      headers: { Authorization: `Bearer ${phone.accessToken}` },
+    });
+    const unsupportedValue: unknown = await unsupportedResponse.json();
+    assert.equal(unsupportedResponse.status, 502);
+    assert.ok(isRecord(unsupportedValue) && isRecord(unsupportedValue.error));
+    assert.equal(unsupportedValue.error.code, 'method_not_supported');
     await mobileRequest('/v1/mobile/auth/logout', phone.accessToken, { method: 'POST' });
 
     runtime.stop();
@@ -542,6 +671,7 @@ async function main(): Promise<void> {
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
+        'mobile feedback list/put/delete + process replay + cache-loss CAS/absent retry + forbidden + conflict + missing Host capability',
         'phone image/file upload → Connector download → Host receipts → attachment-only prompt',
         'present attachment → Host bytes → upload → mobile download + attachment.ready',
         'offline fast failure',
@@ -673,6 +803,9 @@ interface HostFixture {
   attachmentReads: number;
   modelSelectCalls: number;
   approvalDesktopCalls: number;
+  feedbackPutCalls: number;
+  feedbackDeleteCalls: number;
+  setMessageFeedbackAvailable(available: boolean): void;
   requestApproval(): Promise<string>;
   readonly uploads: { readonly kind: 'image' | 'file'; readonly name: string; readonly mime: string; readonly bytes: Uint8Array }[];
   readonly prompts: SessionPromptRequest[];
@@ -692,6 +825,57 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
   const interactionListeners = new Map<string, (...args: never[]) => unknown>();
   let selectedModel = defaultModel;
   const pending = new Map<string, HostQueueItem[]>();
+  const feedbackItems = new Map<string, HostMessageFeedbackItem>();
+  let feedbackAvailable = true;
+  let feedbackVersion = 0;
+  const feedbackKey = (sessionId: string, messageId: string) => `${sessionId}\0${messageId}`;
+  const feedbackSessionExists = (sessionId: string) => workspaces.some((workspace) => workspace.sessionIds.includes(sessionId));
+  const messageFeedback: HostMessageFeedbackService = {
+    async list({ sessionId }) {
+      if (!feedbackSessionExists(sessionId)) return { ok: false, error: { code: 'session-not-found' } };
+      return {
+        ok: true,
+        value: {
+          items: [...feedbackItems.entries()]
+            .filter(([key]) => key.startsWith(`${sessionId}\0`))
+            .map(([, feedback]) => feedback),
+        },
+      };
+    },
+    async put(request) {
+      if (!feedbackSessionExists(request.sessionId)) return { ok: false, error: { code: 'session-not-found' } };
+      if (request.messageId !== 'e2e-assistant') return { ok: false, error: { code: 'target-not-found' } };
+      const key = feedbackKey(request.sessionId, request.messageId);
+      const existing = feedbackItems.get(key);
+      if (request.ifVersion !== (existing?.version ?? null)) {
+        return { ok: false, error: { code: 'version-conflict', current: existing ?? null } };
+      }
+      host.feedbackPutCalls += 1;
+      const now = Date.now();
+      const current: HostMessageFeedbackItem = {
+        messageId: request.messageId,
+        rating: request.rating,
+        ...request.note === undefined ? {} : { note: request.note },
+        ...request.category === undefined ? {} : { category: request.category },
+        version: `feedback-version-${++feedbackVersion}`,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      feedbackItems.set(key, current);
+      return { ok: true, value: current };
+    },
+    async delete(request) {
+      if (!feedbackSessionExists(request.sessionId)) return { ok: false, error: { code: 'session-not-found' } };
+      const key = feedbackKey(request.sessionId, request.messageId);
+      const existing = feedbackItems.get(key);
+      if (existing && request.ifVersion !== existing.version) {
+        return { ok: false, error: { code: 'version-conflict', current: existing } };
+      }
+      host.feedbackDeleteCalls += 1;
+      feedbackItems.delete(key);
+      return { ok: true, value: { absent: true as const } };
+    },
+  };
   const host: HostFixture = {
     createCalls: 0,
     createPresets: [],
@@ -699,6 +883,9 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
     attachmentReads: 0,
     modelSelectCalls: 0,
     approvalDesktopCalls: 0,
+    feedbackPutCalls: 0,
+    feedbackDeleteCalls: 0,
+    setMessageFeedbackAvailable(available) { feedbackAvailable = available; },
     requestApproval() {
       const listener = interactionListeners.get('approval/request');
       assert.ok(listener, 'Connector must register the Host approval seam');
@@ -716,6 +903,9 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
     currentModel: () => selectedModel,
     followAborted: (sessionId) => follows.get(sessionId)?.signal.aborted ?? false,
     ctx: {
+      get(name) {
+        return name === 'messageFeedback' && feedbackAvailable ? messageFeedback : undefined;
+      },
       on(name, listener) {
         interactionListeners.set(name, listener);
         return () => { if (interactionListeners.get(name) === listener) interactionListeners.delete(name); };

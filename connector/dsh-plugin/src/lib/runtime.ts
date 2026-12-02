@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import type { HostAttachmentsService, RuntimeHostContext, WorkspaceFilesService } from '../host-api.js';
+import type { HostAttachmentsService, HostMessageFeedbackService, RuntimeHostContext, WorkspaceFilesService } from '../host-api.js';
 import type { Logger, UnknownRecord, WorkspaceGrants, WorkspaceInfo } from '../types.js';
 import { isRecord } from '../types.js';
 import { CommandHandler } from './command-handler.js';
@@ -325,6 +325,7 @@ export class ConnectorRuntime extends EventEmitter {
       deviceId,
       emit: (event) => this.#transport.send(event),
       logger: this.#logger,
+      messageFeedback: this.#ctx.get?.('messageFeedback') as HostMessageFeedbackService | undefined,
       ...(attachments ? { attachments } : {}),
       promptAttachments: {
         uploads: this.#ctx.fileUploads,

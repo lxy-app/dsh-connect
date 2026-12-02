@@ -16,6 +16,7 @@ DSH Connect 的 iOS / Android 移动客户端，基于 **Expo SDK 58、React Nat
 - 会话详情从 `/v1/mobile/sessions/{id}/messages` 读取稳定 transcript，空闲时每 3 秒轮询、等待响应时每 1.8 秒轮询；标题栏不再显示「运行中／等待中／空闲」，原位通过 `/v1/mobile/sessions/{id}/preset` 展示「标准模式／创作模式」，仅在进入会话和手动刷新时读取，无法确认时显示「模式未获取」。界面按 DSH turn 聚合为一张卡片：头部仅显示「深度求索中 / 已完成」与用时，不提供整轮折叠；相邻工具步骤组成可独立折叠的过程组，可见中间回复会切分过程组并始终显示，最终回复也始终在折叠区外，朗读与时间每轮只出现一次。工具参数、命令输出、推理内容和注入的 runtime/time/skill context 不下发到手机。超长最终回复默认折叠为 14 行并可展开；会话运行期间通过 `/v1/mobile/events/ws` 接收 assistant 文本增量并实时追加，WSS 断开时自动回退到轮询；最新 30 条事件窗口前移时保留本屏已见消息，避免长 Turn 的早期叙述和步骤在刷新后消失；支持加载更早消息、手动刷新、发送/排队/执行等待状态和慢响应提示。新指令使用独立的等待回复气泡或新 Turn 卡片，不会把上一轮已完成回复重新标记为运行中；用户气泡与后续回复卡片之间保留固定间距。
 - assistant 回复按 Markdown 渲染：标题、列表、粗体/斜体/删除线、行内代码、代码块、引用、表格、任务列表、链接和交付图片；流式增量也按 Markdown 实时呈现。普通链接只允许 http(s)/mailto 并由系统浏览器打开，交付图片使用内部不透明附件引用并在正文中等比显示。长消息折叠时显示纯文本摘要，展开后恢复完整排版。
 - 在 `prompt` 授权下发送排队提示词，在 `cancel` 授权下停止当前 Turn；按住说话支持火山 Agent Plan Seed ASR 2.0 双向/单向 WebSocket 转写与系统 ASR，回复朗读和自动播报支持 Agent Plan Seed TTS 2.0 与系统 TTS。Agent Plan 密钥只通过 Keychain / Keystore 加密保存，云端错误会明确提示，不用格式检查或系统语音冒充云端调用成功。
+- 最终回复正文、附件与长文展开控件之后提供 WorkBuddy 式纯图标操作条：复制、点赞、点踩、朗读；朗读按准备、播放声纹、暂停继续切换，输入区上方可定位并控制当前播放。复制通过 `expo-clipboard` 写入最终回复原文；反馈只面向具有真实 `idPersistent` 的闭合回复，要求 `prompt` 授权，经 DSH `messageFeedback` 持久化到 Session Log，Server 不保存反馈结果。
 - 云端回复朗读支持准备中取消、暂停/恢复、后台连续播放和锁屏/控制中心媒体按钮；开始录音时会暂停当前朗读并隔离录音与播放音频模式。系统 TTS 在 iOS 支持暂停/恢复，Android 因 `expo-speech` 平台限制提供停止后重新朗读。后台播放涉及原生配置，修改后必须重新构建 Development Build 并在真机验收。
 - 会话输入区使用单胶囊容器：空闲时显示语音入口与更多选项，聚焦或有草稿时显示圆形发送按钮；录音时收起输入框和底部导航，仅保留光晕、波形与手势提示。向上滑动可取消本次识别；正常松开后仍按既有链路等待最终转写并回填输入框，由用户确认后发送。
 - 会话模型通过 `/v1/mobile/sessions/{id}/model` 读取目录与当前选择；只读授权可直接查看，`prompt` 授权可从「＋ → 选择模型」切换模型和推理强度。切换只修改当前 Session，不改桌面默认；每个意图使用稳定 requestId，结果不确定时只允许同参数重试，切换待确认期间禁止发送。目录在进入会话和打开面板时主动刷新，活跃 WSS 的 `model/selection` 作为补充；迁移未完成时只读并提示先在桌面完成迁移。
@@ -44,6 +45,7 @@ App 在前台轮询待处理项时，桌面会优先把审批交给手机（默�
 - `expo-local-authentication`：后续用于应用解锁和敏感操作确认。
 - `expo-camera`：目前保留既有原生依赖与配置，扫码配对 UI 已移除；依赖清理由独立原生改动处理。
 - `expo-audio`：采集 16 kHz、单声道、Int16 PCM 麦克风音频流，并播放云端或系统音频。
+- `expo-clipboard`：把最终回复原文写入系统剪贴板；新增原生模块后需重新构建对应 Development Build。
 - `expo-file-system`：在缓存目录写入 TTS MP3 / PCM 和按需下载的预览文档，并通过 Android SAF 将原附件保存到用户所选目录；`pako` 与 `base64-js` 处理 Agent Plan 线协议。
 - `react-native-pdf` + `react-native-blob-util`：显示本地 PDF 与 Office 转换结果；`@config-plugins/react-native-pdf` 负责 CNG 原生配置。它们不属于 Expo Go，变更后必须重新构建 Development Build。
 - `expo-sqlite`：后续保存草稿、游标和可重建缓存。
@@ -150,7 +152,7 @@ npm run android
 
 这两个命令分别执行 `expo run:ios` / `expo run:android`，会生成原生目录、编译并安装应用，然后启动 Metro。
 
-之后只修改 TypeScript/JavaScript 时，无需重新编译原生应用。新增 `expo-speech`、`expo-speech-recognition`、`expo-audio`、`expo-file-system`、`react-native-pdf` / `react-native-blob-util` 原生模块或修改麦克风/语音识别权限配置后，必须先重新执行一次 `npm run ios` 或 `npm run android`，再使用 Metro 进行日常开发。
+之后只修改 TypeScript/JavaScript 时，无需重新编译原生应用。新增 `expo-speech`、`expo-speech-recognition`、`expo-audio`、`expo-clipboard`、`expo-file-system`、`react-native-pdf` / `react-native-blob-util` 原生模块或修改麦克风/语音识别权限配置后，必须先重新执行一次 `npm run ios` 或 `npm run android`，再使用 Metro 进行日常开发。
 
 ```sh
 npm start

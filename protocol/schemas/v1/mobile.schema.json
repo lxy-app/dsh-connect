@@ -575,6 +575,10 @@
           "type": "string",
           "minLength": 1
         },
+        "idPersistent": {
+          "type": "boolean",
+          "description": "True only when id is a real non-empty Host message.id. Synthetic message-{seq} display fallbacks omit this field and cannot receive feedback."
+        },
         "seq": {
           "type": "integer",
           "minimum": 0
@@ -1167,6 +1171,78 @@
           "type": "integer",
           "minimum": 0
         }
+      },
+      "additionalProperties": false
+    },
+    "MobileMessageFeedback": {
+      "description": "Current per-message feedback stored in the DSH Session Log, never in a Server feedback database.",
+      "type": "object",
+      "required": ["messageId", "rating", "version", "createdAt", "updatedAt"],
+      "properties": {
+        "messageId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "rating": {"type": "string", "enum": ["positive", "negative"]},
+        "note": {"type": "string"},
+        "category": {
+          "type": "string",
+          "enum": ["task-result", "instruction-following", "product-interaction", "service-stability", "resource-cost", "security-privacy-permission", "other"]
+        },
+        "version": {
+          "description": "Opaque compare-and-set token replaced by every material update.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "createdAt": {"type": "integer", "minimum": 0, "description": "Unix epoch milliseconds."},
+        "updatedAt": {"type": "integer", "minimum": 0, "description": "Unix epoch milliseconds."}
+      },
+      "additionalProperties": false
+    },
+    "MobileMessageFeedbackListResponse": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/MobileMessageFeedback"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "MobileMessageFeedbackPutRequest": {
+      "type": "object",
+      "required": ["requestId", "rating", "ifVersion"],
+      "properties": {
+        "requestId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "rating": {"type": "string", "enum": ["positive", "negative"]},
+        "category": {
+          "type": "string",
+          "enum": ["task-result", "instruction-following", "product-interaction", "service-stability", "resource-cost", "security-privacy-permission", "other"]
+        },
+        "note": {"type": "string"},
+        "ifVersion": {
+          "description": "Observed item version, or null to require that no item exists.",
+          "anyOf": [
+            {"type": "string", "minLength": 1, "maxLength": 512},
+            {"type": "null"}
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "MobileMessageFeedbackDeleteRequest": {
+      "type": "object",
+      "required": ["requestId", "ifVersion"],
+      "properties": {
+        "requestId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "ifVersion": {"type": "string", "minLength": 1, "maxLength": 512}
+      },
+      "additionalProperties": false
+    },
+    "MobileMessageFeedbackDeleteResponse": {
+      "type": "object",
+      "required": ["absent"],
+      "properties": {
+        "absent": {"const": true}
       },
       "additionalProperties": false
     },

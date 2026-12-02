@@ -6,6 +6,9 @@ import type {
   SessionQueueUpdateParams,
   SessionCancelParams,
   SessionCreateParams,
+  SessionFeedbackDeleteParams,
+  SessionFeedbackListParams,
+  SessionFeedbackPutParams,
   SessionFollowParams,
   SessionListParams,
   SessionModelCatalogParams,
@@ -33,12 +36,15 @@ const METHODS = new Set([
   'session.unfollow',
   'session.queue.list',
   'session.queue.update',
+  'session.feedback.list',
+  'session.feedback.put',
+  'session.feedback.delete',
   'session.cancel',
   'session.attachment.fetch',
   'interaction.respond',
 ]);
 
-type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'cancel' | 'attachment.fetch';
+type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
 type CommandMethod = SessionMethod | 'interaction.respond';
 
 export interface CommandContext {
@@ -63,6 +69,9 @@ export interface CommandHost {
   unfollow?(params: SessionUnfollowParams, context: CommandContext): ReturnType<HostMethod>;
   'queue.list'?(params: SessionQueueListParams, context: CommandContext): ReturnType<HostMethod>;
   'queue.update'?(params: SessionQueueUpdateParams, context: CommandContext): ReturnType<HostMethod>;
+  'feedback.list'?(params: SessionFeedbackListParams, context: CommandContext): ReturnType<HostMethod>;
+  'feedback.put'?(params: SessionFeedbackPutParams, context: CommandContext): ReturnType<HostMethod>;
+  'feedback.delete'?(params: SessionFeedbackDeleteParams, context: CommandContext): ReturnType<HostMethod>;
   cancel?(params: SessionCancelParams, context: CommandContext): ReturnType<HostMethod>;
   'attachment.fetch'?(params: SessionAttachmentFetchParams, context: CommandContext): ReturnType<HostMethod>;
   respondInteraction?(params: InteractionRespondParams): ReturnType<HostMethod>;
@@ -199,6 +208,15 @@ export class CommandHandler {
           return await this.#requireMethod('queue.list', command.method).call(this.#host, params as SessionQueueListParams, context);
         case 'queue.update':
           return await this.#requireMethod('queue.update', command.method).call(this.#host, params as SessionQueueUpdateParams, context);
+        case 'feedback.list':
+          return await this.#requireMethod('feedback.list', command.method)
+            .call(this.#host, params as SessionFeedbackListParams, context);
+        case 'feedback.put':
+          return await this.#requireMethod('feedback.put', command.method)
+            .call(this.#host, params as SessionFeedbackPutParams, context);
+        case 'feedback.delete':
+          return await this.#requireMethod('feedback.delete', command.method)
+            .call(this.#host, params as SessionFeedbackDeleteParams, context);
         case 'cancel':
           return await this.#requireMethod('cancel', command.method).call(this.#host, params as SessionCancelParams, context);
         case 'attachment.fetch':

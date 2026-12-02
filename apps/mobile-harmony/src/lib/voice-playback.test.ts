@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { shouldUseHarmonyPcm, shouldUseStreamingPcm, voiceControlAction, voicePlaybackStatusFromAudio, type VoicePlayback } from './voice-playback';
+import { shouldUseHarmonyPcm, shouldUseStreamingPcm, systemSpeechCanPause, voiceControlAction, voicePlaybackStatusFromAudio, type VoicePlayback } from './voice-playback';
 
 function playback(status: VoicePlayback['status'], canPause = true): VoicePlayback {
   return { key: 'turn-1', status, provider: 'volcengine', canPause };
@@ -33,6 +33,13 @@ test('preparing playback can be cancelled instead of queued again', () => {
 test('cloud playback toggles between pause and resume', () => {
   assert.equal(voiceControlAction(playback('playing'), 'turn-1'), 'pause');
   assert.equal(voiceControlAction(playback('paused'), 'turn-1'), 'resume');
+});
+
+test('system speech pause capability excludes both Android and HarmonyOS', () => {
+  assert.equal(systemSpeechCanPause('ios'), true);
+  assert.equal(systemSpeechCanPause('web'), true);
+  assert.equal(systemSpeechCanPause('android'), false);
+  assert.equal(systemSpeechCanPause('harmony'), false);
 });
 
 test('Android system TTS exposes stop when pause is unavailable', () => {

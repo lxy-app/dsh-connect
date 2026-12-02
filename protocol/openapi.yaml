@@ -1140,7 +1140,8 @@ paths:
       tags: [mobileAccess]
       operationId: getMobileTranscript
       summary: Read a normalized conversation transcript
-      description: Requires an effective user-policy `read` scope for the device and workspace. The Connector maps DSH events into stable role/text/tool messages.
+      description: |
+        Requires an effective user-policy `read` scope for the device and workspace. The Connector maps DSH events into stable role/text/tool messages. `idPersistent=true` is emitted only for a real non-empty Host `message.id`; synthetic `message-{seq}` display fallbacks remain unchanged but omit the marker and are not valid feedback targets.
       security:
         - mobileBearer: []
       parameters:
@@ -1164,6 +1165,136 @@ paths:
         "400": {$ref: "#/components/responses/InvalidRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/feedback:
+    get:
+      tags: [mobileAccess]
+      operationId: listMobileMessageFeedback
+      summary: List current feedback for assistant messages in one Session
+      description: |
+        Requires an effective user-policy `prompt` scope; a read-only policy cannot
+        read feedback. The Server validates the mobile prompt grant, then relays
+        `session.feedback.list`; the Connector validates real Session ownership. DSH Session Log remains the source
+        of truth; the Server does not persist feedback or read DSH files.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      responses:
+        "200":
+          description: Current feedback items in Host creation order.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileMessageFeedbackListResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "502":
+          description: The Connector or Host does not support message feedback (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback:
+    put:
+      tags: [mobileAccess]
+      operationId: putMobileMessageFeedback
+      summary: Create or replace one assistant message feedback item
+      description: |
+        Requires an effective user-policy `prompt` scope. Server checks the mobile grant;
+        Connector validates real session-to-workspace ownership. `ifVersion` is required: use null to require absence or the last
+        observed opaque version to replace an item. The client `requestId` is carried
+        by the command envelope, not duplicated in Connector params. Server never
+        persists the feedback result. Connector de-duplicates identical requests only
+        while its process cache survives; after cache loss the same ifVersion is still
+        protected by Host CAS rather than a fabricated replay. Version conflicts return
+        409 without a `current` payload; clients re-read the feedback list.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {name: messageId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileMessageFeedbackPutRequest}
+      responses:
+        "200":
+          description: The complete current feedback item.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileMessageFeedback}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: The feedback version changed or requestId was reused with different input.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: The note exceeds the Host limit (`payload_too_large`) or the request body exceeds the Server limit.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: The Connector or Host does not support message feedback (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+    delete:
+      tags: [mobileAccess]
+      operationId: deleteMobileMessageFeedback
+      summary: Delete one assistant message feedback item
+      description: |
+        Requires an effective user-policy `prompt` scope. Server checks the mobile grant;
+        Connector validates real session-to-workspace ownership. `ifVersion` must name the observed current version. Server does not
+        persist the result or a durable idempotency copy. Connector de-duplicates while
+        its process cache survives; after cache loss, Host absence still has the stable
+        `{absent:true}` postcondition. Version conflicts return 409.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {name: messageId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileMessageFeedbackDeleteRequest}
+      responses:
+        "200":
+          description: The feedback item is absent.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileMessageFeedbackDeleteResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: The feedback version changed or requestId was reused with different input.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: The Connector or Host does not support message feedback (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}

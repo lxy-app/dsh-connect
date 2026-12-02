@@ -67,6 +67,10 @@ func routePOST(mux chi.Router, pattern string, handler http.HandlerFunc) {
 	routeMethod(mux, http.MethodPost, pattern, handler)
 }
 
+func routePUT(mux chi.Router, pattern string, handler http.HandlerFunc) {
+	routeMethod(mux, http.MethodPut, pattern, handler)
+}
+
 func routePATCH(mux chi.Router, pattern string, handler http.HandlerFunc) {
 	routeMethod(mux, http.MethodPatch, pattern, handler)
 }

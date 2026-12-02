@@ -298,6 +298,26 @@ test('a lost response does not replace a completed Host outcome with an offline 
   assert.equal(calls, 1);
 });
 
+test('feedback commands are allowlisted and mutations share the requestId outcome cache', async () => {
+  const transport = new FakeTransport();
+  const calls: string[] = [];
+  const handler = new CommandHandler({
+    transport,
+    host: {
+      async 'feedback.list'() { calls.push('list'); return { items: [] }; },
+      async 'feedback.put'() { calls.push('put'); return { messageId: 'm1', rating: 'positive', version: 'v1', createdAt: 1, updatedAt: 1 }; },
+      async 'feedback.delete'() { calls.push('delete'); return { absent: true }; },
+    },
+  });
+  await handler.handle({ v: 1, type: 'command', requestId: 'feedback-list', method: 'session.feedback.list', params: { sessionId: 's1', workspaceId: 'ws1' } });
+  const put = { v: 1 as const, type: 'command' as const, requestId: 'feedback-put', method: 'session.feedback.put', params: { sessionId: 's1', workspaceId: 'ws1', messageId: 'm1', rating: 'positive', ifVersion: null } };
+  await Promise.all([handler.handle(put), handler.handle(put)]);
+  await handler.handle(put);
+  await handler.handle({ v: 1, type: 'command', requestId: 'feedback-delete', method: 'session.feedback.delete', params: { sessionId: 's1', workspaceId: 'ws1', messageId: 'm1', ifVersion: 'v1' } });
+  assert.deepEqual(calls, ['list', 'put', 'delete']);
+  assert.equal(transport.sent.some((message) => message.error !== undefined), false);
+});
+
 test('unknown methods fail without reaching Host', async () => {
   const transport = new FakeTransport();
   const handler = new CommandHandler({ transport, host: {} });

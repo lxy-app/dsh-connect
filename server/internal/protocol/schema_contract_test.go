@@ -3,7 +3,10 @@ package protocol
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestConnectorRequestSchemaKeepsSupportedMethods(t *testing.T) {
@@ -54,6 +57,100 @@ func TestSessionPresetSchemaKeepsUnknownDistinctFromStandard(t *testing.T) {
 	for _, field := range response["required"].([]any) {
 		if field == "agentPreset" {
 			t.Fatal("unknown preset responses must be able to omit agentPreset")
+		}
+	}
+}
+
+func TestMessageFeedbackSchemasKeepStrictV1Contract(t *testing.T) {
+	method := readSchemaNode(t, "commands.schema.json", "$defs", "Command", "properties", "method")
+	requireSchemaEnum(t, method, "session.feedback.list", "session.feedback.put", "session.feedback.delete")
+	for _, name := range []string{"SessionFeedbackListParams", "SessionFeedbackPutParams", "SessionFeedbackDeleteParams"} {
+		params := readSchemaNode(t, "commands.schema.json", "$defs", name)
+		if params["additionalProperties"] != false {
+			t.Fatalf("%s must reject unknown command params", name)
+		}
+	}
+
+	item := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessageFeedback")
+	if item["additionalProperties"] != false {
+		t.Fatal("feedback item must reject extra fields")
+	}
+	requireSchemaProperties(t, item, "messageId", "rating", "note", "category", "version", "createdAt", "updatedAt")
+	requireSchemaEnum(t, readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessageFeedback", "properties", "category"),
+		"task-result", "instruction-following", "product-interaction", "service-stability", "resource-cost", "security-privacy-permission", "other")
+	for _, field := range []string{"createdAt", "updatedAt"} {
+		property := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessageFeedback", "properties", field)
+		if property["type"] != "integer" {
+			t.Fatalf("feedback %s must be integer milliseconds: %+v", field, property)
+		}
+	}
+	put := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessageFeedbackPutRequest")
+	requireSchemaProperties(t, put, "requestId", "rating", "category", "note", "ifVersion")
+	deleteRequest := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessageFeedbackDeleteRequest")
+	requireSchemaProperties(t, deleteRequest, "requestId", "ifVersion")
+	for name, body := range map[string]map[string]any{"put": put, "delete": deleteRequest} {
+		if body["additionalProperties"] != false {
+			t.Fatalf("%s feedback body must reject extra fields", name)
+		}
+	}
+	messageIDMarker := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessage", "properties", "idPersistent")
+	if messageIDMarker["type"] != "boolean" {
+		t.Fatalf("idPersistent must be boolean: %+v", messageIDMarker)
+	}
+	message := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessage")
+	for _, field := range message["required"].([]any) {
+		if field == "idPersistent" {
+			t.Fatal("legacy synthetic message ids must be able to omit idPersistent")
+		}
+	}
+}
+
+func TestMessageFeedbackOpenAPIRoutesRequirePrompt(t *testing.T) {
+	raw, err := os.ReadFile("../../../protocol/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Paths map[string]map[string]yaml.Node `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(raw, &spec); err != nil {
+		t.Fatalf("parse OpenAPI: %v", err)
+	}
+	operations := map[string]map[string]string{
+		"/v1/mobile/sessions/{sessionId}/feedback": {"get": "listMobileMessageFeedback"},
+		"/v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback": {
+			"put": "putMobileMessageFeedback", "delete": "deleteMobileMessageFeedback",
+		},
+	}
+	for path, methods := range operations {
+		for method, expectedID := range methods {
+			node, ok := spec.Paths[path][method]
+			if !ok {
+				t.Fatalf("missing feedback operation %s %s", method, path)
+			}
+			var operation struct {
+				OperationID string `yaml:"operationId"`
+				Description string `yaml:"description"`
+			}
+			if err := node.Decode(&operation); err != nil || operation.OperationID != expectedID {
+				t.Fatalf("invalid feedback operation %s %s: %+v, %v", method, path, operation, err)
+			}
+			if !strings.Contains(operation.Description, "`prompt`") {
+				t.Fatalf("feedback operation %s does not declare prompt scope", expectedID)
+			}
+		}
+	}
+}
+
+func requireSchemaProperties(t *testing.T, node map[string]any, names ...string) {
+	t.Helper()
+	properties, ok := node["properties"].(map[string]any)
+	if !ok || len(properties) != len(names) {
+		t.Fatalf("schema properties=%v; want exactly %v", properties, names)
+	}
+	for _, name := range names {
+		if _, ok := properties[name]; !ok {
+			t.Fatalf("schema properties lack %q: %v", name, properties)
 		}
 	}
 }
