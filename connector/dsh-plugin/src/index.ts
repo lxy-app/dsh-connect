@@ -20,7 +20,7 @@ import { normalizeServerUrl, normalizeSettings } from './lib/settings.js';
 export const name = 'dsh-connect-connector';
 export const inject = ['sessionController', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads'];
 
-const VERSION = '0.1.7';
+const VERSION = '0.2.0';
 
 export interface StartPairingRequest extends StartPairingInput {
   readonly serverUrl: string;
