@@ -600,7 +600,7 @@ body.motion-ready .reveal.in-view{opacity:1;transform:translateY(0)}
         <div class="faq-item"><button class="faq-question" type="button" aria-expanded="false" aria-controls="faq-a2"><span>手机完成配对后，就能查看所有桌面会话吗？</span><svg class="icon"><use href="#i-plus"/></svg></button><div class="faq-answer" id="faq-a2" hidden>不能。手机配对只证明设备身份。桌面用户还需要通过 Connector 明确批准手机可访问的工作区与动作；撤销授权或吊销设备后，后续访问会被收紧。</div></div>
         <div class="faq-item"><button class="faq-question" type="button" aria-expanded="false" aria-controls="faq-a3"><span>桌面需要开放公网端口吗？</span><svg class="icon"><use href="#i-plus"/></svg></button><div class="faq-answer" id="faq-a3" hidden>不需要。桌面 Connector 主动建立到 Go Server 的持久出站 WSS 连接。跨不可信网络部署时，Server 与手机之间仍应使用 HTTPS/WSS。</div></div>
         <div class="faq-item"><button class="faq-question" type="button" aria-expanded="false" aria-controls="faq-a4"><span>断线重连会重复发送同一条指令吗？</span><svg class="icon"><use href="#i-plus"/></svg></button><div class="faq-answer" id="faq-a4" hidden>提示词请求全链路使用稳定 requestId 幂等。恢复时按照会话快照与持久事件游标对齐；“DSH 已接受”与“执行完成”也会明确区分，不把准入当作任务完成。</div></div>
-        <div class="faq-item"><button class="faq-question" type="button" aria-expanded="false" aria-controls="faq-a5"><span>可以私有部署吗？</span><svg class="icon"><use href="#i-plus"/></svg></button><div class="faq-answer" id="faq-a5" hidden>可以。项目提供 Go Server、Web Admin、桌面 Connector 与移动 App，并支持使用 Docker 部署 Server 与 Admin。项目以 Apache License 2.0 发布。</div></div>
+        <div class="faq-item"><button class="faq-question" type="button" aria-expanded="false" aria-controls="faq-a5"><span>可以私有部署吗？</span><svg class="icon"><use href="#i-plus"/></svg></button><div class="faq-answer" id="faq-a5" hidden>可以。项目提供 Go Server、Web Admin、桌面 Connector 与移动 App，并支持使用 Docker 部署 Server 与 Admin。原创代码以 GNU AGPLv3（仅第 3 版）发布；修改后提供网络服务需遵守对应源代码义务，官方品牌素材另有使用政策。</div></div>
       </div>
     </div>
   </section>
@@ -616,7 +616,7 @@ body.motion-ready .reveal.in-view{opacity:1;transform:translateY(0)}
 <footer class="site-footer">
   <div class="container">
     <div class="footer-top"><a class="brand" href="#top"><svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-logo"/></svg><span class="brand-name">DSH <span>Connect</span></span></a><span class="footer-tagline">你的桌面 Agent，现在触手可及。</span><div class="footer-links"><a href="#features">产品能力</a><a href="#security">安全设计</a><a href="https://github.com/lxy-app/dsh-connect" target="_blank" rel="noopener noreferrer">GitHub</a></div></div>
-    <div class="footer-bottom"><span>© 2026 DSH Connect · Apache License 2.0</span><span class="footer-address">lxy.app/dsh-connect</span><span>Website 独立设计原型 · 页面演示数据均为模拟值</span></div>
+    <div class="footer-bottom"><span>© 2026 DSH Connect · AGPL-3.0-only</span><span class="footer-address">lxy.app/dsh-connect</span><span>Website 独立设计原型 · 页面演示数据均为模拟值</span></div>
   </div>
 </footer>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

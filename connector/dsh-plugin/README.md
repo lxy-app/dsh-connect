@@ -152,3 +152,9 @@ create → follow snapshot → prompt(queue,稳定 requestId)
 - M2 文件保存/分享、M3 消息附件与手机上行、Agent Preset 完整选择和多实例 Server。
 - 大于 64 KiB 的单帧工具输出分块；超限会明确报错并依靠 snapshot/page 恢复，不会静默丢弃。
 - 系统安全存储中的设备密钥，以及 Connector 请求结果的持久化缓存。
+
+## 许可证与品牌
+
+本包原创代码以 `AGPL-3.0-only` 授权，完整许可证、版权说明和品牌政策分别随包附带于 `LICENSE`、`NOTICE` 与 `TRADEMARK.md`。修改后分发本包或提供受其覆盖的网络服务时，应遵守 AGPL 的对应源代码义务。
+
+随包 `icon.svg` 及其他 DSH Connect 官方品牌素材不以 AGPL 授权。公开修改版与 fork 应更换官方品牌，不得冒充官方版本；详细边界见随包品牌政策。第三方依赖仍遵循各自许可证。

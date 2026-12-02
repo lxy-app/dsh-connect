@@ -1,0 +1,22 @@
+DSH Connect
+Copyright 2026 li-xing-yun
+
+Except for third-party materials and the Brand Assets described in
+TRADEMARK.md, the original DSH Connect source code and documentation in
+this repository are licensed under the GNU Affero General Public License,
+version 3 only (SPDX-License-Identifier: AGPL-3.0-only).
+
+Official source code: https://github.com/lxy-app/dsh-connect
+
+The DSH Connect name, logo, app icons, and other Brand Assets are not
+licensed under the GNU Affero General Public License. Their use is governed
+by TRADEMARK.md. Nothing in the software license grants a right to imply
+that a modified version, fork, product, or hosted service is an official
+release or is endorsed by the DSH Connect project.
+
+Third-party software, artwork, and other materials remain subject to their
+own copyright notices and license terms. DeepSeek, DeepSeek Harness, and
+other third-party names and marks belong to their respective owners.
+
+This notice does not retroactively change the license terms of earlier
+releases. Each release remains available under the terms supplied with it.

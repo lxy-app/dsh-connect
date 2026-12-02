@@ -2,6 +2,7 @@
   "name": "@dsh-connect/website",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "description": "DSH Connect product website, statically exported with Next.js",
   "scripts": {
