@@ -78,6 +78,32 @@ test('Desktop panel shows the shared pending card and sends an explicit Owner de
   assert.match(source, /item\.questions\?\.map\(\(question\) =>/);
 });
 
+test('Session dock mirrors the chat scroll padding and centered content column', async () => {
+  const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
+  const axisStyles = source.split('.dsc-session-dock-axis{')[1]?.split('}')[0];
+  const dockStyles = source.split('.dsc-session-dock{')[1]?.split('}')[0];
+  assert.ok(axisStyles, 'session dock layout axis must exist');
+  assert.ok(dockStyles, 'session dock styles must exist');
+  for (const token of [
+    'box-sizing:border-box',
+    'width:100%',
+    'padding-inline:calc(var(--dsh-composer-side-clearance,16px) + 16px)',
+  ]) {
+    assert.ok(axisStyles.includes(token), `session dock axis must mirror the chat scroller: ${token}`);
+  }
+  for (const token of [
+    'box-sizing:border-box',
+    'width:100%',
+    'max-width:var(--dsh-chat-content-width,920px)',
+    'margin:0 auto 12px',
+  ]) {
+    assert.ok(dockStyles.includes(token), `session dock must follow the host content column: ${token}`);
+  }
+  const dock = source.split('function SessionApprovalDock')[1]?.split('function Connector(')[0];
+  assert.ok(dock, 'session-scoped dock must exist');
+  assert.match(dock, /visible && h\('div', \{ className: 'dsc-session-dock-axis' \}, h\('section', \{ className: 'dsc-session-dock'/);
+});
+
 test('Session dock registers a list entry and filters one Host session before rendering or deciding', async () => {
   const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
   const dock = source.split('function SessionApprovalDock')[1]?.split('function Connector(')[0];
