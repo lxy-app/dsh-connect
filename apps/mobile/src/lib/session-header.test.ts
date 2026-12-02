@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type * as PickerModule from '@shared/components/device-picker-sheet';
+import type { AgentPresetBadge as PresetBadge } from '@shared/components/agent-preset-badge';
 import type { SessionHeader as Header, WorkspaceDisclosureChevron as WorkspaceChevron } from '@shared/components/session-header';
 import type { ComponentProps } from 'react';
 
@@ -28,6 +29,7 @@ const header = loadComponent<{
   WorkspaceDisclosureChevron: typeof WorkspaceChevron;
 }>('session-header');
 const { DevicePickerSheet } = loadComponent<typeof PickerModule>('device-picker-sheet');
+const { AgentPresetBadge } = loadComponent<{ AgentPresetBadge: typeof PresetBadge }>('agent-preset-badge');
 const { renderToStaticMarkup } = load('react-dom/server');
 const { Text } = load('react-native-web');
 const statusLabel = (label: string) => load('react').createElement(Text, null, label);
@@ -84,6 +86,21 @@ test('session header shows the resolved preset or an unknown-mode fallback besid
     assert.match(html, new RegExp(`${preset}[\\s\\S]*aria-label="新建会话"`));
   }
   assert.doesNotMatch(render(), /运行中|等待中|空闲/);
+});
+
+test('preset badge stays vertically centered in the shared session header for every mode', () => {
+  const { StyleSheet } = load('react-native-web');
+  assert.equal(StyleSheet.flatten(header.SessionHeader(defaults).props.style).alignItems, 'center');
+  const colors = { accentSoft: '#def', accent: '#345', surfaceMuted: '#333', textSecondary: '#999' };
+  for (const [preset, loaded, label] of [
+    ['standard', true, '标准模式'],
+    ['cordis', true, '创作模式'],
+    [undefined, false, '模式未获取'],
+  ] as const) {
+    const badge = AgentPresetBadge({ preset, loaded, colors });
+    assert.equal(StyleSheet.flatten(badge.props.style).alignSelf, 'center');
+    assert.match(render({ status: badge }), new RegExp(`${label}[\\s\\S]*aria-label="新建会话"`));
+  }
 });
 
 test('permanent sidebar omits drawer action and unknown presence has no online or offline announcement', () => {

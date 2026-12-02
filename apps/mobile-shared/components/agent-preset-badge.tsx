@@ -44,7 +44,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 9,
     paddingVertical: 3,
-    alignSelf: 'flex-start',
+    alignSelf: 'center',
   },
   label: {
     fontSize: 11,
