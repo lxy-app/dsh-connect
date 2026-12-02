@@ -205,7 +205,9 @@ window.__ModuleLoader__.load({
       .dsc-notice{padding:11px 13px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent);color:var(--dsw-alias-state-success-primary);margin-bottom:14px}
       .dsc-pending-item{display:flex;flex-direction:column;align-items:stretch;gap:10px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-pending-detail{min-width:0}.dsc-pending-title{font-weight:650;overflow-wrap:anywhere}.dsc-pending-meta{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-pending-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.dsc-pending-reason{white-space:pre-wrap;overflow-wrap:anywhere}.dsc-pending-question{margin:10px 0;padding:10px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px}.dsc-pending-question label{display:block;margin:6px 0}.dsc-pending-question input[type=text]{width:100%;margin-top:6px}
       @media(max-width:600px){.dsc-pending-actions{justify-content:flex-start}}
-      .dsc-session-dock{--dsc-brand:#4B5563;--dsc-brand-soft:#E8EDF2;--dsc-on-brand:#FFFFFF;display:grid;gap:12px;max-height:min(45vh,420px);overflow-y:auto;overscroll-behavior:contain;margin:0 0 12px;padding:14px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+      /* Mirror ChatView's scroll padding and centered column, including narrow and embedded layouts. */
+      .dsc-session-dock-axis{box-sizing:border-box;width:100%;padding-inline:calc(var(--dsh-composer-side-clearance,16px) + 16px)}
+      .dsc-session-dock{--dsc-brand:#4B5563;--dsc-brand-soft:#E8EDF2;--dsc-on-brand:#FFFFFF;box-sizing:border-box;display:grid;gap:12px;width:100%;max-width:var(--dsh-chat-content-width,920px);max-height:min(45vh,420px);overflow-y:auto;overscroll-behavior:contain;margin:0 auto 12px;padding:14px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
       .dsc-session-dock[data-theme="dark"]{--dsc-brand:#F4F6F8;--dsc-brand-soft:#353B43;--dsc-on-brand:#171A1F}
       .dsc-session-dock *{box-sizing:border-box}.dsc-session-dock button,.dsc-session-dock input{font:inherit}.dsc-session-dock .dsc-pending-item:first-of-type{border-top:0}.dsc-session-dock .dsc-pending-reason{margin:0}.dsc-session-dock .dsc-input{height:auto;min-height:38px}.dsc-session-dock .dsc-pending-question{min-width:0;overflow-wrap:anywhere}.dsc-session-dock .dsc-pending-question legend{font-weight:650;max-width:100%}.dsc-session-dock .dsc-pending-actions{flex-wrap:wrap}
       .dsc-session-dock-heading{font-size:14px;font-weight:680}.dsc-session-dock-alert{color:var(--dsw-alias-state-warn-primary);font-size:12px}.dsc-session-dock-result{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
@@ -392,7 +394,7 @@ window.__ModuleLoader__.load({
       const visible = currentItems.length > 0 || currentFeedback.length > 0 || fetchError?.sessionId === sessionId;
       return h(React.Fragment, null,
         h('div', { className: 'dsc-sr-only', role: 'status', 'aria-live': 'polite' }, announcement),
-        visible && h('section', { className: 'dsc-session-dock', 'data-theme': hostIsDark() ? 'dark' : 'light',
+        visible && h('div', { className: 'dsc-session-dock-axis' }, h('section', { className: 'dsc-session-dock', 'data-theme': hostIsDark() ? 'dark' : 'light',
         'aria-label': t('pendingTitle'), 'data-session-id': sessionId },
       h('div', { className: 'dsc-session-dock-heading' }, t('pendingTitle')),
       fetchError?.sessionId === sessionId && h('div', { className: 'dsc-session-dock-alert', role: 'status' }, fetchError.text),
@@ -433,7 +435,7 @@ window.__ModuleLoader__.load({
               : h(Button, { primary: true, disabled: blocked, onClick: () => void submit(item) }, busy?.id === item.interactionId ? t('deciding') : t('sendAnswers')),
             h(Button, { disabled: blocked, onClick: () => void submit(item, undefined, true) }, busy?.id === item.interactionId ? t('takingOver') : t('takeover'))));
       }),
-      currentFeedback.map((item) => h('div', { key: item.id, className: 'dsc-session-dock-result', role: 'status' }, item.text))));
+      currentFeedback.map((item) => h('div', { key: item.id, className: 'dsc-session-dock-result', role: 'status' }, item.text)))));
     }
 
     interface ConnectorProps {
