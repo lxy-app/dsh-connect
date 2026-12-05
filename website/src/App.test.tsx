@@ -15,7 +15,13 @@ describe('DSH Connect website', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('离开桌面，继续把想法做成。');
     expect(screen.getByText('安全不是附加项，', { exact: false })).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /吗？|吗$|吗？$/ }).length).toBeGreaterThanOrEqual(3);
-    expect(container.querySelectorAll('.faq-item')).toHaveLength(5);
+    expect(container.querySelectorAll('.faq-item')).toHaveLength(6);
+    expect(screen.getByRole('heading', { name: '新的屏幕，更顺手的推进方式。' })).toBeInTheDocument();
+    expect(screen.getByText('NEW · HarmonyOS Pad')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '每一条回复，都能继续用。' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Agent 在忙，想法先进队。' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '从手机发出文件，也把交付读完。' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '说出来，也能继续推进。' })).toBeInTheDocument();
     expect(container.querySelectorAll('img[src="/dsh-connect/images/icon.png"]')).toHaveLength(4);
     expect(screen.getAllByRole('link', { name: /开始使用/ }).every(link => link.getAttribute('href') === manualRoot)).toBe(true);
 
@@ -25,6 +31,7 @@ describe('DSH Connect website', () => {
     const schema = container.querySelector('script[type="application/ld+json"]');
     expect(schema?.textContent).toContain('SoftwareApplication');
     expect(schema?.textContent).toContain('FAQPage');
+    expect(schema?.textContent).toContain('iOS, Android, HarmonyOS, Web');
     expect(schema?.textContent).toContain('DSH Connect 是远程桌面工具吗？');
   });
 
@@ -80,13 +87,13 @@ describe('DSH Connect website', () => {
   it('switches workflow tabs with click and keyboard', async () => {
     const user = userEvent.setup();
     renderWebsite();
-    const grantTab = screen.getByRole('tab', { name: /选择愿意开放的范围/ });
+    const grantTab = screen.getByRole('tab', { name: /配置账号与桌面范围/ });
 
     await user.click(grantTab);
     expect(grantTab).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tabpanel')).toHaveTextContent('配对不等于授权。');
+    expect(screen.getByRole('tabpanel')).toHaveTextContent('登录不等于授权。');
     await user.keyboard('{ArrowRight}');
-    expect(screen.getByRole('tab', { name: /在手机上推进会话/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /在移动设备上推进会话/ })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tabpanel')).toHaveTextContent('已接受不等于已完成。');
   });
 
@@ -94,9 +101,9 @@ describe('DSH Connect website', () => {
     const user = userEvent.setup();
     renderWebsite();
     const firstQuestion = screen.getByRole('button', { name: 'DSH Connect 是远程桌面工具吗？' });
-    const secondQuestion = screen.getByRole('button', { name: '手机完成配对后，就能查看所有桌面会话吗？' });
+    const secondQuestion = screen.getByRole('button', { name: '手机完成登录后，就能查看所有桌面会话吗？' });
     const firstAnswer = screen.getByText(/不是。它聚焦 DSH 会话的查看与推进/);
-    const secondAnswer = screen.getByText(/不能。手机配对只证明设备身份/);
+    const secondAnswer = screen.getByText(/不能。登录只证明账号与设备身份/);
 
     expect(firstAnswer).toBeVisible();
     expect(secondAnswer).not.toBeVisible();

@@ -18,6 +18,12 @@ for (const content of [
   '离开桌面，',
   '继续把',
   '想法做成。',
+  '新的屏幕，',
+  'NEW · HarmonyOS Pad',
+  '每一条回复，',
+  'Agent 在忙，',
+  '从手机发出文件，',
+  '说出来，',
   '不只查看进度，',
   '安全不是附加项，',
   'DSH Connect 是远程桌面工具吗？',
@@ -43,7 +49,7 @@ const schema = JSON.parse(schemaMatch[1]);
 const graph = schema['@graph'];
 assert(Array.isArray(graph), 'JSON-LD 使用可解析的 @graph');
 assert(graph.some(item => item['@type'] === 'SoftwareApplication' && item.codeRepository === 'https://github.com/lxy-app/dsh-connect'), 'SoftwareApplication 包含真实开源仓库');
-assert(graph.some(item => item['@type'] === 'FAQPage' && item.mainEntity.length === 5), 'FAQPage 包含五项问答');
+assert(graph.some(item => item['@type'] === 'FAQPage' && item.mainEntity.length === 6), 'FAQPage 包含六项问答');
 
 const localAssets = [...html.matchAll(/(?:src|href)="(\/dsh-connect\/[^"]+)"/g)]
   .map(match => match[1])
@@ -71,11 +77,16 @@ for (const url of guides) {
     await readFile(path.join(outDir, target.pathname.slice('/dsh-connect/'.length), target.pathname.endsWith('/') ? 'index.html' : ''));
   }
 }
+const quickstart = await readFile(path.join(outDir, 'docs/index.html'), 'utf8');
+assert(quickstart.includes('手机登录不需要扫码') && !quickstart.includes('扫描配对二维码'), '快速上手使用账号登录而非旧手机扫码配对');
+const sessionGuide = await readFile(path.join(outDir, 'docs/sessions/index.html'), 'utf8');
+assert(sessionGuide.includes('复制、朗读与消息反馈') && sessionGuide.includes('附件与语音输入'), '会话指南包含近期移动能力');
 const robots = await readFile(path.join(outDir, 'robots.txt'), 'utf8');
 const llms = await readFile(path.join(outDir, 'llms.txt'), 'utf8');
 assert(sitemap.includes('<loc>https://lxy.app/dsh-connect/</loc>'), 'Sitemap 使用正式 Canonical 地址');
 assert(robots.includes('Sitemap: https://lxy.app/dsh-connect/sitemap.xml'), 'robots.txt 指向 Sitemap');
 assert(llms.includes('## Core capabilities') && llms.includes('## Boundaries'), 'llms.txt 包含产品能力与边界');
+assert(llms.includes('HarmonyOS') && llms.includes('排队提示词') && llms.includes('AGPL-3.0-only'), 'llms.txt 同步近期能力与当前许可证');
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const sourceIcon = await readFile(path.join(websiteRoot, 'public/images/icon.png'));

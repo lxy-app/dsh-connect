@@ -66,7 +66,7 @@ export function Features() {
             <div>
               <div className="card-icon mint"><Icon name="shield" /></div>
               <h3 className="card-title">关键操作，<br />仍由你最后决定。</h3>
-              <p className="card-copy">远程审批保持一次性、失败关闭。先看清命令、工作区与风险，再允许一次或明确拒绝。</p>
+              <p className="card-copy">手机与桌面共享同一审批状态，一端决定后另一端同步收起。每次审批仍保持一次性、失败关闭。</p>
             </div>
             <div className="approval-demo-box" id="approvalDemoBox" data-state={approval}>
               <div className="approval-demo-meta"><span className="risk-dot" />工具审批 · 高风险<span>04:38</span></div>
@@ -90,9 +90,9 @@ export function Features() {
           <article className="bento-card span-5 reveal">
             <div className="card-icon"><Icon name="sliders" /></div>
             <h3 className="card-title">只开放需要的，<br />其余保持默认拒绝。</h3>
-            <p className="card-copy">手机配对不等于桌面授权。每个工作区、每种动作，都需要桌面 Connector 明确确认。</p>
+            <p className="card-copy">账号登录不等于桌面授权。后端用户策略与 Connector 开放范围共同决定每个工作区、每种动作的权限。</p>
             <div className="scope-demo">
-              <div className="workspace-row"><Icon name="folder" size={16} /><span className="workspace-name">dsh-connect</span><span>已授权工作区</span></div>
+              <div className="workspace-row"><Icon name="folder" size={16} /><span className="workspace-name">dsh-connect</span><span>用户策略 ∩ 桌面授权</span></div>
               <div className="scope-list" aria-label="切换模拟授权范围">
                 {scopeNames.map(scope => (
                   <button

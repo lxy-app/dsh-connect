@@ -4,14 +4,14 @@ import { GITHUB_URL, ICON_URL, SITE_URL } from '@/components/content';
 import '@/styles.css';
 
 const title = 'DSH Connect — 离开桌面，继续把想法做成';
-const description = 'DSH Connect 将桌面 DeepSeek Harness 会话安全延伸到手机，支持实时进展、远程指令、一次性审批、工作区授权与团队审计。';
+const description = 'DSH Connect 将桌面 DeepSeek Harness 会话安全延伸到 iOS、Android 与 HarmonyOS，支持鸿蒙 Pad 横屏、回复操作、指令排队、远程审批与工作区授权。';
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://lxy.app'),
   title,
   description,
   applicationName: 'DSH Connect',
-  keywords: ['DSH Connect', 'DeepSeek Harness', 'AI Agent', '远程审批', '移动开发', '自托管'],
+  keywords: ['DSH Connect', 'DeepSeek Harness', 'AI Agent', 'HarmonyOS', '鸿蒙 Pad', '远程审批', '移动开发', '自托管'],
   authors: [{ name: 'DSH Connect', url: GITHUB_URL }],
   creator: 'DSH Connect',
   publisher: 'DSH Connect',

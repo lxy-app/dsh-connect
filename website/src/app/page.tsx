@@ -3,6 +3,7 @@ import { Faq } from '@/components/Faq';
 import { FactStrip, Features } from '@/components/Features';
 import { Header } from '@/components/Header';
 import { Hero } from '@/components/Hero';
+import { LatestUpdates } from '@/components/LatestUpdates';
 import { RevealManager } from '@/components/RevealManager';
 import { Security } from '@/components/Security';
 import { ToastProvider } from '@/components/Toast';
@@ -26,8 +27,8 @@ const structuredData = {
       name: 'DSH Connect',
       url: SITE_URL,
       applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'iOS, Android, Web',
-      description: '安全查看和推进桌面 DeepSeek Harness 会话，支持实时回复、提示词、取消、一次性审批、工作区授权与审计。',
+      operatingSystem: 'iOS, Android, HarmonyOS, Web',
+      description: '安全查看和推进桌面 DeepSeek Harness 会话，支持鸿蒙 Pad 横屏、回复操作与反馈、指令排队、会话预设、一次性审批、工作区授权与审计。',
       codeRepository: GITHUB_URL,
       license: `${GITHUB_URL}/blob/main/LICENSE`,
       isAccessibleForFree: true,
@@ -54,6 +55,7 @@ export default function HomePage() {
       <main id="main">
         <Hero />
         <FactStrip />
+        <LatestUpdates />
         <Features />
         <Workflow />
         <Security />
