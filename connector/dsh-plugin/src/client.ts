@@ -98,6 +98,10 @@ window.__ModuleLoader__.load({
         cancel: '取消', back: '返回', retry: '重新连接', disconnect: '断开连接', rePair: '重新配对',
         challengeTitle: '核对设备并选择授权范围', challengeCopy: '当前尚未配对完成。请核对指纹并选择工作区；点击“确认授权并上线”后才会完成配对，此前 Server 不能读取任何会话。',
         workspace: '工作区授权', scopes: '允许的动作', read: '查看会话', prompt: '发送指令', approve: '远程审批', cancelRun: '取消 Turn',
+        listDiagnosticTitle: '最近会话列表诊断', listDiagnosticEmpty: '尚无列表请求。',
+        listReceived: '已收到', listHostStarted: '正在读取 Host 列表', listHostPending: 'Host 超时仍未结束',
+        listHostFinished: 'Host 已结束', listResponseConstructed: '已构造响应', listElapsed: 'Host 耗时 {ms} 毫秒', listTimedOut: '曾触发超时',
+        listSendQueued: '已交给传输层', listSendFailed: '发送失败', listSendTooLarge: '响应超过帧上限', listBytes: '响应 {bytes} 字节',
         connected: '已连接', offline: '已离线', fingerprint: '设备指纹', deviceId: '设备 ID', version: 'Connector 版本',
         grantedWorkspaces: '已授权工作区', grantedScopes: '已授权动作', outbound: '仅主动出站 WSS · 不开放桌面公网入站端口',
         warning: '远程发送指令可间接修改文件或执行工具。请只授权必要工作区，并保留 DSH 原有审批。',
@@ -138,6 +142,10 @@ window.__ModuleLoader__.load({
         cancel: 'Cancel', back: 'Back', retry: 'Reconnect', disconnect: 'Disconnect', rePair: 'Pair again',
         challengeTitle: 'Verify this device and choose grants', challengeCopy: 'Pairing is not complete yet. Verify the fingerprint and choose workspaces; it completes only after you select Authorize and go online. The Server cannot read sessions before then.',
         workspace: 'Workspace grants', scopes: 'Allowed actions', read: 'Read sessions', prompt: 'Send prompts', approve: 'Remote approvals', cancelRun: 'Cancel turns',
+        listDiagnosticTitle: 'Recent session-list diagnostics', listDiagnosticEmpty: 'No list request yet.',
+        listReceived: 'Received', listHostStarted: 'Reading Host list', listHostPending: 'Host still pending after timeout',
+        listHostFinished: 'Host finished', listResponseConstructed: 'Response constructed', listElapsed: 'Host time {ms} ms', listTimedOut: 'Timed out earlier',
+        listSendQueued: 'Queued for transport', listSendFailed: 'Send failed', listSendTooLarge: 'Response exceeds frame limit', listBytes: 'Response {bytes} bytes',
         connected: 'Connected', offline: 'Offline', fingerprint: 'Device fingerprint', deviceId: 'Device ID', version: 'Connector version',
         grantedWorkspaces: 'Authorized workspaces', grantedScopes: 'Authorized actions', outbound: 'Outbound WSS only · no public inbound desktop port',
         warning: 'Remote prompts can indirectly modify files or run tools. Grant only required workspaces and keep DSH approvals enabled.',
@@ -665,6 +673,23 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsc-row' }, h('span', null, t('server')), h('span', { className: 'dsc-value' }, status.serverUrl)),
             h('div', { className: 'dsc-row' }, h('span', null, t('fingerprint')), h('span', { className: 'dsc-value' }, status.fingerprint)),
             h('div', { className: 'dsc-row' }, h('span', null, t('deviceId')), h('span', { className: 'dsc-value' }, status.deviceId)),
+            h('div', { className: 'dsc-section' }, t('listDiagnosticTitle')),
+            (status.sessionListDiagnostics?.length ?? 0) === 0
+              ? h('div', { className: 'dsc-empty' }, t('listDiagnosticEmpty'))
+              : status.sessionListDiagnostics?.slice(0, 5).map((entry) => {
+                const stage = entry.hostTimedOut && !entry.hostFinished ? t('listHostPending')
+                  : entry.stage === 'host_started' ? t('listHostStarted')
+                    : entry.stage === 'host_finished' ? t('listHostFinished')
+                      : entry.stage === 'response_constructed' ? t('listResponseConstructed')
+                        : entry.stage === 'send_queued' ? t('listSendQueued')
+                          : entry.stage === 'send_failed' ? t(entry.sendCategory === 'payload_too_large' ? 'listSendTooLarge' : 'listSendFailed')
+                            : entry.stage === 'response_bytes' ? t('listResponseConstructed') : t('listReceived');
+                const duration = entry.hostElapsedMs === undefined ? '' : ` · ${t('listElapsed').replace('{ms}', String(entry.hostElapsedMs))}`;
+                const bytes = entry.responseBytes === undefined ? '' : ` · ${t('listBytes').replace('{bytes}', String(entry.responseBytes))}`;
+                return h('div', { className: 'dsc-row', key: entry.requestHash },
+                  h('span', null, `${entry.observedAt} · ${entry.requestHash}`),
+                  h('span', { className: 'dsc-value' }, `${stage}${entry.hostTimedOut && entry.hostFinished ? ` · ${t('listTimedOut')}` : ''}${duration}${bytes}`));
+              }),
             h('div', { className: 'dsc-row' }, h('span', null, t('version')), h('span', { className: 'dsc-value' }, status.connectorVersion)),
             h('div', { className: 'dsc-actions' },
               h(Button, { onClick: () => setShowPairing(true) }, t('rePair')),

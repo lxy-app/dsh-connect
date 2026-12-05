@@ -2,8 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -107,7 +107,14 @@ func (s *Server) listAdminDeviceSessions(ctx context.Context, record store.Devic
 		}
 		return adminDeviceSessions{warning: &warning}
 	}
-	raw, commandError := s.router.Execute(ctx, protocol.MethodSessionList, device.DeviceID, requestID, map[string]any{}, s.config.CommandTimeout)
+	workspaceIDs := make([]string, 0, len(device.Workspaces))
+	for _, workspace := range device.Workspaces {
+		workspaceIDs = append(workspaceIDs, workspace.ID)
+	}
+	sort.Strings(workspaceIDs)
+	listed, commandError := s.collectConnectorSessions(ctx, device.DeviceID, requestID,
+		map[string]any{"workspaceIds": workspaceIDs},
+		func(checkCtx context.Context) *protocol.Error { return s.recheckAdminSessionAccess(checkCtx, record) })
 	if commandError != nil {
 		message := "could not list desktop sessions"
 		if commandError.Code == protocol.CodeDeviceOffline {
@@ -119,15 +126,6 @@ func (s *Server) listAdminDeviceSessions(ctx context.Context, record store.Devic
 		}
 		return adminDeviceSessions{warning: &warning}
 	}
-	var listed connectorSessionList
-	if err := json.Unmarshal(raw, &listed); err != nil {
-		warning := protocol.MobileAccessWarning{
-			DeviceID: device.DeviceID, DeviceName: device.DeviceName,
-			Code: protocol.CodeInternalError, Message: "desktop returned an invalid session list",
-		}
-		return adminDeviceSessions{warning: &warning}
-	}
-
 	workspaces := make(map[string]string, len(device.Workspaces))
 	for _, workspace := range device.Workspaces {
 		name := workspace.Name
@@ -161,6 +159,37 @@ func (s *Server) listAdminDeviceSessions(ctx context.Context, record store.Devic
 		})
 	}
 	return adminDeviceSessions{sessions: sessions}
+}
+func (s *Server) recheckAdminSessionAccess(ctx context.Context, original store.DeviceRecord) *protocol.Error {
+	actor, ok := adminFromContext(ctx)
+	if !ok {
+		return errorPtr(protocol.NewError(protocol.CodeUnauthorized, "admin authentication required", false))
+	}
+	if !actor.ViaBearer {
+		user, err := s.store.UserByID(ctx, actor.User.ID)
+		if err != nil || user.Status != store.UserStatusActive ||
+			(user.Role != store.RoleOwner && user.Role != store.RoleAdmin && user.Role != store.RoleAuditor) {
+			return errorPtr(protocol.NewError(protocol.CodeForbidden, "admin access changed during Session list", false))
+		}
+	}
+	current, err := s.store.Device(ctx, original.Device.DeviceID)
+	if err != nil {
+		return errorPtr(protocol.NewError(protocol.CodeForbidden, "desktop access changed during Session list", false))
+	}
+	if current.Device.Status == "revoked" || current.Device.Status == "waiting_desktop_authorization" ||
+		!hasScope(current.Device.Scopes, "read") || !slices.Equal(current.Device.Scopes, original.Device.Scopes) {
+		return errorPtr(protocol.NewError(protocol.CodeForbidden, "desktop access changed during Session list", false))
+	}
+	allowed := make(map[string]bool, len(current.Device.Workspaces))
+	for _, workspace := range current.Device.Workspaces {
+		allowed[workspace.ID] = true
+	}
+	for _, workspace := range original.Device.Workspaces {
+		if !allowed[workspace.ID] {
+			return errorPtr(protocol.NewError(protocol.CodeForbidden, "desktop access changed during Session list", false))
+		}
+	}
+	return nil
 }
 
 // adminPendingRequest intentionally omits approval reasons, question forms and

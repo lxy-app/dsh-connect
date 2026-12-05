@@ -30,8 +30,17 @@ channels:
           additionalProperties: false
     publish:
       description: |
-        Frames produced by Server and sent to Connector, including follow/unfollow
-        commands carrying a followId, read-only `session.model.catalog` and
+        Frames produced by Server and sent to Connector. `session.list` may
+        include sorted `workspaceIds` as a read-scope optimization hint; older
+        Connectors may ignore it and Server still filters returned sessions.
+        `session.list` includes `pageBytes` only with a paginated Server;
+        `nextCursor` is an opaque short-lived snapshot token and each subsequent
+        page uses `pageCursor` plus unchanged authorized `workspaceIds`.
+        Older Servers receive the full one-frame result or a small
+        `payload_too_large` error, never a partial list. Each new-Server page
+        fits the full WebSocket result envelope under the negotiated byte budget.
+        Other commands include follow/unfollow carrying a followId, read-only
+        `session.model.catalog` and
         `session.preset.get`, paginated read-only `session.queue.list`, durable
         idempotent `session.queue.update` (remove/steer an existing item), durable idempotent `session.model.select`, prompt-scoped
         `session.feedback.list`, requestId-correlated `session.feedback.put/delete`

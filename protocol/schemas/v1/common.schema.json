@@ -314,7 +314,8 @@
           "items": {
             "$ref": "#/$defs/Session"
           }
-        }
+        },
+        "nextCursor": {"type": "string", "minLength": 32, "maxLength": 32, "description": "Optional next page of the same short-lived Connector snapshot; absent means the list is complete."}
       },
       "additionalProperties": true
     },

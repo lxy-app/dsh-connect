@@ -1,3 +1,5 @@
+import type { SessionListDiagnostic } from './lib/session-list-diagnostics.js';
+
 export type UnknownRecord = Record<string, unknown>;
 export type TransportEnvelope = Record<string, unknown>;
 
@@ -43,6 +45,7 @@ export interface ConnectorStatus {
   readonly scopes: readonly ConnectorScope[];
   readonly pairingState: string;
   readonly connected: boolean;
+  readonly sessionListDiagnostics?: readonly SessionListDiagnostic[];
   readonly challenge: PublicChallenge | null;
 }
 

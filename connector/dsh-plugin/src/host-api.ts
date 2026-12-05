@@ -71,6 +71,8 @@ export type SessionFollowFrame =
     };
 
 export interface SessionListRequest {
+  /** Optional Host-side candidate filter; older DSH versions ignore this field. */
+  readonly workspaceIds?: readonly string[];
   readonly cursor?: string;
 }
 
@@ -267,7 +269,8 @@ export interface HostQueueItem {
 }
 
 export interface SessionController {
-  state?(request: { sessionId: string }, signal: AbortSignal): Promise<{ queue: readonly HostQueueItem[] | null }>;
+  // DSH 0.2.2-rc.5 includes `running`; optional here for older Host/test doubles.
+  state?(request: { sessionId: string }, signal: AbortSignal): Promise<{ queue: readonly HostQueueItem[] | null; running?: boolean }>;
   updateQueue?(request: { sessionId: string; itemId: string; action: { kind: 'steer' | 'remove' } }): Promise<{ accepted: boolean }>;
   list(request: SessionListRequest, signal: AbortSignal): Promise<{ readonly items: readonly SessionSummary[] }>;
   create(request: SessionCreateRequest): Promise<SessionCreateValue>;

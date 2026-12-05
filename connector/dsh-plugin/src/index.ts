@@ -269,6 +269,7 @@ export function apply(ctx: HostContext): void {
         scopes: await store.get('scopes') ?? [],
         pairingState: runtime?.pairing.state ?? 'disconnected',
         connected: runtime?.transport.connected ?? false,
+        sessionListDiagnostics: runtime?.sessionListDiagnostics() ?? [],
         challenge: runtime?.pairing.publicChallenge() ?? null,
       };
     },

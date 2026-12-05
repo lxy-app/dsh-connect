@@ -63,6 +63,7 @@ test('session.list records received, Host duration and result without private co
   await handler.handle(command); // cached response must not claim another Host invocation
   assert.equal(transport.sent[0]?.type, 'result');
   assert.equal(transport.sent[1]?.type, 'result');
+  const responseBytes = Buffer.byteLength(JSON.stringify(transport.sent[0]));
   const requestHash = createHash('sha256').update(secret).digest('hex').slice(0, 16);
   assert.deepEqual(logs.map((line) => line.replace(/elapsedMs=\d+/, 'elapsedMs=N')),
     [
@@ -70,8 +71,12 @@ test('session.list records received, Host duration and result without private co
       `DSH Connect session.list trace=1 requestHash=${requestHash} host_started`,
       `DSH Connect session.list trace=1 requestHash=${requestHash} host_finished outcome=success elapsedMs=N`,
       `DSH Connect session.list trace=1 requestHash=${requestHash} response_constructed outcome=success`,
+      `DSH Connect session.list trace=1 requestHash=${requestHash} response_bytes value=${responseBytes}`,
+      `DSH Connect session.list trace=1 requestHash=${requestHash} send_queued`,
       `DSH Connect session.list trace=2 requestHash=${requestHash} command_received`,
       `DSH Connect session.list trace=2 requestHash=${requestHash} response_constructed outcome=success`,
+      `DSH Connect session.list trace=2 requestHash=${requestHash} response_bytes value=${responseBytes}`,
+      `DSH Connect session.list trace=2 requestHash=${requestHash} send_queued`,
     ]);
   assert.equal(logs.join('\n').includes(secret), false);
   assert.equal(logs.join('\n').includes(path), false);
@@ -98,9 +103,10 @@ test('session.list timeout logs a fixed category while preserving AbortSignal an
   await handler.handle({ v: 1, type: 'command', requestId: '/private/token', method: 'session.list' });
   assert.equal(receivedSignal?.aborted, true);
   assert.equal(transport.sent[0]?.error?.code, 'command_timeout');
-  assert.equal(logs.length, 5);
+  assert.equal(logs.length, 6);
   assert.match(logs[2] ?? '', /host_timeout pending=true elapsedMs=\d+$/);
   assert.match(logs[3] ?? '', /host_finished outcome=error category=timeout elapsedMs=\d+$/);
+  assert.match(logs[5] ?? '', /send_queued$/);
   assert.match(logs[4] ?? '', /response_constructed outcome=error category=timeout$/);
   assert.equal(logs.join('\n').includes('/private/token'), false);
 });
@@ -146,11 +152,41 @@ test('session.list Host failures and throwing logger do not leak or alter the pr
   await handler.handle({ v: 1, type: 'command', requestId: sensitive, method: 'session.list' });
   assert.equal(transport.sent[0]?.type, 'error');
   assert.equal(transport.sent[0]?.error?.code, sensitive); // unchanged wire semantics
-  assert.equal(logs.length, 4);
+  assert.equal(logs.length, 5);
   assert.match(logs[2] ?? '', /host_finished outcome=error category=host elapsedMs=\d+$/);
+  assert.match(logs[4] ?? '', /send_queued$/);
   assert.match(logs[3] ?? '', /response_constructed outcome=error category=host$/);
   assert.equal(logs.join('\n').includes(sensitive), false);
 });
+test('oversized session.list result sends a small error instead of leaving Server waiting', async () => {
+  const logs: string[] = [];
+  const sent: TransportEnvelope[] = [];
+  const transport: MessageTransport = {
+    connected: true,
+    send(message) {
+      if (Buffer.byteLength(JSON.stringify(message)) > 64 * 1024) {
+        throw Object.assign(new Error('frame too large'), { code: 'payload_too_large' });
+      }
+      sent.push(message);
+    },
+  };
+  const handler = new CommandHandler({
+    transport,
+    logger: { info: (message) => { logs.push(message); } },
+    host: { async list() {
+      return { sessions: Array.from({ length: 400 }, (_, index) => ({ id: `s${index}`, title: 'X'.repeat(200) })) };
+    } },
+  });
+  await handler.handle({ v: 1, type: 'command', method: 'session.list', requestId: 'large-result' });
+  assert.deepEqual(sent, [{
+    v: 1, type: 'error', requestId: 'large-result',
+    error: { code: 'payload_too_large', message: 'Session list exceeds the Connector frame limit', retryable: false },
+  }]);
+  assert.ok(logs.some((line) => /response_bytes value=(\d+)$/.test(line) && Number(/response_bytes value=(\d+)$/.exec(line)?.[1]) > 64 * 1024));
+  assert.ok(logs.some((line) => /send_failed category=payload_too_large$/.test(line)));
+  assert.ok(logs.some((line) => /host_finished outcome=success elapsedMs=\d+$/.test(line)));
+});
+
 
 test('session.list invalid timeout is classified without claiming a Host call', async () => {
   const transport = new FakeTransport();
@@ -167,6 +203,7 @@ test('session.list invalid timeout is classified without claiming a Host call', 
   assert.deepEqual(logs, [
     `DSH Connect session.list trace=1 requestHash=${requestHash} command_received`,
     `DSH Connect session.list trace=1 requestHash=${requestHash} response_constructed outcome=error category=request`,
+    `DSH Connect session.list trace=1 requestHash=${requestHash} send_queued`,
   ]);
 });
 

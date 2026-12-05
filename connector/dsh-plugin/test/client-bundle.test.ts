@@ -7,6 +7,19 @@ test('Client bundle is a classic script accepted by the DSH module loader', asyn
   assert.match(source, /window\.__ModuleLoader__\.load\(/);
   assert.doesNotMatch(source, /^\s*(?:export|import)\b/m);
 });
+test('Owner panel renders only bounded hashed session-list diagnostics', async () => {
+  const [client, host, runtime] = await Promise.all([
+    readFile(new URL('../../dist/client.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/index.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/lib/runtime.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(client, /status\.sessionListDiagnostics\?\.slice\(0, 5\)/);
+  assert.match(client, /listDiagnosticTitle/);
+  assert.match(host, /peer\.principal\.kind !== 'owner'/);
+  assert.match(host, /sessionListDiagnostics: runtime\?\.sessionListDiagnostics\(\) \?\? \[\]/);
+  assert.match(runtime, /this\.#sessionListDiagnostics\.record\(message\)/);
+});
+
 
 test('Desktop panel uses silver-white brand tokens with contrasting foregrounds', async () => {
   const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
