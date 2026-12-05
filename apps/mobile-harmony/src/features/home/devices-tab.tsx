@@ -12,7 +12,9 @@ import { StatusBadge } from '@/components/status-badge';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { formatScopes } from '@shared/lib/format';
+import { orderWorkspaces } from '@shared/lib/workspace-order';
 import { useResponsiveLayout } from '@shared/hooks/use-responsive-layout';
+import { useWorkspaceOrder } from '@shared/hooks/use-workspace-order';
 import type { MobileDesktopAccess } from '@shared/types/mobile';
 
 export function DevicesTab({
@@ -82,6 +84,8 @@ function DesktopCard({
 }) {
   const theme = useAppTheme();
   const grant = desktop.grant;
+  const { order } = useWorkspaceOrder(desktop.deviceId);
+  const workspaces = orderWorkspaces(grant?.workspaces ?? [], order);
 
   return (
     <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -112,7 +116,7 @@ function DesktopCard({
 
       {grant ? (
         <View style={styles.granted}>
-          {grant.workspaces.map((workspace) => (
+          {workspaces.map((workspace) => (
             <View key={workspace.id} style={[styles.workspaceChip, { backgroundColor: theme.surfaceMuted }]}>
               <Text style={[styles.workspaceChipText, { color: theme.text }]}>{workspace.name}</Text>
             </View>

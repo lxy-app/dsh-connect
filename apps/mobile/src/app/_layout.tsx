@@ -8,6 +8,7 @@ import { InteractionsProvider } from '@/providers/interactions-provider';
 import { MobileSessionProvider } from '@/providers/mobile-session-provider';
 import { AppThemeProvider, useThemeSettings } from '@/providers/theme-provider';
 import { VoiceProvider } from '@/providers/voice-provider';
+import { WorkspaceOrderProvider } from '@/providers/workspace-order-provider';
 
 export const unstable_settings = {
   anchor: 'index',
@@ -46,22 +47,24 @@ function RootContent() {
 
   return (
     <MobileSessionProvider>
-      <VoiceProvider>
-        <InteractionsProvider>
-          <NavigationThemeProvider value={navigationTheme}>
-            <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
-            <Stack
-              screenOptions={{
-                headerShown: false,
-                contentStyle: { backgroundColor: theme.background },
-              }}
-            >
-              <Stack.Screen name="index" options={{ animation: 'none' }} />
-              <Stack.Screen name="session/[sessionId]" options={{ animation: 'none' }} />
-            </Stack>
-          </NavigationThemeProvider>
-        </InteractionsProvider>
-      </VoiceProvider>
+      <WorkspaceOrderProvider>
+        <VoiceProvider>
+          <InteractionsProvider>
+            <NavigationThemeProvider value={navigationTheme}>
+              <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+              <Stack
+                screenOptions={{
+                  headerShown: false,
+                  contentStyle: { backgroundColor: theme.background },
+                }}
+              >
+                <Stack.Screen name="index" options={{ animation: 'none' }} />
+                <Stack.Screen name="session/[sessionId]" options={{ animation: 'none' }} />
+              </Stack>
+            </NavigationThemeProvider>
+          </InteractionsProvider>
+        </VoiceProvider>
+      </WorkspaceOrderProvider>
     </MobileSessionProvider>
   );
 }

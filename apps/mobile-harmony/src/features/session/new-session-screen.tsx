@@ -42,6 +42,8 @@ import {
 import { AgentPresetPicker } from '@shared/components/agent-preset-picker';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
 import { useResponsiveLayout } from '@shared/hooks/use-responsive-layout';
+import { useWorkspaceOrder } from '@shared/hooks/use-workspace-order';
+import { orderWorkspaces } from '@shared/lib/workspace-order';
 import { appendNewSessionTranscript, newSessionTitle, submitNewSessionDraft } from '@shared/lib/new-session-submit';
 import { modelLabel, sameModelSelection } from '@shared/lib/session-model';
 import {
@@ -141,15 +143,17 @@ export function NewSessionScreen() {
 
   const requestedDeviceId = selectedDeviceId || params.deviceId || lastSession?.deviceId;
   const desktop = desktops.find((item) => item.deviceId === requestedDeviceId) ?? desktops[0];
-  const workspaces = (desktop?.grant?.workspaces ?? []).filter(
+  const { order: workspaceOrder } = useWorkspaceOrder(desktop?.deviceId);
+  const authorizedWorkspaces = (desktop?.grant?.workspaces ?? []).filter(
     (workspace) => workspace.scopes?.includes('read') && workspace.scopes.includes('prompt'),
   );
+  const workspaces = orderWorkspaces(authorizedWorkspaces, workspaceOrder);
   const requestedWorkspaceId = selectedWorkspaceId || (desktop?.deviceId === params.deviceId
     ? params.workspaceId
     : desktop?.deviceId === lastSession?.deviceId
       ? lastSession.workspaceId
       : undefined);
-  const workspace = workspaces.find((item) => item.id === requestedWorkspaceId) ?? workspaces[0];
+  const workspace = workspaces.find((item) => item.id === requestedWorkspaceId) ?? authorizedWorkspaces[0];
   const locked = attemptStarted || creating;
   const {
     catalog: modelCatalog,

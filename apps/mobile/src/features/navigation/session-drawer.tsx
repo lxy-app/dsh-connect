@@ -13,12 +13,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DevicePickerSheet } from '@shared/components/device-picker-sheet';
 import { DesktopIndicator, DeviceMenuChevron, WorkspaceDisclosureChevron } from '@shared/components/session-header';
+import { SortableWorkspaceRow } from '@shared/components/sortable-workspace-row';
 import { ChatIcon } from '@/components/chat-icon';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { describeMobileApiError, getMobileAccessOverview, getMobileSessions } from '@/lib/mobile-api';
 import { formatRelative } from '@shared/lib/format';
 import { settleMobileOverviewAndSessions } from '@shared/lib/mobile-overview-and-sessions';
+import { moveWorkspaceId, orderWorkspaces } from '@shared/lib/workspace-order';
+import { useWorkspaceOrder } from '@shared/hooks/use-workspace-order';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import type { MobileDesktopAccess, MobileSession } from '@shared/types/mobile';
 
@@ -45,6 +48,7 @@ export function SessionDrawer({
   const [expandedWorkspace, setExpandedWorkspace] = useState('');
   const [sessionLimit, setSessionLimit] = useState(5);
   const [deviceMenu, setDeviceMenu] = useState(false);
+  const [sortingDeviceId, setSortingDeviceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [slide] = useState(() => new Animated.Value(0));
@@ -98,7 +102,13 @@ export function SessionDrawer({
   }, [load, slide, visible]);
 
   const desktop = desktops.find((item) => item.deviceId === deviceId) ?? desktops[0];
-  const workspaces = desktop?.grant?.workspaces ?? [];
+  const authorizedWorkspaces = desktop?.grant?.workspaces ?? [];
+  const sorting = desktop !== undefined && sortingDeviceId === desktop.deviceId && authorizedWorkspaces.length > 1;
+  const { order: workspaceOrder, setOrder: setWorkspaceOrder } = useWorkspaceOrder(desktop?.deviceId);
+  const workspaces = orderWorkspaces(authorizedWorkspaces, workspaceOrder);
+  const reorderWorkspace = (workspaceIdToMove: string, targetIndex: number) => {
+    setWorkspaceOrder(moveWorkspaceId(workspaces.map((item) => item.id), workspaceIdToMove, targetIndex));
+  };
   const translateX = slide.interpolate({ inputRange: [0, 1], outputRange: [-340, 0] });
   const deviceSessions = useMemo(
     () => sessions.filter((session) => session.deviceId === desktop?.deviceId),
@@ -211,9 +221,33 @@ export function SessionDrawer({
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
             <View style={styles.sectionHead}>
               <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>工作区</Text>
-              <Text style={[styles.sectionMeta, { color: theme.textSecondary }]}>{workspaces.length} 个 · 展开查看会话</Text>
+              <Text style={[styles.sectionMeta, { color: theme.textSecondary }]}>{sorting ? `${workspaces.length} 个 · 本机排序` : `${workspaces.length} 个 · 展开查看会话`}</Text>
+              {workspaces.length > 1 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={sorting ? '完成工作区排序' : '排序工作区'}
+                  accessibilityState={{ expanded: sorting }}
+                  onPress={() => setSortingDeviceId(sorting ? null : desktop?.deviceId ?? null)}
+                  style={({ pressed }) => [styles.sortToggle, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.sortToggleText, { color: theme.accent }]}>{sorting ? '完成' : '排序'}</Text>
+                </Pressable>
+              ) : null}
             </View>
-            {workspaces.map((workspace) => {
+            {sorting ? <Text style={[styles.sortHint, { color: theme.textSecondary }]}>拖动手柄或用 ↑ ↓ 调整；顺序仅保存在本机</Text> : null}
+            {workspaces.map((workspace, index) => {
+              if (sorting) {
+                return (
+                  <SortableWorkspaceRow
+                    key={workspace.id}
+                    name={workspace.name}
+                    index={index}
+                    count={workspaces.length}
+                    colors={theme}
+                    onReorder={(targetIndex) => reorderWorkspace(workspace.id, targetIndex)}
+                  />
+                );
+              }
               const items = deviceSessions.filter((session) => session.workspaceId === workspace.id);
               const open = expandedWorkspace === workspace.id;
               const canCreate = canCreateInWorkspace(workspace.id);
@@ -318,6 +352,9 @@ const styles = StyleSheet.create({
   sectionHead: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6, paddingTop: 12, paddingBottom: 7 },
   sectionTitle: { fontSize: Typography.secondary, lineHeight: 19, fontWeight: '600' },
   sectionMeta: { marginLeft: 'auto', fontSize: Typography.caption, lineHeight: 18 },
+  sortToggle: { minWidth: 50, minHeight: 44, marginLeft: 8, paddingHorizontal: 7, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
+  sortToggleText: { fontSize: Typography.secondary, lineHeight: 20, fontWeight: '700' },
+  sortHint: { paddingHorizontal: 16, paddingBottom: 8, fontSize: Typography.caption, lineHeight: 18 },
   workspaceGroup: { marginBottom: 3 },
   workspaceRow: { flexDirection: 'row', alignItems: 'center' },
   workspaceButton: { flex: 1, minHeight: 39, flexDirection: 'row', alignItems: 'center', gap: 9, padding: 9, borderRadius: 10 },
