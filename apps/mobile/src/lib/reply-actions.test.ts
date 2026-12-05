@@ -103,7 +103,7 @@ test('both TurnCards remove the header read button and pass only final text/id t
     assert.match(source, /onFeedback\(group\.final\.id, rating\)/);
     assert.match(source, /feedbackVisible=\{feedbackVisible && !running && group\.final\.idPersistent === true\}/);
     assert.match(source, /group\.final\?\.idPersistent === true/);
-    assert.ok(source.indexOf('{collapsible ? (') < source.indexOf('<ReplyActionBar'));
+    assert.ok(source.indexOf('<CollapsibleMessageBody') < source.indexOf('<ReplyActionBar'));
     assert.equal(source.includes('copyText={preview}'), false);
   }
 });
