@@ -994,7 +994,7 @@ App 选择（ImagePicker / DocumentPicker）
 - 主线 Mobile：ESLint、TypeScript、139 项单元测试、iOS/Android JS bundle 全部通过。
 - 鸿蒙：ESLint、TypeScript、130+3 项单元测试通过；签名 Release HAP 构建、安装和首屏启动通过。
 - 下载与原文件导出：已通过 DOCX 附件卡验证（PDF 预览 + 系统分享面板显示原始文件名）；正文链接的最终点按交互仍需真机手动确认。
-- 注意：长消息超过 700 字时默认折叠为纯文本预览，需先点“展开全文”进入 Markdown 渲染，正文链接才可点击。
+- 注意：长消息收起时仍使用完整 Markdown 渲染，仅按可见高度裁剪；可见正文链接可直接点击，展开入口只在已完成且实际超出预览高度时出现。
 
 ### 本地保存与 HTML 源码预览（2026-11-22）
 

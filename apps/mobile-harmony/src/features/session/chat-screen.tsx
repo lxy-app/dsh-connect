@@ -22,6 +22,7 @@ import { File } from 'expo-file-system';
 
 import { AdaptivePage } from '@/components/adaptive-page';
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
+import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
 import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
 import { useSessionQueue } from '@shared/hooks/use-session-queue';
 import type { QueueAction } from '@shared/lib/session-queue';
@@ -1630,15 +1631,10 @@ function MessageRow({
 }) {
   const theme = useAppTheme();
   const user = message.role === 'user';
-  const [expanded, setExpanded] = useState(false);
-  const collapsible = !streaming && message.text.length > 700;
-  // Assistant replies are Markdown; collapse the plain-text preview so a long
-  // answer stays scannable until the reader expands the formatted version.
   const preview = useMemo(
     () => (user ? message.text : markdownToPlainText(message.text)),
     [message.text, user],
   );
-  const renderedAsMarkdown = !user && (!collapsible || expanded);
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((attachment) => attachment.kind === 'image'),
     [message.attachments],
@@ -1667,47 +1663,45 @@ function MessageRow({
             : { backgroundColor: theme.surface, borderColor: theme.border, borderWidth: 1, borderBottomLeftRadius: 6 },
         ]}
       >
-        {renderedAsMarkdown ? (
-          <MarkdownText
-            streaming={streaming}
-            text={message.text}
-            attachments={message.attachments ?? []}
-            attachmentAuth={attachmentAuth}
-            onOpenAttachment={openAttachment}
-          />
-        ) : (
-          <Text
-            numberOfLines={collapsible && !expanded ? 14 : undefined}
-            style={[styles.bubbleText, { color: user ? theme.onBubbleUser : theme.text }]}
-            selectable
-          >
-            {preview}
-            {streaming ? ' ▍' : ''}
-          </Text>
-        )}
-        <AttachmentGrid
-          attachments={message.attachments ?? []}
-          onOpen={(attachment) => openAttachment(attachment.attachmentId)}
-        />
-        {viewer !== null ? (
-          <AttachmentViewer
-            selection={viewer}
-            auth={attachmentAuth}
-            onClose={() => setViewer(null)}
-          />
-        ) : null}
-        {collapsible ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={expanded ? '收起长消息' : '展开长消息'}
-            onPress={() => setExpanded((current) => !current)}
-            style={({ pressed }) => [styles.expandAction, pressed && styles.pressed]}
-          >
-            <Text style={[styles.expandText, { color: user ? theme.onBubbleUser : theme.accent }]}>
-              {expanded ? '收起' : `展开全文（${message.text.length} 字）`}
+        <CollapsibleMessageBody
+          key={`${playbackScope}:message-${message.id}`}
+          afterBody={
+            <>
+              <AttachmentGrid
+                attachments={message.attachments ?? []}
+                onOpen={(attachment) => openAttachment(attachment.attachmentId)}
+              />
+              {viewer !== null ? (
+                <AttachmentViewer
+                  selection={viewer}
+                  auth={attachmentAuth}
+                  onClose={() => setViewer(null)}
+                />
+              ) : null}
+            </>
+          }
+          streaming={streaming}
+          textLength={message.text.length}
+          colors={{
+            accent: user ? theme.onBubbleUser : theme.accent,
+            textSecondary: user ? theme.onBubbleUser : theme.textSecondary,
+          }}
+        >
+          {user ? (
+            <Text style={[styles.bubbleText, { color: theme.onBubbleUser }]} selectable>
+              {message.text}
+              {streaming ? ' ▍' : ''}
             </Text>
-          </Pressable>
-        ) : null}
+          ) : (
+            <MarkdownText
+              streaming={streaming}
+              text={message.text}
+              attachments={message.attachments ?? []}
+              attachmentAuth={attachmentAuth}
+              onOpenAttachment={openAttachment}
+            />
+          )}
+        </CollapsibleMessageBody>
         {state ? (
           <Text style={[styles.messageState, { color: user ? theme.onBubbleUser : theme.accent }]}>
             {state === 'sending' ? '发送中…' : '已排队'}
@@ -1868,15 +1862,6 @@ const styles = StyleSheet.create({
   bubbleText: {
     fontSize: Typography.reading,
     lineHeight: 24,
-  },
-  expandAction: {
-    alignSelf: 'flex-start',
-    paddingVertical: 2,
-  },
-  expandText: {
-    fontSize: Typography.body,
-    lineHeight: 20,
-    fontWeight: '700',
   },
   messageFooter: {
     flexDirection: 'row',
