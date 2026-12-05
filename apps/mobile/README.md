@@ -102,7 +102,7 @@ npm install --registry=https://registry.npmjs.org
 
 1. App **设备** 页只读展示 `/v1/mobile/access` 返回的有效桌面、工作区和动作；同一用户的所有手机结果相同。
 2. 工作区和会话直接出现在 **工作区** 与 **会话**，不再有逐手机 `pending/active/denied/revoked` 申请流程。
-3. 会话详情展示 user/assistant/tool 消息；`read`、`prompt`、`cancel` 分别控制查看、发送和停止。`approve` 控制远程审批。
+3. 会话详情展示 user/assistant/tool 消息；`read`、`prompt`、`cancel` 分别控制查看、发送和停止。执行中且有 `cancel` 权限时，底部输入栏右侧显示独立停止按钮，保留「＋」、发送和语音入口；确认后仅取消当前会话的当前 Turn。`approve` 控制远程审批。
 4. 修改后端用户策略或桌面 Connector 开放范围会立即收紧权限并关闭相关事件流；吊销单台手机只影响该设备凭据，不影响同账号其他手机。
 
 授权校验是双重的：Server 校验用户有效策略与桌面当前范围，Connector 再校验会话真实所属工作区。App 不缓存会话正文，每次向桌面拉取。
