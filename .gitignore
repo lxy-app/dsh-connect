@@ -23,6 +23,7 @@ playwright-report/
 
 # Dependencies
 node_modules/
+.pnpm-store/
 
 # OS and editor files
 .DS_Store
