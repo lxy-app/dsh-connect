@@ -112,7 +112,15 @@
       "properties": {
         "workspaceId": {
           "type": "string"
-        }
+        },
+        "workspaceIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1},
+          "description": "Optional sorted subset of effective read-authorized workspace IDs for session.list. Older Connectors may ignore it; Server still filters returned sessions."
+        },
+        "pageBytes": {"type": "integer", "minimum": 1024, "description": "Opts in to a byte-bounded complete Session-list snapshot; absent means the legacy single response."},
+        "pageCursor": {"type": "string", "minLength": 32, "maxLength": 32, "description": "Opaque, short-lived nextCursor from a previous page on this Connector."}
       },
       "additionalProperties": false
     },

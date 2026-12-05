@@ -374,6 +374,28 @@ async function main(): Promise<void> {
       '/v1/mobile/sessions', phone.accessToken,
     );
     assert.ok(mobileSessions.sessions.some((session) => session.sessionId === existingSessionId));
+    const releaseBulk = host.addBulkSessions(560);
+    try {
+      const before = host.listCalls;
+      const bulkList = await mobileRequest<{ readonly sessions: readonly {
+        readonly sessionId: string; readonly title: string; readonly status: string; readonly updatedAt: string;
+      }[]; readonly warnings: readonly unknown[] }>('/v1/mobile/sessions', phone.accessToken);
+      assert.deepEqual(bulkList.warnings, []);
+      assert.equal(bulkList.sessions.length, mobileSessions.sessions.length + 560);
+      assert.equal(host.listCalls, before + 1, 'every Connector page must reuse one Host snapshot');
+      const bulk = bulkList.sessions.filter((item) => item.sessionId.startsWith('e2e-bulk-'));
+      assert.deepEqual(bulk.map((item) => item.sessionId), Array.from({ length: 560 }, (_, index) => `e2e-bulk-${index}`));
+      for (let index = 1; index < bulkList.sessions.length; index += 1) {
+        const previous = bulkList.sessions[index - 1];
+        const current = bulkList.sessions[index];
+        assert.ok(previous && current);
+        assert.ok(Date.parse(previous.updatedAt) >= Date.parse(current.updatedAt), 'all pages retain global activity order');
+      }
+      assert.ok(bulk.every((item) => item.title === item.sessionId && item.status === 'idle'));
+      assert.ok(Buffer.byteLength(JSON.stringify(bulkList.sessions)) > 64 * 1024, 'logical result must exceed one WSS frame');
+    } finally {
+      releaseBulk();
+    }
     assert.ok(mobileSessions.sessions.some((session) => session.sessionId === mobileCreated.sessionId));
     const mobileTranscript = await mobileRequest<{
       readonly messages: readonly {
@@ -798,6 +820,8 @@ async function waitForServer(): Promise<{ readonly code: string }> {
 
 interface HostFixture {
   createCalls: number;
+  listCalls: number;
+  addBulkSessions(count: number): () => void;
   readonly createPresets: (string | undefined)[];
   promptCalls: number;
   attachmentReads: number;
@@ -878,6 +902,15 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
   };
   const host: HostFixture = {
     createCalls: 0,
+    listCalls: 0,
+    addBulkSessions(count) {
+      const workspace = workspaces[0];
+      assert.ok(workspace);
+      const ids = workspace.sessionIds as string[];
+      const start = ids.length;
+      ids.push(...Array.from({ length: count }, (_, index) => `e2e-bulk-${index}`));
+      return () => { ids.splice(start, count); };
+    },
     createPresets: [],
     promptCalls: 0,
     attachmentReads: 0,
@@ -969,9 +1002,10 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
       },
       sessionController: {
         async list() {
+          host.listCalls++;
           return {
-            items: workspaces.flatMap((workspace) => workspace.sessionIds.map((sessionId) => ({
-              sessionId, updatedAt: Date.now(), running: false, blank: false, agentAvailable: true,
+            items: workspaces.flatMap((workspace) => workspace.sessionIds.map((sessionId, index) => ({
+              sessionId, updatedAt: Date.now() - index * 1_000, running: false, blank: false, agentAvailable: true,
               projections: { kind: 'sequenced', asOfSeq: 1, values: { title: sessionId } },
             }))),
           };

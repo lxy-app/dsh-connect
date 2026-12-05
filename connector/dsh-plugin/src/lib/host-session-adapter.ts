@@ -68,11 +68,16 @@ import { PromptAttachmentAdmitter } from './prompt-attachments.js';
 import type { AttachmentByteDownloader } from './prompt-attachments.js';
 import { protocolError } from './request-cache.js';
 import { queuePage } from './session-queue.js';
+import { SessionListPager } from './session-list-pager.js';
+import type { SessionListPage } from './session-list-pager.js';
 import { fitTranscriptBudget } from './transcript-budget.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
 
 export interface SessionListParams {
   readonly cursor?: string;
+  readonly workspaceIds?: readonly string[];
+  readonly pageCursor?: string;
+  readonly pageBytes?: number;
   readonly workspaceId?: string;
 }
 
@@ -266,6 +271,7 @@ export class HostSessionAdapter {
   readonly #promptAttachments: PromptAttachmentAdmitter | undefined;
   #sessions = new Map<string, string>();
   readonly #follows = new Map<string, FollowSubscription>();
+  readonly #listPager = new SessionListPager<SessionSummaryView>();
   readonly #sessionOperations = new Map<string, Promise<void>>();
 
   constructor({
@@ -307,15 +313,47 @@ export class HostSessionAdapter {
     }
   }
 
-  async list(params: SessionListParams, { signal }: { readonly signal: AbortSignal }): Promise<{ readonly sessions: SessionSummaryView[] }> {
+  async list(
+    params: SessionListParams, { signal, requestId = 'local' }: { readonly signal: AbortSignal; readonly requestId?: string },
+  ): Promise<SessionListPage<SessionSummaryView>> {
+    if (params.workspaceIds !== undefined && (!Array.isArray(params.workspaceIds)
+      || params.workspaceIds.some((id) => typeof id !== 'string' || id.length === 0))) {
+      throw protocolError('invalid_request', 'workspaceIds must contain workspace IDs');
+    }
+    if (params.pageCursor !== undefined && (typeof params.pageCursor !== 'string' || !params.pageCursor)) {
+      throw protocolError('invalid_request', 'Invalid Session list page cursor');
+    }
+    if (params.pageBytes !== undefined && (!Number.isSafeInteger(params.pageBytes) || params.pageBytes < 1024)) {
+      throw protocolError('invalid_request', 'Invalid Session list frame budget');
+    }
+    if (params.pageCursor !== undefined && params.pageBytes === undefined) {
+      throw protocolError('invalid_request', 'Session list page cursor requires a frame budget');
+    }
     this.#requireScope('read');
     this.#refreshWorkspaces();
-    const page = await this.#controller.list({ cursor: params.cursor }, signal);
+    const allowed = new Set(this.#policy.list()
+      .map((workspace) => workspace.id)
+      .filter((id) => (!params.workspaceId || id === params.workspaceId)
+        && (params.workspaceIds === undefined || params.workspaceIds.includes(id))));
+    if (params.pageCursor !== undefined) {
+      signal.throwIfAborted();
+      return this.#listPager.next(params.pageCursor, requestId, [...allowed],
+        (summary) => allowed.has(summary.workspaceId)
+          && this.#policy.allowsWorkspace(summary.workspaceId)
+          && this.#sessions.get(summary.sessionId) === summary.workspaceId, params.pageBytes);
+    }
+    if (allowed.size === 0) return { sessions: [] };
+    // Host releases before the workspace filter still return a full list. Keep
+    // Connector-side ownership and grant checks even when Host filters early.
+    const page = await this.#controller.list({ cursor: params.cursor, workspaceIds: [...allowed] }, signal);
+    signal.throwIfAborted();
     const items = page.items.map((summary) => this.#remember(summary))
       .filter((summary): summary is SessionSummaryView => summary !== null
-        && this.#policy.allowsWorkspace(summary.workspaceId)
-        && (!params.workspaceId || summary.workspaceId === params.workspaceId));
-    return { sessions: items };
+        && allowed.has(summary.workspaceId)
+        && this.#policy.allowsWorkspace(summary.workspaceId));
+    // Old Servers do not request paging. Never send them an incomplete list.
+    return params.pageBytes === undefined ? { sessions: items }
+      : this.#listPager.first(items, requestId, [...allowed], params.pageBytes);
   }
 
   async create(params: SessionCreateParams): Promise<TransportEnvelope> {
@@ -806,6 +844,7 @@ export class HostSessionAdapter {
   }
 
   dispose(): void {
+    this.#listPager.dispose();
     for (const { controller } of this.#follows.values()) {
       controller.abort(protocolError('connector_stopped', 'Connector is stopping'));
     }
@@ -979,16 +1018,18 @@ export class HostSessionAdapter {
   }
 
   /**
-   * Listing is only a passive running-state hint. Its projection may be
-   * cached and stale, so it must never supply the history cut; `events()`
-   * resolves and returns the exact cursor when `throughSeq` is omitted.
+   * A transcript needs only this Session's passive running hint, not a global
+   * Session summary. DSH's list folds every live Session before Connector can
+   * filter workspaces, which can stall a transcript of an otherwise readable
+   * Session. The history cut still comes exclusively from `events()`.
    */
   async #sessionRunning(sessionId: string, signal: AbortSignal): Promise<boolean | undefined> {
+    if (!this.#controller.state) return undefined;
     try {
-      const listed = await this.#controller.list({}, signal);
-      return listed.items.find((item) => item.sessionId === sessionId)?.running;
+      const state = await this.#controller.state({ sessionId }, signal);
+      return typeof state.running === 'boolean' ? state.running : undefined;
     } catch (error) {
-      // A failed discovery must not break an otherwise readable transcript.
+      // A failed passive hint must not break an otherwise readable transcript.
       if (signal.aborted) throw error;
       return undefined;
     }

@@ -142,10 +142,26 @@ export class CommandHandler {
       };
     }
     try {
+      if (listTrace !== undefined && response.type === 'result') {
+        this.#diagnose(listTrace, `response_bytes value=${Buffer.byteLength(JSON.stringify(response))}`);
+      }
       this.#transport.send(response);
+      if (listTrace !== undefined) this.#diagnose(listTrace, 'send_queued');
     } catch (error) {
+      const sendCode = errorCode(error);
+      if (listTrace !== undefined) this.#diagnose(listTrace, `send_failed category=${listSendErrorCategory(error)}`);
+      // A read-only list may exceed the frame limit as more Sessions are
+      // authorized. Tell Server immediately rather than letting it wait for a
+      // result that the transport refused to send.
+      if (command.method === 'session.list' && sendCode === 'payload_too_large') {
+        this.#transport.send({
+          v: 1, type: 'error', requestId: command.requestId,
+          error: { code: 'payload_too_large', message: 'Session list exceeds the Connector frame limit', retryable: false },
+        });
+        return;
+      }
       // A lost response must not replace an already-completed Host outcome.
-      if (errorCode(error) !== 'connector_offline') throw error;
+      if (sendCode !== 'connector_offline') throw error;
     }
   }
 
@@ -296,6 +312,15 @@ function listErrorCategory(error: unknown): 'timeout' | 'cancelled' | 'request' 
     default: return 'host';
   }
 }
+function listSendErrorCategory(error: unknown): 'payload_too_large' | 'connector_backpressure' | 'connector_offline' | 'other' {
+  switch (errorCode(error)) {
+    case 'payload_too_large': return 'payload_too_large';
+    case 'connector_backpressure': return 'connector_backpressure';
+    case 'connector_offline': return 'connector_offline';
+    default: return 'other';
+  }
+}
+
 
 function isCommand(value: unknown): value is CommandMessage {
   return isRecord(value)

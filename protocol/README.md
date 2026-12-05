@@ -12,6 +12,12 @@
 Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DSH Host API 获得，不能通过读取 DSH 文件生成。事件持久游标与实时流坐标不能混用；`assistant.stream` 不携带持久 `seq`。
 
 当前 DSH Host `follow` 不接受 `afterSeq/cursor` 参数。外部 cursor 仅表示客户端恢复意图，Connector 必须重新获取 opening snapshot，再按 `(sessionId,seq)` 去重或通过 page 修复空洞。历史分页的 REST `cursor` 映射为排他的 `beforeSeq`，不是 `throughSeq`。
+## 大会话列表的 WSS 分页
+
+新版 Server 在 `session.list` 命令中显式携带 `pageBytes`（含整个 `result` 信封的字节上限，最多 56 KiB）与已经授权且排序的 `workspaceIds`，Connector 使用本机随机、不含会话数据的 `nextCursor` 将一份完整快照分帧；后续命令以 `pageCursor` 请求同一快照，保持 `workspaceIds/pageBytes` 不变。Server 对 mobile 和 Admin 分别逐页重验用户策略/桌面授权，并在收全所有页后才对外返回完整列表；任意过期、撤权、循环、错误帧、超限或取消都清空已取页面并返回设备 warning，不伪装成完整结果。旧 Connector 未提供 `nextCursor` 时按单帧结果处理；旧 Server 未显式传 `pageBytes` 时，Connector 必须返回完整单帧或小型 `payload_too_large` 错误，绝不只返回第一页。
+
+Connector 快照只留在内存，60 秒到期自动释放，最多 16 个/总计 8 MiB/每个 20,000 条且最多 128 页；单条摘要超过预算或快照容量已满时明确失败，不裁掉会话、标题或状态。移动请求总取页时限 21 秒，低于 App 的 25 秒列表超时；增大或放宽全局 WSS 帧大小不是本设计。分页 cursor 与历史事件 cursor、Host 保留的 `list.cursor` 均互不混用，不能作为权限凭据或记录到日志。
+
 
 ## 远程审批/提问 v1
 
