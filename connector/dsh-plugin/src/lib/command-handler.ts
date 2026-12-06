@@ -329,6 +329,7 @@ function listErrorCategory(error: unknown): 'timeout' | 'cancelled' | 'request' 
     default: return 'host';
   }
 }
+
 function listSendErrorCategory(error: unknown): 'payload_too_large' | 'connector_backpressure' | 'connector_offline' | 'other' {
   switch (errorCode(error)) {
     case 'payload_too_large': return 'payload_too_large';
