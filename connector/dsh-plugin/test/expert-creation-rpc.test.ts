@@ -67,6 +67,11 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
   assert.equal((listed.value as { items: unknown[] }).items.length, 1);
   const role = await readFile(join(root, 'dsh-connect', 'generated-experts', 'quality-mentor', 'agents', 'agent.md'), 'utf8');
   assert.equal(role, '# Role');
+  const large = await invoke(route, 'expert.creation.save', {
+    pluginJson: metadata.replace('quality-mentor', 'long-mentor'),
+    agentMd: '# ' + 'a'.repeat(64 * 1024 - 2),
+  }, 'owner');
+  assert.equal(large.ok, true, 'a valid 64 KiB role must fit its Owner RPC envelope');
   for (const endpoint of ['expert.draft.upsert', 'expert.personal.save', 'expert.draft.prepare',
     'expert.submission.submit', 'expert.catalog.list', 'expert.catalog.install', 'expert.local.list',
     'expert.session.prompt'] as const) {
