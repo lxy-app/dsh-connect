@@ -87,16 +87,17 @@ export function Hero() {
           <div className="eyebrow"><span className="pulse-dot" />为 DeepSeek Harness 打造</div>
           <h1>离开桌面，<br />继续把<span className="gradient-text">想法做成。</span></h1>
           <p className="hero-description">
-            DSH Connect 将桌面 DSH 会话安全延伸到手机。查看实时进展、发送下一条指令、处理关键审批——
+            DSH Connect 将桌面 DSH 会话安全延伸到手机与鸿蒙平板。查看实时进展、发送下一条指令、处理关键审批——
             <strong>不必远程控制整块屏幕，也能让任务继续向前。</strong>
           </p>
+          <a className="hero-update-link" href="#whats-new"><span>NEW</span>鸿蒙 Pad 横屏适配 · 回复操作与指令排队<Icon name="arrow" /></a>
           <div className="hero-actions">
             <a className="btn btn-primary" href={manualRoot}>
               开始使用<Icon name="arrowUp" />
             </a>
             <a className="btn btn-ghost" href="#workflow">看看它如何工作<Icon name="arrow" /></a>
           </div>
-          <div className="hero-assurance"><Icon name="lock" size={15} />桌面明确授权 · 手机分权访问 · Apache 2.0 开源</div>
+          <div className="hero-assurance"><Icon name="lock" size={15} />桌面明确授权 · 用户分权访问 · AGPL-3.0-only 开源</div>
         </div>
         <div className="hero-stage" aria-label="DSH Connect 移动端交互演示">
           <div className="stage-glow" /><div className="connection-ring" />

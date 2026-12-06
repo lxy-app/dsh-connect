@@ -24,6 +24,11 @@ const paths = {
   sliders: <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />,
   layers: <path d="m12 2 10 5-10 5L2 7l10-5Z M2 12l10 5 10-5M2 17l10 5 10-5" />,
   file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6M8 13h8M8 17h5" /></>,
+  tablet: <><rect x="2" y="4" width="20" height="16" rx="3" /><path d="M6 9v6" /></>,
+  copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>,
+  thumbUp: <><path d="M7 10v11H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3ZM7 19c3 2 6 2 9 1l3-7a2 2 0 0 0-2-3h-5l1-5a2 2 0 0 0-3-2l-3 7" /></>,
+  thumbDown: <><path d="M7 14V3H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3ZM7 5c3-2 6-2 9-1l3 7a2 2 0 0 1-2 3h-5l1 5a2 2 0 0 1-3 2l-3-7" /></>,
+  volume: <><path d="M11 5 6 9H3v6h3l5 4V5ZM15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12" /></>,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof paths;

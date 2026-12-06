@@ -5,6 +5,7 @@ export const GITHUB_URL = 'https://github.com/lxy-app/dsh-connect';
 export const ICON_URL = '/dsh-connect/images/icon.png';
 
 export const navItems = [
+  { href: '#whats-new', label: '近期更新', id: 'whats-new' },
   { href: '#features', label: '产品能力', id: 'features' },
   { href: '#workflow', label: '工作方式', id: 'workflow' },
   { href: '#security', label: '安全设计', id: 'security' },
@@ -42,12 +43,12 @@ export const workflowContent: Record<WorkflowKey, {
     label: '02 / Choose your grants',
     badge: '默认拒绝',
     nodes: [
-      { icon: 'phone', title: '手机申请', copy: '选择工作区与动作', active: false },
-      { icon: 'shield', title: '桌面确认', copy: 'Connector 明确批准', active: true },
-      { icon: 'lock', title: '最小授权', copy: '范围可随时撤销', active: false },
+      { icon: 'phone', title: '账号登录', copy: '验证用户与设备', active: false },
+      { icon: 'shield', title: '访问策略', copy: '分配桌面与动作', active: true },
+      { icon: 'lock', title: '桌面授权', copy: 'Connector 最终收敛', active: false },
     ],
-    notePrefix: '配对不等于授权。',
-    note: '查看、发送、取消和审批分别确认，权限变化立即收紧。',
+    notePrefix: '登录不等于授权。',
+    note: '用户策略与桌面开放范围共同生效，权限变化立即收紧。',
   },
   work: {
     label: '03 / Keep work moving',
@@ -64,8 +65,8 @@ export const workflowContent: Record<WorkflowKey, {
 
 export const workflowSteps: { key: WorkflowKey; number: string; name: string; copy: string }[] = [
   { key: 'connect', number: '01', name: '接入你的 DSH 桌面', copy: '通过一次性配对码连接 Server，在桌面确认设备指纹。' },
-  { key: 'grant', number: '02', name: '选择愿意开放的范围', copy: '按工作区与动作授权，不默认开放整台电脑。' },
-  { key: 'work', number: '03', name: '在手机上推进会话', copy: '查看、追问、取消或审批，状态清楚可见。' },
+  { key: 'grant', number: '02', name: '配置账号与桌面范围', copy: '按用户、工作区与动作授权，不默认开放整台电脑。' },
+  { key: 'work', number: '03', name: '在移动设备上推进会话', copy: '查看、追问、排队、取消或审批，状态清楚可见。' },
 ];
 
 export const faqs = [
@@ -74,8 +75,12 @@ export const faqs = [
     answer: '不是。它聚焦 DSH 会话的查看与推进，而不是远程控制整块屏幕。你可以查看消息、发送提示词、取消当前任务和处理一次性审批，但不会获得任意 Shell 或任意文件路径访问能力。',
   },
   {
-    question: '手机完成配对后，就能查看所有桌面会话吗？',
-    answer: '不能。手机配对只证明设备身份。桌面用户还需要通过 Connector 明确批准手机可访问的工作区与动作；撤销授权或吊销设备后，后续访问会被收紧。',
+    question: '支持哪些手机和平板？',
+    answer: '移动端覆盖 iOS、Android 与 HarmonyOS，共享同一套业务源码。HarmonyOS Pad 会按当前窗口宽度切换紧凑或展开布局，横屏可同屏查看导航、会话列表与详情；具体原生能力和真机验收范围以各移动端说明为准。',
+  },
+  {
+    question: '手机完成登录后，就能查看所有桌面会话吗？',
+    answer: '不能。登录只证明账号与设备身份。后端用户策略与桌面 Connector 开放范围共同决定可访问的桌面、工作区和动作；未配置策略时，默认没有任何桌面权限。',
   },
   {
     question: '桌面需要开放公网端口吗？',

@@ -11,6 +11,7 @@ import { markdownToPlainText } from '@/lib/markdown';
 import { copyReplyText } from '@/lib/clipboard';
 import { voiceControlAction } from '@/lib/voice-playback';
 import { useVoice } from '@/providers/voice-provider';
+import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
 import { ReplyActionBar } from '@shared/components/reply-action-bar';
 import {
   processGroupOpen,
@@ -20,8 +21,6 @@ import {
   type TurnProcessGroup,
 } from '@shared/lib/turn-grouping';
 import type { MobileMessage, MobileMessageFeedback, MobileMessageFeedbackRating } from '@shared/types/mobile';
-
-const COLLAPSE_CHARS = 700;
 
 /**
  * A turn has a passive status row, not a global fold. Process groups own their
@@ -55,13 +54,10 @@ export function TurnCard({
   onFeedback: (messageId: string, rating: MobileMessageFeedbackRating) => void;
 }) {
   const theme = useAppTheme();
-  const [expanded, setExpanded] = useState(false);
   const [groupOpen, setGroupOpen] = useState<Readonly<Record<string, boolean>>>({});
 
   const finalText = group.final?.text ?? '';
-  const collapsible = finalText.length > COLLAPSE_CHARS;
   const preview = useMemo(() => markdownToPlainText(finalText), [finalText]);
-  const renderedAsMarkdown = !collapsible || expanded;
   const playbackKey = `${playbackScope}:turn-${group.key}`;
   const { hydrated, playback, speak, pauseSpeaking, resumeSpeaking, stopSpeaking } = useVoice();
   const voiceAction = voiceControlAction(playback, playbackKey);
@@ -151,43 +147,36 @@ export function TurnCard({
       ) : null}
       {finalText || group.attachments.length > 0 ? (
         <View style={styles.final}>
-          {finalText ? (
-            renderedAsMarkdown ? (
+          <CollapsibleMessageBody
+            key={`${playbackScope}:turn-${group.key}:final-${group.final?.id ?? ''}`}
+            afterBody={
+              <>
+                <AttachmentGrid
+                  attachments={group.attachments}
+                  onOpen={(attachment) => openAttachment(attachment.attachmentId)}
+                />
+                {viewer !== null ? (
+                  <AttachmentViewer
+                    selection={viewer}
+                    auth={attachmentAuth}
+                    onClose={() => setViewer(null)}
+                  />
+                ) : null}
+              </>
+            }
+            streaming={running}
+            textLength={finalText.length}
+            colors={theme}
+          >
+            {finalText ? (
               <MarkdownText
                 text={finalText}
                 attachments={group.attachments}
                 attachmentAuth={attachmentAuth}
                 onOpenAttachment={openAttachment}
               />
-            ) : (
-              <Text style={[styles.finalText, { color: theme.text }]} numberOfLines={14}>
-                {preview}
-              </Text>
-            )
-          ) : null}
-          <AttachmentGrid
-            attachments={group.attachments}
-            onOpen={(attachment) => openAttachment(attachment.attachmentId)}
-          />
-          {viewer !== null ? (
-            <AttachmentViewer
-              selection={viewer}
-              auth={attachmentAuth}
-              onClose={() => setViewer(null)}
-            />
-          ) : null}
-          {collapsible ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={expanded ? '收起长消息' : '展开长消息'}
-              onPress={() => setExpanded((current) => !current)}
-              style={({ pressed }) => [styles.expand, pressed && styles.pressed]}
-            >
-              <Text style={[styles.expandText, { color: theme.accent }]}>
-                {expanded ? '收起' : `展开全文（${finalText.length} 字）`}
-              </Text>
-            </Pressable>
-          ) : null}
+            ) : null}
+          </CollapsibleMessageBody>
           {group.final && finalText ? (
             <ReplyActionBar
               copyText={finalText}
@@ -311,8 +300,5 @@ const styles = StyleSheet.create({
   live: { paddingTop: 2 },
   empty: { fontSize: Typography.body, paddingVertical: 4 },
   final: { paddingBottom: 2 },
-  finalText: { fontSize: Typography.reading, lineHeight: 24 },
-  expand: { alignSelf: 'flex-start', paddingVertical: 6 },
-  expandText: { fontSize: Typography.body, fontWeight: '600' },
   pressed: { opacity: 0.6 },
 });

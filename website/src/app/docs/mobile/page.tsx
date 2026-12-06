@@ -33,7 +33,7 @@ hdc install -r harmony/entry/build/default/outputs/default/entry-default-signed.
 npm start`}</code></pre>
       <p>确认 hdc 列出目标设备，安装 signed.hap 后在手机桌面打开 App。只有 unsigned.hap 时，检查签名文件并重新生成原生工程和构建。</p>
       <h2>首次打开与后续开发</h2>
-      <p>使用开发包时保持对应工程的 Metro 运行，手机和构建机处于互通的网络。再次开发时在同一目录运行 npm start；变更原生模块或权限后重新构建并安装。看到“连接 Server”后，按<a href="../">快速上手</a>扫描管理员提供的手机配对码。iOS / Android 也提供<a href="https://github.com/lxy-app/dsh-connect/blob/main/apps/mobile/README.md#eas-build可选">EAS 构建配置</a>。</p>
+      <p>使用开发包时保持对应工程的 Metro 运行，手机和构建机处于互通的网络。再次开发时在同一目录运行 npm start；变更原生模块或权限后重新构建并安装。看到登录页后，按<a href="../">快速上手</a>填写 Server 地址、用户邮箱和密码；手机端不需要扫码配对。iOS / Android 也提供<a href="https://github.com/lxy-app/dsh-connect/blob/main/apps/mobile/README.md#eas-build可选">EAS 构建配置</a>。</p>
     </article>
   );
 }

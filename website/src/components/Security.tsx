@@ -1,7 +1,7 @@
 import { Icon } from './Icon';
 
 const securityItems = [
-  { number: '01 / GRANT', icon: 'lock', title: '默认拒绝', copy: '查看、发送、取消、审批分别授权；手机配对本身不会获得桌面访问权限。' },
+  { number: '01 / GRANT', icon: 'lock', title: '默认拒绝', copy: '账号登录与桌面授权分离；用户策略和 Connector 开放范围共同决定可访问的桌面、工作区与动作。' },
   { number: '02 / SOURCE', icon: 'file', title: '事实留在 DSH', copy: 'DSH Session Log 是会话事实源。Server 不直接读取 DSH 内部文件，也不替代桌面执行 Agent。' },
   { number: '03 / NETWORK', icon: 'link', title: '桌面主动出站', copy: 'Connector 主动连接 Server，无需把 DSH 桌面端口暴露到公网。' },
   { number: '04 / APPROVAL', icon: 'shield', title: '审批失败关闭', copy: '只允许明确的一次性决定。超时、离线或协议异常不会被伪造成批准。' },
