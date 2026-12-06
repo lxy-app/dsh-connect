@@ -37,7 +37,11 @@ interface FakeResponse {
   end(body?: string): void;
 }
 
-function setup(handler: ConnectorRpcHandler = async (): Promise<RpcResult> => ({ ok: true, value: null })): RpcState {
+function setup(
+  handler: ConnectorRpcHandler = async (): Promise<RpcResult> => ({ ok: true, value: null }),
+  admit: (req: IncomingMessage) => PeerAdmission = (req) =>
+    (req as RpcRequest).admission ?? { peer: { principal: { kind: 'owner' } } },
+): RpcState {
   const state: RpcState = { disposed: false };
   const ctx: ConnectorHostContext = {
     webServer: {
@@ -47,9 +51,7 @@ function setup(handler: ConnectorRpcHandler = async (): Promise<RpcResult> => ({
       },
     },
     connection: {
-      admit(req) {
-        return (req as RpcRequest).admission ?? { peer: { principal: { kind: 'owner' } } };
-      },
+      admit,
     },
     effect(register) {
       const dispose = register();
@@ -118,6 +120,26 @@ test('Connection admission rejection is preserved', async () => {
   await state.route.handler(req, serverResponse(res));
   assert.equal(res.status, 401);
   assert.equal(res.body, 'unauthorized');
+});
+
+test('Host-admitted Peer bypasses connection admission', async () => {
+  // DSH 0.2.3 admits the route itself and passes the Peer. Re-admitting from
+  // this plugin scope throws there (Cordis service tracing), so the handler must
+  // use the Peer the Host already produced.
+  const state = setup(async (_endpoint, _payload, _signal, peer) => ({ ok: true, value: peer.principal.kind }), () => {
+    throw new Error('connection.admit must not run when the Host passes a Peer');
+  });
+  const res = response();
+  assert.ok(state.route);
+  await state.route.handler(
+    request(JSON.stringify({ type: 'client-request', rpcId: 'rpc-2', method: 'status.get' })),
+    serverResponse(res),
+    { principal: { kind: 'owner' } },
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(JSON.parse(res.body) as unknown, {
+    type: 'server-response', rpcId: 'rpc-2', result: { ok: true, value: 'owner' },
+  });
 });
 
 test('non-POST requests do not fall through to a static frontend', async () => {
