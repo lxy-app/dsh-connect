@@ -26,10 +26,22 @@ test('countdown uses absolute server deadline including resume and last ten seco
   assert.equal(remainingInteractionSeconds('not-a-date', at(45)), 0);
 });
 
-test('shared pending copy does not advertise a phone-exclusive handoff window', () => {
-  assert.match(interactionPendingText(45), /手机或桌面处理/);
-  assert.match(interactionPendingText(9), /即将到期/);
-  assert.match(interactionPendingText(0), /此卡已到期/);
+test('shared pending copy formats hours, minutes, seconds and status hints', () => {
+  const cases = [
+    [84_904, '剩余 23 小时 35 分 4 秒 · 可在手机或桌面处理'],
+    [3_661, '剩余 1 小时 1 分 1 秒 · 可在手机或桌面处理'],
+    [3_600, '剩余 1 小时 0 分 0 秒 · 可在手机或桌面处理'],
+    [61, '剩余 1 分 1 秒 · 可在手机或桌面处理'],
+    [60, '剩余 1 分 0 秒 · 可在手机或桌面处理'],
+    [59, '剩余 59 秒 · 可在手机或桌面处理'],
+    [11, '剩余 11 秒 · 可在手机或桌面处理'],
+    [10, '剩余 10 秒 · 即将到期'],
+    [1, '剩余 1 秒 · 即将到期'],
+    [0, '此卡已到期，请在桌面查看后续状态'],
+  ] as const;
+  for (const [seconds, expected] of cases) {
+    assert.equal(interactionPendingText(seconds), expected);
+  }
   assert.match(interactionFeedbackText('decided'), /其他设备处理/);
 });
 

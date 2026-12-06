@@ -16,10 +16,13 @@ const expiresAt = '2026-11-29T15:00:00.000Z';
 const at = (seconds: number) => Date.parse(expiresAt) - seconds * 1_000;
 const approval = { interactionId: 'int_test', kind: 'approval', expiresAt, title: '执行安全测试', toolName: 'bash' } as MobileInteraction;
 
-test('presentation counts down from the original absolute deadline with human-readable hours', () => {
-  assert.equal(interactionTimeLabel(expiresAt, at(86_394)), '剩余 23 小时 59 分');
-  assert.equal(interactionTimeLabel(expiresAt, at(3_661)), '剩余 1 小时 1 分');
+test('presentation counts down from the original absolute deadline with precise hours, minutes and seconds', () => {
+  assert.equal(interactionTimeLabel(expiresAt, at(86_394)), '剩余 23 小时 59 分 54 秒');
+  assert.equal(interactionTimeLabel(expiresAt, at(86_400)), '剩余 24 小时 0 分 0 秒');
+  assert.equal(interactionTimeLabel(expiresAt, at(3_661)), '剩余 1 小时 1 分 1 秒');
+  assert.equal(interactionTimeLabel(expiresAt, at(3_600)), '剩余 1 小时 0 分 0 秒');
   assert.equal(interactionTimeLabel(expiresAt, at(61)), '剩余 1 分 1 秒');
+  assert.equal(interactionTimeLabel(expiresAt, at(60)), '剩余 1 分 0 秒');
   assert.equal(interactionTimeLabel(expiresAt, at(10)), '剩余 10 秒');
   assert.equal(interactionTimeLabel(expiresAt, at(0)), '已到期');
   assert.equal(interactionTimeLabel('invalid', at(10)), '已到期');
