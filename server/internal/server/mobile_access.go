@@ -867,6 +867,10 @@ func (s *Server) handleConnectorRequest(ctx context.Context, connection *connect
 		return s.connectorUpdateGrants(ctx, connection.deviceID, request.Params)
 	case protocol.ConnectorMethodInteractionAudience:
 		return s.connectorInteractionAudience(ctx, connection.deviceID, request.Params)
+	case protocol.ConnectorMethodExpertSubmissionCreate:
+		return s.connectorExpertSubmissionCreate(ctx, connection.deviceID, request.RequestID, request.Params)
+	case protocol.ConnectorMethodExpertCatalogList, protocol.ConnectorMethodExpertCatalogGet:
+		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "legacy expert catalog is retired", false))
 	default:
 		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "unsupported Connector request method", false))
 	}

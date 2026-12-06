@@ -39,6 +39,8 @@ import { ChatIcon } from '@/components/chat-icon';
 import { AgentPresetBadge } from '@shared/components/agent-preset-badge';
 import { SessionHeader } from '@shared/components/session-header';
 import { useAgentPreset } from '@shared/hooks/use-agent-preset';
+import { useSessionExpert } from '@shared/hooks/use-session-expert';
+import { legacyExpertPromptBlocker } from '@shared/lib/legacy-expert-guard';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { useKeyboardInset } from '@/hooks/use-keyboard-inset';
@@ -70,6 +72,7 @@ import {
   getSessionQueue,
   updateSessionQueue,
   getSessionPreset,
+  getSessionExpert,
   MobileApiError,
   promptMobileSession,
   uploadMobileAttachment,
@@ -166,6 +169,13 @@ function ChatScreenContent() {
     [authorized],
   );
   const [presetState, refreshPreset] = useAgentPreset(sessionId, deviceId, workspaceId, fetchPreset);
+  const fetchExpert = useCallback(
+    (id: string, device: string, workspace: string) => authorized((serverUrl, token) =>
+      getSessionExpert(serverUrl, token, id, { deviceId: device, workspaceId: workspace }),
+    ),
+    [authorized],
+  );
+  const [expertState, refreshExpert] = useSessionExpert(sessionId, deviceId, workspaceId, fetchExpert);
   const {
     data: modelCatalog,
     loading: modelLoading,
@@ -428,7 +438,6 @@ function ChatScreenContent() {
     void refreshModel();
   }, [refreshModel]);
   const sessionInteractions = interactions.filter((item) => interactionBelongsToSession(item, { sessionId, deviceId, workspaceId }));
-
   const loadLatest = useCallback(
     async (mode: 'initial' | 'refresh' | 'silent' = 'silent') => {
       if (!sessionId || !deviceId || !workspaceId) {
@@ -442,6 +451,7 @@ function ChatScreenContent() {
       if (mode === 'refresh') {
         setRefreshing(true);
         refreshPreset();
+        void refreshExpert();
         void refreshQueue().catch(() => undefined);
       }
       try {
@@ -480,7 +490,7 @@ function ChatScreenContent() {
         setRefreshing(false);
       }
     },
-    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
+    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshExpert, refreshQueue],
   );
 
   useEffect(() => {
@@ -813,6 +823,15 @@ function ChatScreenContent() {
 
   const send = async () => {
     const text = draft.trim();
+    // Refresh the Host projection on every send. An old current/pending selection,
+    // an unknown Host state, or an unreadable projection must never become an
+    // ordinary prompt simply because the retired selector is no longer visible.
+    const projection = await refreshExpert();
+    const blocker = legacyExpertPromptBlocker(projection, true);
+    if (blocker) {
+      Alert.alert('旧专家会话只读', blocker);
+      return;
+    }
     if (submittingPrompt.current || !canSubmitPrompt(text, attachments) || sending || uploadingAttachments || !canPrompt || modelPending) return;
     // Use the post-upload snapshot: the original React state still contains
     // local/failed entries and none of the ids returned by these uploads.
@@ -834,11 +853,19 @@ function ChatScreenContent() {
       submittingPrompt.current = false;
       return;
     }
+    // Upload may have taken time: recheck immediately before the prompt request.
+    const latestProjection = await refreshExpert();
+    const latestBlocker = legacyExpertPromptBlocker(latestProjection, true);
+    if (latestBlocker) {
+      submittingPrompt.current = false;
+      Alert.alert('旧专家会话只读', latestBlocker);
+      return;
+    }
     const stagedIds = attachmentIds(stagedAttachments);
     const attachmentKey = JSON.stringify(stagedIds);
     const previous = promptAttempt.current;
-    const requestId = previous?.text === text && previous.attachments === attachmentKey
-      ? previous.requestId : createRequestId('mpr');
+    const sameAttempt = previous?.text === text && previous.attachments === attachmentKey;
+    const requestId = sameAttempt ? previous.requestId : createRequestId('mpr');
     promptAttempt.current = { text, attachments: attachmentKey, requestId };
     const afterSeq = (transcript?.messages ?? []).reduce(
       (highest, message) => Math.max(highest, message.seq),
@@ -866,15 +893,13 @@ function ChatScreenContent() {
     });
     if (!running) stickToBottom.current = true;
     try {
-      await authorized((serverUrl, token) =>
-        promptMobileSession(serverUrl, token, sessionId, {
-          requestId,
-          deviceId,
-          workspaceId,
-          text,
-          ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
-        }),
-      );
+      await authorized((serverUrl, token) => promptMobileSession(serverUrl, token, sessionId, {
+        requestId,
+        deviceId,
+        workspaceId,
+        text,
+        ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
+      }));
       promptAttempt.current = null;
       const queueItems = await refreshQueue().catch(() => null);
       if (queueItems?.some((item) => item.requestId === requestId)) {
@@ -896,7 +921,9 @@ function ChatScreenContent() {
       // A definite refusal permits a corrected submission, while an unknown
       // result must retain the original requestId for this draft.
       if (cause instanceof MobileApiError && cause.status >= 400 && cause.status < 500
-        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code)) promptAttempt.current = null;
+        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code)) {
+        promptAttempt.current = null;
+      }
       setDraft(text);
       setAttachments(stagedAttachments);
       Alert.alert('发送失败', describeMobileApiError(cause));
@@ -1121,6 +1148,7 @@ function ChatScreenContent() {
     stickToBottom.current = false;
     scrollRef.current?.scrollTo({ y: Math.max(0, offset - 8), animated: true });
   };
+  const legacyExpertWarning = legacyExpertPromptBlocker(expertState.expert, expertState.loaded);
   const voiceActive = voiceMode && (voicePreparing || voiceListening || voiceStopping);
   const queueInset = !voiceActive && queue.items.length > 0 ? queueHeight : 0;
   const showSend =
@@ -1385,6 +1413,9 @@ function ChatScreenContent() {
                 ))}
               </View>
             </View>
+          ) : null}
+          {legacyExpertWarning ? (
+            <Text accessibilityRole="alert" style={[styles.attachmentFailure, { color: theme.warning }]}>{legacyExpertWarning}</Text>
           ) : null}
           {voiceActive ? null : (
             <AttachmentDraftBar

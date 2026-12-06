@@ -23,6 +23,8 @@ func (s *Server) adminRoutes(mux chi.Router) {
 			routeGET(r, "/sessions", s.handleAdminSessions)
 			routeGET(r, "/interactions", s.handleAdminInteractions)
 			routeGET(r, "/approval-policy", s.handleAdminApprovalPolicy)
+			routeGET(r, "/experts/submissions", s.handleAdminExpertSubmissions)
+			routeGET(r, "/experts/submissions/{releaseId}", s.handleAdminExpertSubmission)
 			routeGET(r, "/users", s.handleAdminUsers)
 			routeGET(r, "/users/{userId}/access-preview", s.handleAdminAccessPreview)
 			routeGET(r, "/policies", s.handleAdminAccessPolicies)
@@ -35,6 +37,9 @@ func (s *Server) adminRoutes(mux chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireRole(store.RoleOwner, store.RoleAdmin))
 			routePATCH(r, "/approval-policy", s.handleAdminUpdateApprovalPolicy)
+			routePOST(r, "/experts/submissions/{releaseId}/approve", s.handleAdminApproveExpertSubmission)
+			routePOST(r, "/experts/submissions/{releaseId}/reject", s.handleAdminRejectExpertSubmission)
+			routePOST(r, "/experts/versions/{releaseId}/withdraw", s.handleAdminWithdrawExpertVersion)
 			routeGET(r, "/settings", s.handleAdminSettings)
 			routePOST(r, "/users", s.handleAdminCreateUser)
 			routePATCH(r, "/users/{userId}", s.handleAdminUpdateUser)

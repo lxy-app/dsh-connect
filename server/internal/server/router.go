@@ -58,10 +58,13 @@ func (r *Router) Execute(ctx context.Context, method, deviceID, requestID string
 		return nil, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not read command idempotency state", true))
 	}
 	if found {
-		r.mu.Unlock()
 		if record.Method != method || record.DeviceID != deviceID || record.RequestHash != requestHash {
+			r.mu.Unlock()
 			return nil, errorPtr(protocol.NewError(protocol.CodeIdempotencyConflict, "requestId was already used with different command input", false))
 		}
+		// Retired expert prompts replay the original durable outcome, including
+		// outcome_unknown: recovery must never submit another command.
+		r.mu.Unlock()
 		return record.Result, record.Error
 	}
 	if existing, ok := r.flights[requestID]; ok {
@@ -70,6 +73,10 @@ func (r *Router) Execute(ctx context.Context, method, deviceID, requestID string
 			return nil, errorPtr(protocol.NewError(protocol.CodeIdempotencyConflict, "requestId is in flight with different command input", false))
 		}
 		return waitForFlight(ctx, existing)
+	}
+	if method == protocol.MethodSessionExpertPrompt {
+		r.mu.Unlock()
+		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "legacy expert prompt is retired", false))
 	}
 	current := &flight{method: method, deviceID: deviceID, requestHash: requestHash, done: make(chan struct{})}
 	r.flights[requestID] = current
@@ -174,7 +181,7 @@ func (r *Router) executeDirect(ctx context.Context, method, deviceID, requestID 
 
 func isDurableIdempotentMethod(method string) bool {
 	switch method {
-	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate:
+	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionExpertPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate:
 		return true
 	default:
 		return false
@@ -183,9 +190,10 @@ func isDurableIdempotentMethod(method string) bool {
 
 func requiredScope(method string) (string, bool) {
 	switch method {
-	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet, protocol.MethodSessionQueueList:
+	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet, protocol.MethodSessionQueueList,
+		protocol.MethodExpertLocalList, protocol.MethodSessionExpertGet:
 		return "read", true
-	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate,
+	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionExpertPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate,
 		protocol.MethodSessionFeedbackList, protocol.MethodSessionFeedbackPut, protocol.MethodSessionFeedbackDelete:
 		return "prompt", true
 	case protocol.MethodSessionCancel:

@@ -2,11 +2,78 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
+test('generated expert dialog inserts a short semantic chip with revision-bound slash serialization', async () => {
+  const [client, host] = await Promise.all([
+    readFile(new URL('../../src/client.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/index.ts', import.meta.url), 'utf8'),
+  ]);
+  const chooser = client.split('function GeneratedExpertQuickPick(')[1]?.split('function ExpertRecovery(')[0];
+  assert.ok(chooser);
+  assert.match(chooser, /expert\.creation\.list/);
+  assert.match(chooser, /expert\.creation\.get/);
+  assert.match(chooser, /inputActions\.captureInsertion\(\)/);
+  assert.match(chooser, /slash\/input-insert-reference/);
+  assert.match(chooser, /GENERATED_EXPERT_SENTINEL/);
+  assert.match(chooser, /dialogRef\.current\?\.showModal\(\)/);
+  assert.match(chooser, /dsc-generated-dialog-risk-\$\{sessionId\}/);
+  assert.match(chooser, /slash\/input-insert-text/);
+  assert.match(chooser, /focusComposerOnClose\.current = true/);
+  assert.match(chooser, /newExpertSearch/);
+  assert.match(client, /newExpertButton: '＋ 专家'/);
+  assert.match(client, /newExpertSelected: '专家 · \{name\}'/);
+  assert.doesNotMatch(client, /newExpertButton: '＋ 专家（本条）'/);
+  assert.match(chooser, /inputActions\.persistDraft\(\)/);
+  assert.match(client, /return `\/dshc-expert-\$\{name\}-\$\{revision\.slice\(0, 12\)\}`/);
+  assert.match(client, /clipboardText\(\) \{ return GENERATED_EXPERT_SENTINEL; \}/);
+  assert.doesNotMatch(chooser, /inputActions\.insertText\(|h\('select'/);
+  assert.doesNotMatch(chooser, /inputActions\.submit\(|expert\.session\.prompt|onClick: .*send/);
+  assert.match(client, /id: 'dsh-connect-generated-expert-picker'/);
+  assert.match(host, /GeneratedExpertSkillProvider/);
+  assert.match(host, /generatedExpertPromptAllowed/);
+});
+
+test('AI expert creation previews editable files and never uses legacy installation', async () => {
+  const [client, host] = await Promise.all([
+    readFile(new URL('../../src/client.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/index.ts', import.meta.url), 'utf8'),
+  ]);
+  const manager = client.split('function ExpertCreationManager(')[1]?.split('function Connector(')[0];
+  assert.ok(manager);
+  for (const method of ['expert.creation.start', 'expert.creation.status', 'expert.creation.save', 'expert.creation.list',
+    'expert.creation.get', 'expert.creation.update']) {
+    assert.ok(manager.includes(method), `missing creation flow: ${method}`);
+    assert.ok(host.includes(`case '${method}'`), `missing Owner RPC: ${method}`);
+  }
+  assert.match(manager, /expectedRevision: editing\.revision/);
+  assert.match(manager, /creationEdit/);
+  assert.match(client, /CREATION_PENDING_KEY/);
+  assert.match(client, /persistCreationResume\(\)/);
+  assert.match(manager, /creationJson/);
+  assert.match(manager, /creationMarkdown/);
+  assert.match(manager, /creationIntro/);
+  assert.match(client, /生成过程会创建可留在会话历史中的独立会话/);
+  assert.doesNotMatch(manager, /expert\.personal\.save|expert\.submission\.submit|expert\.session\.prompt|expert\.catalog\.install/);
+  assert.doesNotMatch(manager, /ExpertPicker|inputTriggers\.registerSource/);
+});
+
+test('legacy expert Host command is absent while new generated Skill remains registered', async () => {
+  const [legacy, host, client] = await Promise.all([
+    readFile(new URL('../../dist/lib/experts/runtime.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/index.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/client.js', import.meta.url), 'utf8'),
+  ]);
+  assert.doesNotMatch(legacy, /name: EXPERT_COMMAND/);
+  assert.match(host, /GeneratedExpertSkillProvider/);
+  assert.match(client, /dsh-connect-generated-expert-ref/);
+  assert.match(client, /isRetiredNamespace/);
+});
+
 test('Client bundle is a classic script accepted by the DSH module loader', async () => {
   const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
   assert.match(source, /window\.__ModuleLoader__\.load\(/);
   assert.doesNotMatch(source, /^\s*(?:export|import)\b/m);
 });
+
 test('Owner panel renders only bounded hashed session-list diagnostics', async () => {
   const [client, host, runtime] = await Promise.all([
     readFile(new URL('../../dist/client.js', import.meta.url), 'utf8'),
@@ -19,7 +86,6 @@ test('Owner panel renders only bounded hashed session-list diagnostics', async (
   assert.match(host, /sessionListDiagnostics: runtime\?\.sessionListDiagnostics\(\) \?\? \[\]/);
   assert.match(runtime, /this\.#sessionListDiagnostics\.record\(message\)/);
 });
-
 
 test('Desktop panel uses silver-white brand tokens with contrasting foregrounds', async () => {
   const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
@@ -152,6 +218,41 @@ test('Session dock registers a list entry and filters one Host session before re
   assert.match(dock, /seconds === 0 \? t\('pendingExpired'\)/);
   assert.match(dock, /busy\?\.id === item\.interactionId \? t\('deciding'\)/);
   assert.match(dock, /decisionUnconfirmed/);
+});
+
+test('retired Expert menu UI preserves frozen backups and blocks legacy commands', async () => {
+  const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
+  assert.match(source, /name: 'conversation\.input\.dock', id: 'dsh-connect-expert-recovery'/);
+  assert.match(source, /name: 'conversation\.input\.left', id: 'dsh-connect-expert-warning'/);
+  assert.match(source, /inputTriggers\.registerSource\(sourceFor\(t\)\)/);
+  assert.match(source, /token === '\/expert'/);
+  assert.match(source, /旧专家指令已退役/);
+  assert.match(source, /await requireFreshSession\(\)/);
+  assert.match(source, /newExpertOldSession/);
+  assert.match(source, /legacyExpertAttachments/);
+  assert.match(source, /freezeState\(sessionId\)/);
+  assert.match(source, /expert\.session\.reconcile/);
+  assert.doesNotMatch(source, /function ExpertManager\(|function privateClaim\(/);
+  assert.doesNotMatch(source, /'expert\.personal\.save'|'expert\.submission\.submit'/);
+});
+
+test('retired Expert warning explains historical risk and frozen request recovery', async () => {
+  const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
+  assert.match(source, /expert\.session\.get/);
+  assert.match(source, /projection\.pending \?\? projection\.current/);
+  assert.match(source, /projection\.native\?\.unknown/);
+  assert.match(source, /role: 'status'/);
+  assert.match(source, /插件完全缺席或浏览器 Client 半加载时可能误发/);
+  assert.match(source, /wholly absent plugin or half-loaded browser Client may misroute messages/);
+  assert.match(source, /请勿在此发送，如需普通助手请新建会话/);
+  assert.match(source, /Do not send here; start a new session/);
+  assert.match(source, /expertFrozenBackup/);
+  assert.doesNotMatch(source, /\.dsc-expert-overlay\{/);
+});
+
+test('Connector no longer polls retired expert catalog on reconnect', async () => {
+  const source = await readFile(new URL('../../dist/lib/runtime.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /#startCatalogSync|syncInstalledExpertCatalog|callExpertServer/);
 });
 
 test('Background status polling does not erase authorization errors', async () => {

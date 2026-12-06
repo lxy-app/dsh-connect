@@ -14,6 +14,8 @@ import { SessionListDiagnostics } from './session-list-diagnostics.js';
 import { protocolError } from './request-cache.js';
 import { ConnectorTransport } from './transport.js';
 import { WorkspacePolicy } from './workspace-policy.js';
+import type { ExpertRuntime } from './experts/runtime.js';
+import { ExpertConnectorCommands } from './experts/connector.js';
 
 export interface ConnectorRuntimeOptions {
   readonly ctx: RuntimeHostContext;
@@ -21,6 +23,7 @@ export interface ConnectorRuntimeOptions {
   readonly serverUrl: string;
   readonly connectorVersion: string;
   readonly logger?: Logger;
+  readonly experts?: ExpertRuntime;
 }
 
 /** Composes pairing, Host adaptation and the single outbound connection. */
@@ -29,6 +32,7 @@ export class ConnectorRuntime extends EventEmitter {
   readonly #store: FileStateStore;
   readonly #logger: Logger;
   readonly #serverUrl: string;
+  readonly #experts: ExpertRuntime | undefined;
   readonly #transport: ConnectorTransport;
   readonly #pairing: PairingController;
   readonly #sessionListDiagnostics = new SessionListDiagnostics();
@@ -42,12 +46,13 @@ export class ConnectorRuntime extends EventEmitter {
     timer: NodeJS.Timeout;
   }>();
 
-  constructor({ ctx, store, serverUrl, connectorVersion, logger = console }: ConnectorRuntimeOptions) {
+  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, experts }: ConnectorRuntimeOptions) {
     super();
     this.#ctx = ctx;
     this.#store = store;
     this.#logger = logger;
     this.#serverUrl = serverUrl;
+    this.#experts = experts;
     this.#transport = new ConnectorTransport({
       serverUrl,
       getDeviceToken: () => store.get('deviceToken'),
@@ -338,6 +343,8 @@ export class ConnectorRuntime extends EventEmitter {
         uploads: this.#ctx.fileUploads,
         downloads: ({ attachmentId, signal }) => this.#downloadAttachment(attachmentId, signal),
       },
+      ...(this.#experts ? { assertOrdinaryPromptAllowed: (sessionId: string, workspaceId: string, signal: AbortSignal) =>
+        this.#experts!.assertOrdinaryPromptAllowed(sessionId, workspaceId, signal) } : {}),
     });
     this.#interactions = new InteractionBridge({
       ctx: this.#ctx,
@@ -350,9 +357,13 @@ export class ConnectorRuntime extends EventEmitter {
       graceMs: interactionGraceMs(),
     });
     this.#interactions.attach();
+    const expertCommands = this.#experts
+      ? new ExpertConnectorCommands(this.#experts, this.#policy, this.#ctx.workspaceRegistry, this.#host)
+      : undefined;
     this.#commands = new CommandHandler({
       transport: this.#transport,
       host: this.#host,
+      ...(expertCommands ? { experts: expertCommands } : {}),
       interactions: this.#interactions,
       logger: { info: (message: string) => {
         this.#sessionListDiagnostics.record(message);

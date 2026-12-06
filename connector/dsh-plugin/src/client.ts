@@ -2,6 +2,8 @@ import type * as ReactTypes from 'react';
 import type {
   ConnectorScope,
   ConnectorStatus,
+  ExpertRefV1,
+  SessionExpertGetResult,
   PublicChallenge,
   WorkspaceGrant,
   WorkspaceInfo,
@@ -35,7 +37,58 @@ interface RpcFailure {
   readonly error: { readonly code: string; readonly message: string };
 }
 
+interface CandidateClaim {
+  readonly name: string; readonly token: string; readonly hint?: string; readonly attachments?: boolean;
+  submit(args: string, scope: unknown, attachments: readonly unknown[]): Promise<{ kind: 'success' | 'error'; text?: string }>;
+}
+interface CandidateSource {
+  readonly name: string; readonly trigger: '/'; readonly order: number;
+  candidates(session: { sessionId: string }, request: { query: string }): Promise<readonly { name: string; label: string }[]>;
+  onPick(pick: { candidate: { name: string }; session: { sessionId: string } }): { claim: CandidateClaim };
+  matchSpace(session: { sessionId: string }, token: string): { claim: CandidateClaim } | undefined;
+  matchEnter(session: { sessionId: string }, line: string, signal: AbortSignal,
+    envelope: { attachments: number }): Promise<{ claim: CandidateClaim } | undefined>;
+  matchClaim(session: { sessionId: string }, token: string, signal: AbortSignal): Promise<CandidateClaim | undefined>;
+}
+interface CandidateOccurrence {
+  readonly source?: string;
+  readonly ref?: string;
+  readonly offset?: number;
+  readonly length?: number;
+}
+interface CandidateInput {
+  readonly draft: string; readonly draftRev: number; readonly phase: string;
+  readonly claim?: { readonly token: string };
+  readonly attachmentIds: readonly string[]; readonly occurrences: readonly CandidateOccurrence[];
+}
+interface ExpertReferenceInsert {
+  readonly source: string;
+  readonly ref: string;
+  readonly label: string;
+  readonly appearance?: 'file' | 'folder' | 'session';
+  readonly clipboardText: string;
+}
+interface ExpertReferenceSource {
+  readonly name: string;
+  readonly trigger: '@';
+  candidates(session: { sessionId: string }, request: { query: string }): Promise<readonly []>;
+  onPick(): undefined;
+  readonly codec: { clipboardText(ref: string): string; serialize(ref: string, signal: AbortSignal): Promise<string> };
+}
+interface NewExpertInputActions {
+  captureInsertion(): { start: number; end: number; draftRev: number };
+  persistDraft(): void;
+}
+interface CandidateDraftSnapshot {
+  readonly text: string; readonly references: readonly unknown[];
+  readonly quotes?: readonly unknown[]; readonly command?: { readonly token: string };
+}
 interface ClientContext {
+  readonly conversation: { readonly input: { for(scope: unknown): { state: { getSnapshot(): CandidateInput };
+    focus(): void; readonly draftSnapshot?: CandidateDraftSnapshot } } };
+  readonly inputTriggers: { registerSource(source: CandidateSource | ExpertReferenceSource): Disposable };
+  readonly sessions: { scope(sessionId: string): { bail(scope: unknown, event: string, request: unknown): boolean | undefined } | undefined;
+    sessionOf(scope: unknown): { sessionId: string } | undefined };
   readonly connection: {
     readonly rpc: {
       call(channel: string, endpoint: string, payload: unknown, signal: AbortSignal): Promise<RpcSuccess | RpcFailure>;
@@ -79,12 +132,301 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useRef, useState } = React;
     const NS = 'dsh-connect';
     const PANEL = 'dsh-connect';
+    const CREATION_PENDING_KEY = 'dsh-connect:expert-creation:pending';
+    const creationResume = (() => {
+      try {
+        const value: unknown = JSON.parse(localStorage.getItem(CREATION_PENDING_KEY) ?? 'null');
+        if (value && typeof value === 'object' && 'jobId' in value && 'requestId' in value
+          && typeof value.jobId === 'string' && typeof value.requestId === 'string'
+          && /^expert-generation-expertcreate_[0-9a-f-]{36}$/.test(value.jobId)
+          && /^expertcreate_[0-9a-f-]{36}$/.test(value.requestId)) {
+          return { jobId: value.jobId, requestId: value.requestId };
+        }
+      } catch { /* Storage is optional; the Host Session still prevents silent duplicate generation. */ }
+      return { jobId: '', requestId: '' };
+    })();
+    const creationDraft: { description: string; pluginJson: string; agentMd: string;
+      editing: { name: string; revision: string } | null } = {
+      description: '', pluginJson: '', agentMd: '', editing: null,
+    };
+    const persistCreationResume = (): void => {
+      try {
+        if (creationResume.jobId) localStorage.setItem(CREATION_PENDING_KEY, JSON.stringify(creationResume));
+        else localStorage.removeItem(CREATION_PENDING_KEY);
+      } catch { /* Retain the in-memory request identity while this Client module lives. */ }
+    };
     // Single source for action order and labels; the pairing screen and the
     // post-pairing grant editor must offer exactly the same vocabulary.
     const SCOPE_OPTIONS: ReadonlyArray<readonly [ConnectorScope, string]> = [
       ['read', 'read'], ['prompt', 'prompt'], ['approve', 'approve'], ['cancel', 'cancelRun'],
     ];
     const scopeLabel = (t: Translate, scope: ConnectorScope): string => t(scope === 'cancel' ? 'cancelRun' : scope);
+
+    // Private alias, scoped to this Client source; never register it in the Host command catalog.
+    const SOURCE = 'dsh-connect-private-expert';
+    const GENERATED_EXPERT_SOURCE = 'dsh-connect-generated-expert-ref';
+    const GENERATED_EXPERT_SENTINEL = '/dshc-expert-invalid';
+    const generatedExpertRef = (name: string, revision: string): string => `${name}@${revision}`;
+    function generatedExpertReferenceSource(ctx: ClientContext): ExpertReferenceSource {
+      return { name: GENERATED_EXPERT_SOURCE, trigger: '@',
+        async candidates() { return []; }, onPick() { return undefined; },
+        codec: {
+          clipboardText() { return GENERATED_EXPERT_SENTINEL; },
+          async serialize(ref, signal) {
+            if (signal.aborted) throw new Error('Expert reference serialization cancelled');
+            const match = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)@([a-f0-9]{64})$/.exec(ref);
+            if (!match || match[1]!.length > 64) throw new Error('Invalid expert reference');
+            const name = match[1]!; const revision = match[2]!;
+            const detail = await call<{ revision: string }>(ctx, 'expert.creation.get', { name });
+            if (signal.aborted || detail.revision !== revision) throw new Error('Expert version has changed; draft retained');
+            return `/dshc-expert-${name}-${revision.slice(0, 12)}`;
+          },
+        },
+      };
+    }
+    type FrozenPrompt = { requestId: string; ref: ExpertRefV1 | null; text: string; token: string };
+    const freezePrefix = (sessionId: string): string => `dsh-connect-candidate:unknown:${sessionId}:`;
+    const frozenKey = (sessionId: string, requestId: string): string => `${freezePrefix(sessionId)}${requestId}`;
+    const validToken = (token: string): boolean => /^\/dsc-expert-[a-f0-9]{32}$/.test(token);
+    const freezeState = (sessionId: string): { records: FrozenPrompt[]; uncertain: boolean } => {
+      const records: FrozenPrompt[] = [];
+      let uncertain = false;
+      try {
+        const prefix = freezePrefix(sessionId);
+        const legacy = localStorage.getItem(prefix.slice(0, -1));
+        if (legacy !== null) {
+          try {
+            const previous = JSON.parse(legacy) as FrozenPrompt;
+            if (previous && typeof previous.requestId === 'string' && typeof previous.text === 'string') records.push(previous);
+          } catch { /* Corrupt legacy backup still locks this Session. */ }
+          return { records, uncertain: true };
+        }
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key === null || !key.startsWith(prefix)) continue;
+          let value: FrozenPrompt | null;
+          try { value = JSON.parse(localStorage.getItem(key) ?? 'null') as FrozenPrompt | null; }
+          catch { uncertain = true; continue; }
+          if (!value || typeof value.requestId !== 'string' || value.requestId.length === 0
+            || key !== frozenKey(sessionId, value.requestId) || !validToken(value.token)
+            || typeof value.text !== 'string' || value.text.length === 0) {
+            uncertain = true; continue;
+          }
+          records.push(value);
+        }
+        return { records, uncertain };
+      } catch { return { records, uncertain: true }; }
+    };
+    function invalidPrivateClaim(token: string, t: Translate): CandidateClaim {
+      return { name: 'dsc-expert-retired', token: `${token} `, attachments: false,
+        async submit() { return { kind: 'error', text: t('legacyExpertRetired') }; } };
+    }
+    function sourceFor(t: Translate): CandidateSource {
+      const resolve = (token: string): { claim: CandidateClaim } => ({ claim: invalidPrivateClaim(token, t) });
+      const isRetiredNamespace = (token: string): boolean => token.startsWith('/dsc-expert') || token === '/expert';
+      return { name: SOURCE, trigger: '/', order: -100,
+        async candidates() { return []; },
+        onPick(pick) { return resolve(pick.candidate.name); },
+        matchSpace(_session, token) { return isRetiredNamespace(token) ? resolve(token) : undefined; },
+        async matchEnter(_session, line, _signal, envelope) {
+          const token = line.split(/\s/, 1)[0] ?? line;
+          if (!isRetiredNamespace(token)) return undefined;
+          if (envelope.attachments) throw new Error(t('legacyExpertAttachments'));
+          return resolve(token);
+        },
+        async matchClaim(_session, token) { return isRetiredNamespace(token) ? invalidPrivateClaim(token, t) : undefined; },
+      };
+    }
+
+    /** A one-message insertion control, not a persistent session role switch. */
+    function GeneratedExpertQuickPick({ ctx, t, sessionId, useInput, inputActions }: ConnectorProps & {
+      readonly sessionId: string;
+      readonly useInput: <T>(select: (state: CandidateInput) => T) => T;
+      readonly inputActions: NewExpertInputActions;
+    }): ReactTypes.ReactElement {
+      const input = useInput((state) => state);
+      const [open, setOpen] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const [loadFailed, setLoadFailed] = useState(false);
+      const [error, setError] = useState('');
+      const [notice, setNotice] = useState('');
+      const [items, setItems] = useState<readonly { name: string; displayName: string;
+        description: string; profession: string }[]>([]);
+      const [query, setQuery] = useState('');
+      const [selected, setSelected] = useState('');
+      const dialogRef = useRef<HTMLDialogElement | null>(null);
+      const triggerRef = useRef<HTMLButtonElement | null>(null);
+      const searchRef = useRef<HTMLInputElement | null>(null);
+      const insertion = useRef<{ start: number; end: number; draftRev: number } | null>(null);
+      const focusComposerOnClose = useRef(false);
+      const existingChip = input.occurrences.length === 1 && input.occurrences[0]?.source === GENERATED_EXPERT_SOURCE
+        && input.occurrences[0]?.offset === 0 && input.draft.startsWith(GENERATED_EXPERT_SENTINEL)
+        ? input.occurrences[0] : null;
+      const eligible = input.phase === 'plain' && input.attachmentIds.length === 0
+        && (input.occurrences.length === 0 || existingChip !== null)
+        && (existingChip !== null || !input.draft.trimStart().startsWith('/'));
+      const requireFreshSession = async (): Promise<void> => {
+        const state = await call<SessionExpertGetResult>(ctx, 'expert.session.get', { sessionId });
+        if (state.status !== 'ready' || state.current || state.pending || state.pendingClear
+          || state.native?.unknown || state.native?.required || state.native?.selected) {
+          throw new Error(t('newExpertOldSession'));
+        }
+      };
+      const load = async (): Promise<void> => {
+        if (!eligible) { setError(t('newExpertOnlyBlank')); return; }
+        try { await requireFreshSession(); }
+        catch { setError(t('newExpertOldSession')); return; }
+        const captured = inputActions.captureInsertion();
+        if (captured.draftRev !== input.draftRev) { setError(t('newExpertChanged')); return; }
+        insertion.current = { start: 0, end: existingChip ? 1 : 0, draftRev: captured.draftRev };
+        setError(''); setNotice(''); setQuery(''); setSelected(''); setLoadFailed(false); setOpen(true); setBusy(true);
+        focusComposerOnClose.current = false;
+        try { dialogRef.current?.showModal(); searchRef.current?.focus(); }
+        catch (reason) { setOpen(false); setBusy(false); setError(describeError(reason)); return; }
+        try {
+          const result = await call<{ items: readonly { name: string; displayName: string;
+            description: string; profession: string }[]; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {});
+          setItems(result.items);
+          if (result.unavailable.length) setError(t('newExpertUnavailable').replace('{count}', String(result.unavailable.length)));
+        } catch (reason) { setLoadFailed(true); setError(describeError(reason)); setItems([]); }
+        finally { setBusy(false); }
+      };
+      const choose = async (name: string): Promise<void> => {
+        if (!name || busy || !dialogRef.current?.open) return;
+        if (!eligible) { setError(t('newExpertOnlyBlank')); return; }
+        setBusy(true); setError('');
+        try {
+          await requireFreshSession();
+          if (!items.some((item) => item.name === name)) throw new Error(t('newExpertChanged'));
+          const detail = await call<{ revision: string }>(ctx, 'expert.creation.get', { name });
+          if (!/^[a-f0-9]{64}$/.test(detail.revision) || !/^[a-z][a-z0-9-]{0,63}$/.test(name)) {
+            throw new Error(t('newExpertChanged'));
+          }
+          if (!dialogRef.current?.open || !insertion.current) throw new Error(t('newExpertChanged'));
+          const scope = ctx.sessions.scope(sessionId);
+          if (!scope || ctx.sessions.sessionOf(scope)?.sessionId !== sessionId) throw new Error(t('newExpertChanged'));
+          const shell = ctx.conversation.input.for(scope);
+          const live = shell.state.getSnapshot();
+          const semantic = shell.draftSnapshot;
+          if (live.phase !== 'plain' || live.attachmentIds.length || live.occurrences.length > 1
+            || (live.occurrences.length === 1 && (live.occurrences[0]?.source !== GENERATED_EXPERT_SOURCE
+              || live.occurrences[0]?.offset !== 0 || !live.draft.startsWith(GENERATED_EXPERT_SENTINEL)))
+            || (live.occurrences.length === 0 && live.draft.trimStart().startsWith('/'))
+            || semantic?.quotes?.length || semantic?.command) {
+            throw new Error(t('newExpertOnlyBlank'));
+          }
+          const span = insertion.current;
+          if (!span || span.start !== 0 || span.end !== live.occurrences.length || span.draftRev !== live.draftRev) {
+            throw new Error(t('newExpertOnlyBlank'));
+          }
+          const reference: ExpertReferenceInsert = { source: GENERATED_EXPERT_SOURCE,
+            ref: generatedExpertRef(name, detail.revision), label: t('newExpertSelected').replace('{name}', items.find((item) => item.name === name)?.displayName ?? name),
+            appearance: 'session', clipboardText: GENERATED_EXPERT_SENTINEL };
+          if (!scope.bail(scope, 'slash/input-insert-reference', { reference, span })) throw new Error(t('newExpertChanged'));
+          inputActions.persistDraft();
+          insertion.current = null;
+          focusComposerOnClose.current = true;
+          closeDialog();
+          setOpen(false); setNotice(t('newExpertInserted'));
+        } catch (reason) { setError(describeError(reason)); }
+        finally { setBusy(false); }
+      };
+      const closeDialog = (): void => { insertion.current = null; dialogRef.current?.close(); };
+      const removeExpert = (): void => {
+        const scope = ctx.sessions.scope(sessionId);
+        if (!scope || ctx.sessions.sessionOf(scope)?.sessionId !== sessionId) { setError(t('newExpertChanged')); return; }
+        const live = ctx.conversation.input.for(scope).state.getSnapshot();
+        if (live.phase !== 'plain' || live.attachmentIds.length || live.occurrences.length !== 1
+          || live.occurrences[0]?.source !== GENERATED_EXPERT_SOURCE || live.occurrences[0]?.offset !== 0
+          || !live.draft.startsWith(`${GENERATED_EXPERT_SENTINEL} `)) { setError(t('newExpertChanged')); return; }
+        const span = { start: 0, end: 2, draftRev: live.draftRev };
+        if (!scope.bail(scope, 'slash/input-insert-text', { text: '', span })) { setError(t('newExpertChanged')); return; }
+        inputActions.persistDraft(); setError(''); setNotice(''); focusComposerOnClose.current = true; closeDialog();
+      };
+      const normalizedQuery = query.trim().toLocaleLowerCase();
+      const visibleItems = items.filter((item) => !normalizedQuery
+        || `${item.displayName} ${item.name} ${item.profession} ${item.description}`.toLocaleLowerCase().includes(normalizedQuery)).slice(0, 50);
+      return h('div', { className: 'dsc-generated-quick-pick' },
+        h('button', { type: 'button', ref: triggerRef, className: 'dsc-button', disabled: busy,
+          onClick: () => { if (open) closeDialog(); else void load(); },
+          'aria-haspopup': 'dialog', 'aria-expanded': open, title: t('newExpertRisk') }, t('newExpertButton')),
+        error && !open && h('small', { role: 'alert' }, error),
+        notice && !open && h('small', { role: 'status' }, notice),
+        h('dialog', { ref: dialogRef, className: 'dsc-generated-dialog', 'aria-labelledby': `dsc-generated-dialog-title-${sessionId}`,
+          'aria-describedby': `dsc-generated-dialog-risk-${sessionId}`,
+          onClose: () => {
+            insertion.current = null; setOpen(false); setSelected('');
+            if (focusComposerOnClose.current) {
+              focusComposerOnClose.current = false;
+              const scope = ctx.sessions.scope(sessionId);
+              if (scope && ctx.sessions.sessionOf(scope)?.sessionId === sessionId) ctx.conversation.input.for(scope).focus();
+            } else triggerRef.current?.focus();
+          },
+          onCancel: () => { insertion.current = null; },
+          onClick: (event: ReactTypes.MouseEvent<HTMLDialogElement>) => {
+            if (event.target === event.currentTarget) closeDialog();
+          } },
+          h('h2', { id: `dsc-generated-dialog-title-${sessionId}` }, t('newExpertChoice')),
+          h('p', { id: `dsc-generated-dialog-risk-${sessionId}`, className: 'dsc-generated-dialog-copy' }, t('newExpertRisk')),
+          h('input', { ref: searchRef, type: 'search', 'aria-label': t('newExpertSearch'), placeholder: t('newExpertSearch'),
+            value: query, onChange: (event: ReactTypes.ChangeEvent<HTMLInputElement>) => {
+              setQuery(event.target.value); setSelected('');
+            } }),
+          busy && h('p', { role: 'status' }, t('assetLoading')),
+          error && h('p', { role: 'alert' }, error),
+          !busy && !loadFailed && !items.length && h('p', null, t('newExpertEmpty')),
+          !busy && items.length > 0 && !visibleItems.length && h('p', null, t('newExpertNoMatch')),
+          h('div', { className: 'dsc-generated-dialog-list' }, visibleItems.map((item) =>
+            h('button', { type: 'button', key: item.name, className: 'dsc-generated-dialog-item',
+              'aria-pressed': selected === item.name, onClick: () => setSelected(item.name) },
+              h('strong', null, item.displayName),
+              h('span', null, item.profession, ' · ', item.description)))),
+          h('div', { className: 'dsc-generated-dialog-actions' },
+            existingChip && h(Button, { disabled: busy, onClick: removeExpert }, t('newExpertRemove')),
+            h(Button, { onClick: closeDialog }, t('newExpertCancel')),
+            h(Button, { primary: true, disabled: busy || !selected, onClick: () => void choose(selected) }, t('newExpertConfirm')))));
+    }
+
+    /** Retain recovery of already-frozen requests without offering new Expert selection. */
+    function ExpertRecovery({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
+      const [error, setError] = useState('');
+      const [checking, setChecking] = useState('');
+      const [settled, setSettled] = useState<Record<string, string>>({});
+      const [, setFreezeRevision] = useState(0);
+      useEffect(() => {
+        const refresh = (): void => setFreezeRevision((revision) => revision + 1);
+        window.addEventListener('storage', refresh);
+        window.addEventListener('dsh-connect-candidate-freeze', refresh);
+        return () => { window.removeEventListener('storage', refresh);
+          window.removeEventListener('dsh-connect-candidate-freeze', refresh); };
+      }, [sessionId]);
+      const unresolved = freezeState(sessionId);
+      if (!unresolved.uncertain && !unresolved.records.length) return null;
+      const reconcile = async (record: FrozenPrompt): Promise<void> => {
+        if (checking) return;
+        setChecking(record.requestId); setError('');
+        try {
+          const result = await call<{ status: string }>(ctx, 'expert.session.reconcile', {
+            sessionId, requestId: record.requestId,
+          });
+          setSettled((previous) => ({ ...previous, [record.requestId]: result.status }));
+          if (result.status !== 'accepted') setError(t('expertReconcilePending').replace('{status}', result.status));
+          // Keep the original backup until the visible draft is checked by its owner.
+        } catch (reason) { setError(describeError(reason)); }
+        finally { setChecking(''); }
+      };
+      return h('div', { className: 'dsc-expert-recovery', role: 'group', 'aria-label': t('expertRecoveryTitle') },
+        h('strong', null, t('expertRecoveryTitle')),
+        unresolved.uncertain && h('p', { role: 'alert' }, t('expertUncertainBackup')),
+        unresolved.records.map((record) => h('div', { className: 'dsc-expert-recovery-item', key: record.requestId },
+          h('p', null, t('expertFrozenBackup').replace('{id}', record.requestId)),
+          h('button', { type: 'button', disabled: Boolean(checking), onClick: () => void reconcile(record) },
+            checking === record.requestId ? t('expertReconciling') : t('expertReconcile')),
+          settled[record.requestId] && h('p', { role: 'status' }, settled[record.requestId] === 'accepted'
+            ? t('expertReconcileAccepted') : t('expertReconcilePending').replace('{status}', settled[record.requestId] ?? 'unknown')),
+          h('textarea', { readOnly: true, 'aria-label': t('expertBackupLabel').replace('{id}', record.requestId), value: record.text }))),
+        error && h('p', { role: 'alert' }, error));
+    }
 
     const DICTS: Record<'zh' | 'en', Record<string, string>> = {
       zh: {
@@ -98,11 +440,11 @@ window.__ModuleLoader__.load({
         cancel: '取消', back: '返回', retry: '重新连接', disconnect: '断开连接', rePair: '重新配对',
         challengeTitle: '核对设备并选择授权范围', challengeCopy: '当前尚未配对完成。请核对指纹并选择工作区；点击“确认授权并上线”后才会完成配对，此前 Server 不能读取任何会话。',
         workspace: '工作区授权', scopes: '允许的动作', read: '查看会话', prompt: '发送指令', approve: '远程审批', cancelRun: '取消 Turn',
+        connected: '已连接', offline: '已离线', fingerprint: '设备指纹', deviceId: '设备 ID', version: 'Connector 版本',
         listDiagnosticTitle: '最近会话列表诊断', listDiagnosticEmpty: '尚无列表请求。',
         listReceived: '已收到', listHostStarted: '正在读取 Host 列表', listHostPending: 'Host 超时仍未结束',
         listHostFinished: 'Host 已结束', listResponseConstructed: '已构造响应', listElapsed: 'Host 耗时 {ms} 毫秒', listTimedOut: '曾触发超时',
         listSendQueued: '已交给传输层', listSendFailed: '发送失败', listSendTooLarge: '响应超过帧上限', listBytes: '响应 {bytes} 字节',
-        connected: '已连接', offline: '已离线', fingerprint: '设备指纹', deviceId: '设备 ID', version: 'Connector 版本',
         grantedWorkspaces: '已授权工作区', grantedScopes: '已授权动作', outbound: '仅主动出站 WSS · 不开放桌面公网入站端口',
         warning: '远程发送指令可间接修改文件或执行工具。请只授权必要工作区，并保留 DSH 原有审批。',
         pairHelp: '在 Server 管理端生成一次性配对码。配对码短时有效且只能使用一次。',
@@ -130,6 +472,16 @@ window.__ModuleLoader__.load({
         pendingLoadFailed: '暂时无法同步审批状态；为安全起见，已停用本页操作。',
         decisionUnconfirmed: '提交结果待确认，请核对状态，不要重复批准。',
         pendingArrived: '本会话有 {count} 条待处理请求，请查看输入框上方的审批卡。',
+        experts: '专家', myExperts: '我的专家', expertLibrary: '专家库', expertConnection: '连接与授权',
+        assetInventory: '专家管理',
+        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertEmpty: '还没有可用的本机专家；请先到 AI 资产创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到 AI 资产核对。', newExpertOnlyBlank: '可保留已有纯文本；有附件、引用或其他命令时请先移除，再选择专家。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertInserted: '已插入本条专家指令；请核对后使用原生发送。它不持续切换会话身份。', newExpertRisk: '仅对当前消息生效；插件完全缺席时 / 指令可能按普通文本发送。若发送已被接受后才发现专家失效，模型请求虽会拒绝，原草稿仍可能丢失。', creationIntro: '输入专家需求，交由当前 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
+        creationDescription: '专家需求描述', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
+        creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。', creationModel: '本次生成模型：{model}', creationModelUnavailable: '无法读取当前 DSH 模型，暂不能生成。', creationDiscard: '将覆盖当前未保存的专家预览，继续吗？', creationStatusPending: '无法确认生成进度；原请求仍保留，请稍后重试查询，勿新建任务。', creationCheckAgain: '重新查询生成结果', creationAbandon: '停止跟踪原请求（任务可能继续运行）', creationAbandonConfirm: '原生成任务可能仍在模型侧执行并产生费用。停止跟踪后若重新生成，可能再次计费。确定吗？',
+        expertSessionWarning: '历史专家状态可能仍作用于后续普通发送。插件完全缺席或浏览器 Client 半加载时可能误发；后续已选角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话。旧请求请在下方恢复区核对原稿，勿盲目重发。',
+        expertStatusUnavailable: '无法确认此会话专家状态。插件完全缺席或浏览器 Client 半加载时可能误发；后续角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话；先核对下方旧请求恢复区。',
+        expertUncertainBackup: '存在无法读取的请求备份；已停止本会话专家提交，请人工检查。', expertFrozenBackup: '原请求 {id} 未确定；请勿重复发送。下方保留原始纯文本供复制；人工核对后重发，不会自动恢复。', expertReconcile: '对账', expertReconciling: '正在对账…', expertRecoveryTitle: '旧专家请求备份（仅供核对）', expertStatusChecking: '正在核对旧专家状态；核对前请勿向旧会话发送，如需普通助手请新建会话。', expertBackupLabel: '原始纯文本备份 {id}',
+        expertReconcilePending: '原请求仍未确定（{status}），不可重发', expertReconcileAccepted: 'Host 已确认准入；请先人工核对草稿是否还在，再决定如何处理',
+        legacyExpertRetired: '旧专家指令已退役，请核对原草稿；如需继续，请先新建普通会话，再用「＋ 专家」选择本机专家。', legacyExpertAttachments: '旧专家指令已退役；包含附件的草稿不会按普通消息发送',
       },
       en: {
         appName: 'DSH Connect', title: 'Desktop Connector', subtitle: 'Securely connect this DSH desktop for remote control',
@@ -142,11 +494,11 @@ window.__ModuleLoader__.load({
         cancel: 'Cancel', back: 'Back', retry: 'Reconnect', disconnect: 'Disconnect', rePair: 'Pair again',
         challengeTitle: 'Verify this device and choose grants', challengeCopy: 'Pairing is not complete yet. Verify the fingerprint and choose workspaces; it completes only after you select Authorize and go online. The Server cannot read sessions before then.',
         workspace: 'Workspace grants', scopes: 'Allowed actions', read: 'Read sessions', prompt: 'Send prompts', approve: 'Remote approvals', cancelRun: 'Cancel turns',
+        connected: 'Connected', offline: 'Offline', fingerprint: 'Device fingerprint', deviceId: 'Device ID', version: 'Connector version',
         listDiagnosticTitle: 'Recent session-list diagnostics', listDiagnosticEmpty: 'No list request yet.',
         listReceived: 'Received', listHostStarted: 'Reading Host list', listHostPending: 'Host still pending after timeout',
         listHostFinished: 'Host finished', listResponseConstructed: 'Response constructed', listElapsed: 'Host time {ms} ms', listTimedOut: 'Timed out earlier',
         listSendQueued: 'Queued for transport', listSendFailed: 'Send failed', listSendTooLarge: 'Response exceeds frame limit', listBytes: 'Response {bytes} bytes',
-        connected: 'Connected', offline: 'Offline', fingerprint: 'Device fingerprint', deviceId: 'Device ID', version: 'Connector version',
         grantedWorkspaces: 'Authorized workspaces', grantedScopes: 'Authorized actions', outbound: 'Outbound WSS only · no public inbound desktop port',
         warning: 'Remote prompts can indirectly modify files or run tools. Grant only required workspaces and keep DSH approvals enabled.',
         pairHelp: 'Generate a one-time code in the Server admin console. It expires shortly and can be used only once.',
@@ -174,6 +526,16 @@ window.__ModuleLoader__.load({
         pendingLoadFailed: 'Could not refresh approvals. Actions here are disabled until the status recovers.',
         decisionUnconfirmed: 'Result unconfirmed. Verify its state; do not approve again.',
         pendingArrived: '{count} pending requests in this session. Review the card above the composer.',
+        experts: 'Experts', myExperts: 'My experts', expertLibrary: 'Expert library', expertConnection: 'Connection & grants',
+        assetInventory: 'Expert management',
+        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertEmpty: 'No local expert is ready; create one in AI assets first.', newExpertUnavailable: '{count} local expert entries are unavailable; check AI assets.', newExpertOnlyBlank: 'Plain text stays in the draft. Remove attachments, references or another command before choosing an expert.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertInserted: 'Inserted a one-message expert command. Review it and use native Send. This does not switch the session role.', newExpertRisk: 'Applies only to this message. With the plugin entirely absent, an unavailable / command may be sent as ordinary text. If withdrawal is detected only after Host admission, the model request is denied but the draft may already be cleared.', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the configured model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
+        creationDescription: 'Expert description', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
+        creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.', creationModel: 'Model for this request: {model}', creationModelUnavailable: 'Cannot read the current DSH model; generation is unavailable.', creationDiscard: 'Replace your unsaved expert preview?', creationStatusPending: 'Generation status is unconfirmed. Keep the original request and query again; do not start a new one.', creationCheckAgain: 'Check generation again', creationAbandon: 'Stop tracking original request (it may keep running)', creationAbandonConfirm: 'The original generation may still run and incur charges. A new generation may charge again. Stop tracking?',
+        expertSessionWarning: 'Historical expert state may still affect later ordinary sends. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant. Review old requests in the recovery area below instead of blindly resending.',
+        expertStatusUnavailable: 'Cannot verify this session’s expert state. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant, and review old requests below.',
+        expertUncertainBackup: 'An unreadable request backup exists. Further expert sends are blocked; inspect manually.', expertFrozenBackup: 'Original request {id} is unconfirmed. Do not resend blindly. Copy the original text below and verify manually before resending; there is no automatic recovery.', expertReconcile: 'Reconcile', expertReconciling: 'Checking…', expertRecoveryTitle: 'Legacy Expert request backups (review only)', expertStatusChecking: 'Checking legacy Expert status. Do not send in an old session yet; start a new session for the standard assistant.', expertBackupLabel: 'Original plain-text backup {id}',
+        expertReconcilePending: 'Original request remains uncertain ({status}); do not resend.', expertReconcileAccepted: 'Host confirmed admission. Check whether the draft remains before choosing any next action.',
+        legacyExpertRetired: 'The old Expert command is retired. Review the original draft; start a new ordinary Session, then use + Expert to choose a local expert.', legacyExpertAttachments: 'The old Expert command is retired; a draft with attachments is not sent as an ordinary message.',
       },
     };
 
@@ -219,6 +581,15 @@ window.__ModuleLoader__.load({
       .dsc-session-dock[data-theme="dark"]{--dsc-brand:#F4F6F8;--dsc-brand-soft:#353B43;--dsc-on-brand:#171A1F}
       .dsc-session-dock *{box-sizing:border-box}.dsc-session-dock button,.dsc-session-dock input{font:inherit}.dsc-session-dock .dsc-pending-item:first-of-type{border-top:0}.dsc-session-dock .dsc-pending-reason{margin:0}.dsc-session-dock .dsc-input{height:auto;min-height:38px}.dsc-session-dock .dsc-pending-question{min-width:0;overflow-wrap:anywhere}.dsc-session-dock .dsc-pending-question legend{font-weight:650;max-width:100%}.dsc-session-dock .dsc-pending-actions{flex-wrap:wrap}
       .dsc-session-dock-heading{font-size:14px;font-weight:680}.dsc-session-dock-alert{color:var(--dsw-alias-state-warn-primary);font-size:12px}.dsc-session-dock-result{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+      .dsc-panel-tabs{display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--dsw-alias-border-l1);overflow-x:auto}.dsc-panel-tab{border:0;border-bottom:2px solid transparent;padding:9px 13px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font-weight:650;white-space:nowrap}.dsc-panel-tab.on{border-color:var(--dsc-brand);color:var(--dsc-brand)}
+      .dsc-expert-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.dsc-expert-wide{grid-column:1/-1}.dsc-textarea{width:100%;min-height:74px;resize:vertical;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
+      .dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-meta{min-width:0}.dsc-expert-name{font-weight:680}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
+      .dsc-expert-picker{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:min(100%,520px);font:11px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-expert-picker select,.dsc-expert-picker button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:4px 7px}.dsc-expert-picker small{font-size:10px;overflow-wrap:anywhere}.dsc-expert-picker textarea{width:100%;min-height:44px;resize:vertical;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+      .dsc-generated-quick-pick{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;max-width:min(100%,480px);font:12px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-generated-quick-pick button,.dsc-generated-quick-pick select{font:inherit;min-height:32px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:5px 9px}.dsc-generated-quick-pick small{font-size:11px;overflow-wrap:anywhere}.dsc-generated-quick-pick button:focus-visible,.dsc-generated-quick-pick select:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
+       .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:52px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
+       .dsc-expert-recovery{width:min(100%,920px);max-height:min(40vh,420px);overflow:auto;overscroll-behavior:contain;margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-recovery-item{min-width:0;border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0}.dsc-expert-recovery-item p{margin:5px 0}.dsc-expert-recovery textarea{display:block;width:100%;min-height:70px;resize:vertical;margin-top:8px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}.dsc-expert-recovery button{padding:5px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-expert-recovery button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
+       .dsc-expert-error{display:inline-block;max-width:min(420px,55vw);overflow-wrap:anywhere;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:1.4}
+      @media(max-width:600px){.dsc-expert-grid{grid-template-columns:1fr}.dsc-expert-wide{grid-column:auto}.dsc-expert-row{flex-direction:column}}
       .dsc-foot{text-align:center;color:var(--dsw-alias-label-secondary);font-size:11px;margin-top:18px}.dsc-empty{color:var(--dsw-alias-label-secondary);padding:14px 0}
       @media(max-width:600px){.dsc-wrap{padding:22px 14px}.dsc-card{padding:17px}.dsc-scopes{grid-template-columns:1fr}.dsc-row{flex-direction:column;gap:3px}.dsc-value{text-align:left}}
     `;
@@ -241,7 +612,7 @@ window.__ModuleLoader__.load({
     type FieldProps = ReactTypes.InputHTMLAttributes<HTMLInputElement> & { readonly label: string };
 
     function Field({ label, ...props }: FieldProps): ReactTypes.ReactElement {
-      return h('div', { className: 'dsc-field' }, h('label', null, label), h('input', { className: 'dsc-input', ...props }));
+      return h('div', { className: 'dsc-field' }, h('label', { htmlFor: props.id }, label), h('input', { className: 'dsc-input', ...props }));
     }
 
     async function call<T = unknown>(ctx: ClientContext, endpoint: string, payload?: unknown): Promise<T> {
@@ -451,7 +822,177 @@ window.__ModuleLoader__.load({
       readonly t: Translate;
     }
 
+    // Historical selected-role state notice; the live private source owns command submission.
+    function ExpertSessionWarning({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
+      const [projection, setProjection] = useState<SessionExpertGetResult | 'unavailable' | null>(null);
+      useEffect(() => {
+        let active = true; let requestSeq = 0;
+        const refresh = (): void => {
+          const seq = ++requestSeq;
+          void call<SessionExpertGetResult>(ctx, 'expert.session.get', { sessionId })
+            .then((result) => { if (active && requestSeq === seq) setProjection(result); })
+            .catch(() => { if (active && requestSeq === seq) setProjection('unavailable'); });
+        };
+        refresh();
+        const timer = setInterval(refresh, 4_000);
+        return () => { active = false; clearInterval(timer); };
+      }, [ctx, sessionId]);
+      if (!projection) return h('span', { className: 'dsc-expert-error', role: 'status' }, t('expertStatusChecking'));
+      if (projection !== 'unavailable' && projection.status === 'ready'
+        && !projection.current && !projection.pending && !projection.pendingClear
+        && !projection.native?.unknown && !projection.native?.required && !projection.native?.selected) return null;
+      const ref = projection !== 'unavailable' && projection.status === 'ready'
+        ? projection.pending ?? projection.current ?? projection.native?.selected : null;
+      return h('span', { className: 'dsc-expert-error', role: 'status' },
+        `${ref ? `${ref.expertId}@${ref.version} · ` : ''}${t(projection === 'unavailable' ? 'expertStatusUnavailable' : 'expertSessionWarning')}`);
+    }
+
+    function ExpertCreationManager({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
+      const [description, setDescription] = useState(creationDraft.description);
+      const [pluginJson, setPluginJson] = useState(creationDraft.pluginJson);
+      const [agentMd, setAgentMd] = useState(creationDraft.agentMd);
+      const [model, setModel] = useState<{ provider: string; model: string } | null>(null);
+      const [items, setItems] = useState<readonly { name: string; displayName: string; description: string; profession: string }[]>([]);
+      const [unavailable, setUnavailable] = useState(0);
+      const [jobId, setJobId] = useState(creationResume.jobId);
+      const [busy, setBusy] = useState(Boolean(creationResume.jobId));
+      const [error, setError] = useState('');
+      const [notice, setNotice] = useState('');
+      const [editing, setEditing] = useState<{ name: string; revision: string } | null>(creationDraft.editing);
+      const requestId = useRef(creationResume.requestId);
+      const statusInFlight = useRef(false);
+      useEffect(() => {
+        creationDraft.description = description; creationDraft.pluginJson = pluginJson;
+        creationDraft.agentMd = agentMd; creationDraft.editing = editing;
+      }, [description, pluginJson, agentMd, editing]);
+      useEffect(() => {
+        let active = true;
+        void call<{ provider: string; model: string }>(ctx, 'expert.creation.model', {}).then((result) => {
+          if (active) setModel(result);
+        }).catch(() => { if (active) setError(t('creationModelUnavailable')); });
+        void call<{ items: typeof items; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {}).then((result) => {
+          if (active) { setItems(result.items); setUnavailable(result.unavailable.length); }
+        }).catch((reason: unknown) => { if (active) setError(describeError(reason)); });
+        return () => { active = false; };
+      }, [ctx]);
+      useEffect(() => {
+        if (!jobId) return;
+        let active = true;
+        const check = (): void => {
+          if (statusInFlight.current) return;
+          statusInFlight.current = true;
+          void call<{ status: 'running' | 'done' | 'failed'; pluginJson?: string; agentMd?: string; errorCode?: string }>(ctx,
+            'expert.creation.status', { jobId }).then((result) => {
+            if (!active) return;
+            if (result.status === 'running') { setError(''); return; }
+            setJobId(''); setBusy(false);
+            if (result.status !== 'done' || !result.pluginJson || !result.agentMd) {
+              creationResume.jobId = ''; persistCreationResume();
+              requestId.current = ''; creationResume.requestId = '';
+              setError(`${t('creationRetry')} ${result.errorCode ?? ''}`); return;
+            }
+            creationDraft.pluginJson = result.pluginJson; creationDraft.agentMd = result.agentMd; creationDraft.editing = null;
+            setPluginJson(result.pluginJson); setAgentMd(result.agentMd); setEditing(null); setError('');
+          }).catch((reason: unknown) => { if (active) setError(`${t('creationStatusPending')} ${describeError(reason)}`); })
+            .finally(() => { statusInFlight.current = false; });
+        };
+        check(); const timer = setInterval(check, 2_000);
+        return () => { active = false; clearInterval(timer); };
+      }, [ctx, jobId, t]);
+      const generate = async (): Promise<void> => {
+        if (!description.trim() || busy || jobId || !model) return;
+        if ((pluginJson || agentMd) && !window.confirm(t('creationDiscard'))) return;
+        creationDraft.pluginJson = ''; creationDraft.agentMd = ''; creationDraft.editing = null;
+        setBusy(true); setError(''); setNotice(''); setPluginJson(''); setAgentMd(''); setEditing(null);
+        requestId.current ||= `expertcreate_${crypto.randomUUID()}`;
+        creationResume.requestId = requestId.current;
+        creationResume.jobId = `expert-generation-${requestId.current}`;
+        persistCreationResume();
+        try {
+          const result = await call<{ jobId: string }>(ctx, 'expert.creation.start', {
+            requestId: requestId.current, description, provider: model.provider, model: model.model,
+          });
+          creationResume.jobId = result.jobId;
+          persistCreationResume();
+          setJobId(result.jobId);
+        } catch (reason) { setJobId(creationResume.jobId); setError(describeError(reason)); }
+      };
+      const save = async (): Promise<void> => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          if (editing) {
+            await call(ctx, 'expert.creation.update', { name: editing.name, expectedRevision: editing.revision, pluginJson, agentMd });
+          } else {
+            await call(ctx, 'expert.creation.save', { pluginJson, agentMd });
+          }
+          creationDraft.pluginJson = ''; creationDraft.agentMd = ''; creationDraft.description = ''; creationDraft.editing = null;
+          setPluginJson(''); setAgentMd(''); setDescription(''); setEditing(null); requestId.current = '';
+          creationResume.requestId = ''; creationResume.jobId = ''; persistCreationResume();
+          setNotice(t('creationSaved'));
+          await call<{ items: typeof items; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {})
+            .then((result) => { setItems(result.items); setUnavailable(result.unavailable.length); })
+            .catch((reason: unknown) => setError(describeError(reason)));
+        } catch (reason) { setError(describeError(reason)); }
+        finally { setBusy(false); }
+      };
+      const editExisting = async (name: string): Promise<void> => {
+        if ((pluginJson || agentMd) && !window.confirm(t('creationDiscard'))) return;
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const detail = await call<{ pluginJson: string; agentMd: string; revision: string }>(ctx, 'expert.creation.get', { name });
+          creationDraft.pluginJson = detail.pluginJson; creationDraft.agentMd = detail.agentMd;
+          creationResume.jobId = ''; creationResume.requestId = ''; persistCreationResume();
+          creationDraft.editing = { name, revision: detail.revision };
+          setPluginJson(detail.pluginJson); setAgentMd(detail.agentMd); setEditing({ name, revision: detail.revision });
+        } catch (reason) { setError(describeError(reason)); }
+        finally { setBusy(false); }
+      };
+      return h('section', { className: 'dsc-card' },
+        h('h2', { className: 'dsc-heading' }, t('creationTitle')),
+        h('p', { className: 'dsc-copy' }, t('creationIntro')),
+        model && h('p', { className: 'dsc-copy' }, t('creationModel').replace('{model}', `${model.provider} / ${model.model}`)),
+        h('div', { className: 'dsc-field' }, h('label', { htmlFor: 'dsc-creation-description' }, t('creationDescription')),
+          h('textarea', { id: 'dsc-creation-description', className: 'dsc-textarea', value: description, disabled: busy,
+            onChange: (event: ReactTypes.ChangeEvent<HTMLTextAreaElement>) => {
+              creationDraft.description = event.target.value;
+              setDescription(event.target.value); requestId.current = ''; creationResume.requestId = '';
+            } })),
+        h('div', { className: 'dsc-actions' }, h(Button, { disabled: busy || Boolean(jobId) || !model || !description.trim(), onClick: () => void generate() },
+          busy ? t('creationGenerating') : t('creationGenerate'))),
+        busy && h('p', { className: 'dsc-copy', role: 'status' }, t('creationGenerating')),
+        error && h('p', { className: 'dsc-error', role: 'alert' }, error),
+        error && jobId && h(Button, { onClick: () => {
+          if (!window.confirm(t('creationAbandonConfirm'))) return;
+          creationResume.jobId = ''; creationResume.requestId = ''; persistCreationResume();
+          requestId.current = ''; setJobId(''); setBusy(false); setError('');
+        } }, t('creationAbandon')),
+        notice && h('p', { className: 'dsc-notice', role: 'status' }, notice),
+        pluginJson && h('div', { className: 'dsc-section' },
+          h('h3', null, t('creationPreview')),
+          h('div', { className: 'dsc-field' }, h('label', { htmlFor: 'dsc-creation-json' }, t('creationJson')),
+            h('textarea', { id: 'dsc-creation-json', className: 'dsc-textarea', value: pluginJson,
+              onChange: (event: ReactTypes.ChangeEvent<HTMLTextAreaElement>) => {
+                creationDraft.pluginJson = event.target.value; setPluginJson(event.target.value);
+              } })),
+          h('div', { className: 'dsc-field' }, h('label', { htmlFor: 'dsc-creation-md' }, t('creationMarkdown')),
+            h('textarea', { id: 'dsc-creation-md', className: 'dsc-textarea', value: agentMd,
+              onChange: (event: ReactTypes.ChangeEvent<HTMLTextAreaElement>) => {
+                creationDraft.agentMd = event.target.value; setAgentMd(event.target.value);
+              } })),
+          h('div', { className: 'dsc-actions' }, h(Button, { primary: true, disabled: busy || !agentMd.trim(), onClick: () => void save() },
+            t(editing ? 'creationEditSave' : 'creationSave')))),
+        h('h3', { className: 'dsc-section' }, t('creationList')),
+        unavailable > 0 && h('p', { className: 'dsc-error', role: 'alert' },
+          t('creationInvalid').replace('{count}', String(unavailable))),
+        !items.length ? h('p', { className: 'dsc-empty' }, t('creationEmpty')) : items.map((item) =>
+          h('div', { className: 'dsc-expert-row', key: item.name }, h('div', { className: 'dsc-expert-meta' },
+            h('div', { className: 'dsc-expert-name' }, item.displayName),
+            h('div', { className: 'dsc-expert-copy' }, item.profession, ' · ', item.description)),
+            h(Button, { disabled: busy, onClick: () => void editExisting(item.name) }, t('creationEdit')))));
+    }
+
     function Connector({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
+      const [panelSection, setPanelSection] = useState<'connection' | 'assets'>('connection');
       const [status, setStatus] = useState<ConnectorStatus | null>(null);
       const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
       const [pendingInteractions, setPendingInteractions] = useState<readonly PendingDesktopInteraction[]>([]);
@@ -673,6 +1214,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsc-row' }, h('span', null, t('server')), h('span', { className: 'dsc-value' }, status.serverUrl)),
             h('div', { className: 'dsc-row' }, h('span', null, t('fingerprint')), h('span', { className: 'dsc-value' }, status.fingerprint)),
             h('div', { className: 'dsc-row' }, h('span', null, t('deviceId')), h('span', { className: 'dsc-value' }, status.deviceId)),
+            h('div', { className: 'dsc-row' }, h('span', null, t('version')), h('span', { className: 'dsc-value' }, status.connectorVersion)),
             h('div', { className: 'dsc-section' }, t('listDiagnosticTitle')),
             (status.sessionListDiagnostics?.length ?? 0) === 0
               ? h('div', { className: 'dsc-empty' }, t('listDiagnosticEmpty'))
@@ -690,7 +1232,6 @@ window.__ModuleLoader__.load({
                   h('span', null, `${entry.observedAt} · ${entry.requestHash}`),
                   h('span', { className: 'dsc-value' }, `${stage}${entry.hostTimedOut && entry.hostFinished ? ` · ${t('listTimedOut')}` : ''}${duration}${bytes}`));
               }),
-            h('div', { className: 'dsc-row' }, h('span', null, t('version')), h('span', { className: 'dsc-value' }, status.connectorVersion)),
             h('div', { className: 'dsc-actions' },
               h(Button, { onClick: () => setShowPairing(true) }, t('rePair')),
               status.connected
@@ -855,22 +1396,29 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'dsc-root', 'data-theme': hostIsDark() ? 'dark' : 'light' }, h('main', { className: 'dsc-wrap' },
         h('header', { className: 'dsc-brand' }, h('div', { className: 'dsc-logo' }, h(Icon)), h('div', null, h('div', { className: 'dsc-title' }, t('title')), h('div', { className: 'dsc-sub' }, t('subtitle')))),
+        h('div', { className: 'dsc-panel-tabs', role: 'tablist' },
+          h('button', { type: 'button', role: 'tab', className: `dsc-panel-tab ${panelSection === 'connection' ? 'on' : ''}`, onClick: () => setPanelSection('connection') }, t('expertConnection')),
+          h('button', { type: 'button', role: 'tab', className: `dsc-panel-tab ${panelSection === 'assets' ? 'on' : ''}`, onClick: () => setPanelSection('assets') }, t('assetInventory'))),
+        panelSection === 'assets' ? h(ExpertCreationManager, { ctx, t })
+          : h(React.Fragment, null,
         error && !status?.challenge && h('div', { className: 'dsc-error', role: 'alert' }, error),
         notice && h('div', { className: 'dsc-notice', role: 'status' }, notice),
-        content,
+        content),
         h('div', { className: 'dsc-foot' }, t('outbound'))));
     }
 
     return {
-      inject: ['slots', 'locale', 'connection'],
+      inject: ['slots', 'locale', 'connection', 'inputTriggers', 'sessions', 'conversation'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, 'zh', DICTS.zh));
         ctx.effect(() => ctx.locale.register(NS, 'en', DICTS.en));
+        const t = ctx.locale.bind(NS);
+        ctx.effect(() => ctx.inputTriggers.registerSource(sourceFor(t)));
+        ctx.effect(() => ctx.inputTriggers.registerSource(generatedExpertReferenceSource(ctx)));
         const style = document.createElement('style');
         style.textContent = CSS;
         document.head.appendChild(style);
         ctx.effect(() => () => style.remove());
-        const t = ctx.locale.bind(NS);
         function Root(): ReactTypes.ReactElement {
           const [, revision] = useState(0);
           useEffect(() => ctx.locale.subscribe(() => revision((value) => value + 1)), []);
@@ -879,6 +1427,26 @@ window.__ModuleLoader__.load({
         function SessionRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
           return h(SessionApprovalDock, { key: sessionId, ctx, t, sessionId });
         }
+        function ExpertWarningRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
+          return h(ExpertSessionWarning, { key: sessionId, ctx, t, sessionId });
+        }
+        function GeneratedExpertQuickPickRoot({ sessionId, useInput, inputActions }: { readonly sessionId: string;
+          readonly useInput: <T>(select: (state: CandidateInput) => T) => T;
+          readonly inputActions: NewExpertInputActions }): ReactTypes.ReactElement {
+          return h(GeneratedExpertQuickPick, { key: sessionId, ctx, t, sessionId, useInput, inputActions });
+        }
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left', id: 'dsh-connect-generated-expert-picker', order: 4, locale: NS,
+        }, GeneratedExpertQuickPickRoot));
+        function ExpertRecoveryRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
+          return h(ExpertRecovery, { key: sessionId, ctx, t, sessionId });
+        }
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: 'dsh-connect-expert-recovery', order: 4, locale: NS,
+        }, ExpertRecoveryRoot));
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left', id: 'dsh-connect-expert-warning', order: 6, locale: NS,
+        }, ExpertWarningRoot));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'dsh-connect-approval', order: 5, locale: NS,
         }, SessionRoot));

@@ -228,6 +228,8 @@ export interface HostSessionAdapterOptions {
   readonly attachments?: AttachmentWiring;
   /** Turns Server-verified phone attachment ids into DSH prompt receipts. */
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
+  /** Optional retired Expert guard; called under the per-Session prompt lock before Host admission. */
+  readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
 }
 
 /** Byte plumbing the Connector runtime supplies; the adapter owns the policy. */
@@ -269,6 +271,7 @@ export class HostSessionAdapter {
   readonly #attachmentIndex: AttachmentIndex | undefined;
   readonly #attachmentFetcher: AttachmentFetcher | undefined;
   readonly #promptAttachments: PromptAttachmentAdmitter | undefined;
+  readonly #assertOrdinaryPromptAllowed: HostSessionAdapterOptions['assertOrdinaryPromptAllowed'];
   #sessions = new Map<string, string>();
   readonly #follows = new Map<string, FollowSubscription>();
   readonly #listPager = new SessionListPager<SessionSummaryView>();
@@ -286,6 +289,7 @@ export class HostSessionAdapter {
     messageFeedback,
     attachments,
     promptAttachments,
+    assertOrdinaryPromptAllowed,
   }: HostSessionAdapterOptions) {
     this.#controller = controller;
     this.#llm = llm;
@@ -300,6 +304,7 @@ export class HostSessionAdapter {
     this.#promptAttachments = promptAttachments === undefined
       ? undefined
       : new PromptAttachmentAdmitter({ uploads: promptAttachments.uploads, download: promptAttachments.downloads });
+    this.#assertOrdinaryPromptAllowed = assertOrdinaryPromptAllowed;
     if (attachments) {
       this.#attachmentIndex = attachments.index ?? new AttachmentIndex();
       this.#attachmentFetcher = new AttachmentFetcher({
@@ -555,10 +560,11 @@ export class HostSessionAdapter {
     { signal, requestId }: { readonly signal: AbortSignal; readonly requestId: string },
   ): Promise<TransportEnvelope> {
     const sessionId = sessionAddress(params.sessionId).sessionId;
-    await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+    const workspaceId = await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
     return this.#serializeSession(sessionId, async () => {
       await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
       signal.throwIfAborted();
+      if (this.#assertOrdinaryPromptAllowed) await this.#assertOrdinaryPromptAllowed(sessionId, workspaceId, signal);
       const prompt = promptInput(params, requestId);
       const admitted = this.#promptAttachments === undefined
         ? promptRequestWithoutAttachments(prompt)
@@ -566,6 +572,12 @@ export class HostSessionAdapter {
       const result = await this.#controller.prompt({ ...prompt, content: admitted }, signal);
       return { ...result, sessionId, requestId, status: 'accepted' };
     });
+  }
+
+  /** Expert admission uses the same per-Session queue as ordinary Connector prompts/model changes. */
+  async runExpertPromptSerialized<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+    sessionAddress(sessionId);
+    return this.#serializeSession(sessionId, operation);
   }
 
   async 'model.catalog'(

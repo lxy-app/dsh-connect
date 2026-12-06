@@ -64,7 +64,7 @@ type DeviceRecord struct {
 	PairingExpiresAt *time.Time      `json:"pairingExpiresAt,omitempty"`
 }
 
-// IdempotencyRecord stores the durable outcome of a session.create, session.prompt or session.model.select request.
+// IdempotencyRecord stores the durable outcome of session.create, ordinary/expert prompt, model.select or queue.update.
 type IdempotencyRecord struct {
 	RequestID   string          `json:"requestId"`
 	Method      string          `json:"method"`
