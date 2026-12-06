@@ -134,6 +134,7 @@ test('list derives workspace ownership from workspaceRegistry and filters grants
     updatedAt: '1970-01-01T00:00:01.000Z', agentAvailable: true, blank: false, formatStatus: 'current',
   });
 });
+
 test('list forwards only granted workspace candidates and still filters old Host results', async () => {
   const { adapter, calls } = setup();
   const signal = new AbortController().signal;
@@ -160,6 +161,21 @@ test('prompt cannot use an allowed workspaceId to target another workspace sessi
     sessionId: 's2', workspaceId: 'ws-a', content: [{ type: 'text', text: 'run' }],
   }, { signal: new AbortController().signal, requestId: 'req-1' }), { code: 'workspace_forbidden' });
   assert.equal(calls.some(([method]) => method === 'prompt'), false);
+});
+
+test('ordinary remote prompt rejects retired or unknown Expert Session before Host admission', async () => {
+  const checks: string[] = [];
+  const { adapter, calls } = setup({
+    async assertOrdinaryPromptAllowed(sessionId, workspaceId) {
+      checks.push(`${sessionId}:${workspaceId}`);
+      throw Object.assign(new Error('legacy Expert session'), { code: 'legacy_expert_retired' });
+    },
+  });
+  await assert.rejects(adapter.prompt({ sessionId: 's1', workspaceId: 'ws-a',
+    content: [{ type: 'text', text: 'do not submit' }] },
+  { signal: new AbortController().signal, requestId: 'old-prompt' }), { code: 'legacy_expert_retired' });
+  assert.deepEqual(checks, ['s1:ws-a']);
+  assert.equal(calls.some(([kind]) => kind === 'prompt'), false);
 });
 
 test('prompt preserves DSH request semantics and AbortSignal', async () => {
@@ -374,6 +390,7 @@ test('moving a session to an unauthorized workspace revokes an active follow', a
   assert.equal(error.kind, 'connector.error');
   assert.equal(asRecord(error.data).code, 'workspace_forbidden');
 });
+
 test('opt-in list pages the complete authorized Host snapshot without recomputing it', async () => {
   const summaries = Array.from({ length: 420 }, (_, index): SessionSummary => ({
     sessionId: `s${index}`, updatedAt: index * 1000, running: false, blank: false, agentAvailable: true,
@@ -411,7 +428,6 @@ test('list cursor rejects changed real Session ownership before exposing a page'
     { signal: new AbortController().signal, requestId: 'req_2' }), { code: 'workspace_forbidden' });
   adapter.dispose();
 });
-
 
 test('list workspaceId filters the requested authorized subset', async () => {
   const { adapter, workspaces } = setup();
@@ -698,6 +714,7 @@ test('transcript reads passive state without scanning the global session list', 
   assert.deepEqual(stateRequests, ['s1']);
   assert.equal(result.active, true);
 });
+
 test('transcript keeps history readable when passive state is unavailable', async () => {
   const { adapter } = setup({
     controller: {
@@ -712,7 +729,6 @@ test('transcript keeps history readable when passive state is unavailable', asyn
   assert.equal(result.active, false);
   assert.equal(result.messages.length, 0);
 });
-
 
 test('transcript rejects a workspace claim that does not own the session', async () => {
   const { adapter } = setup();
