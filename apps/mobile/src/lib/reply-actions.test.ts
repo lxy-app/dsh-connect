@@ -66,7 +66,7 @@ test('default reply glyphs share the same optical height', () => {
   const html = renderAction();
   const icons = [...html.matchAll(/data-reply-icon="([^"]+)" data-reply-icon-size="([^"]+)"/g)]
     .map((match) => [match[1], match[2]]);
-  assert.deepEqual(icons, [['copy', '20'], ['thumbUp', '20'], ['thumbDown', '20'], ['read', '20']]);
+  assert.deepEqual(icons, [['copy', '16'], ['thumbUp', '16'], ['thumbDown', '16'], ['read', '16']]);
 });
 
 test('feedback can be hidden independently and copy/read remain available without prompt scope', () => {
