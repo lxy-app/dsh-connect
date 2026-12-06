@@ -65,7 +65,7 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
   };
 
   return (
-    <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.accent }]}>
+    <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
       <View style={styles.head}>
         <View style={[styles.badge, { backgroundColor: theme.accentSoft }]}>
           <Text style={[styles.badgeText, { color: theme.accent }]}>
