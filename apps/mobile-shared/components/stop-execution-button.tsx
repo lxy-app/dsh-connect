@@ -5,7 +5,7 @@ type StopIcon = ComponentType<{ name: 'stop'; color: string; size?: number }>;
 
 export function StopExecutionButton({ Icon, colors, busy, onPress }: {
   Icon: StopIcon;
-  colors: { danger: string; dangerSoft: string };
+  colors: { accent: string; onAccent: string };
   busy: boolean;
   onPress: () => void;
 }) {
@@ -19,11 +19,11 @@ export function StopExecutionButton({ Icon, colors, busy, onPress }: {
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        { borderColor: colors.danger, backgroundColor: colors.dangerSoft },
+        { backgroundColor: colors.accent },
         pressed && styles.pressed,
       ]}
     >
-      {busy ? <ActivityIndicator color={colors.danger} size="small" /> : <Icon name="stop" color={colors.danger} size={18} />}
+      {busy ? <ActivityIndicator color={colors.onAccent} size="small" /> : <Icon name="stop" color={colors.onAccent} size={18} />}
     </Pressable>
   );
 }
@@ -33,7 +33,6 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     flexShrink: 0,
-    borderWidth: 1,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
