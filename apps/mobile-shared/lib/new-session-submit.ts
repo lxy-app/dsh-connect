@@ -1,4 +1,4 @@
-import type { MobileAgentPreset, MobileSessionCreateResult } from '../types/mobile';
+import type { ExpertRef, MobileAgentPreset, MobileSessionCreateResult } from '../types/mobile';
 import {
   attachmentIds,
   readyToSend,
@@ -32,7 +32,10 @@ export async function submitNewSessionDraft(input: {
   /** Explicit selection must be confirmed before model, attachments or prompt. */
   readonly agentPreset?: MobileAgentPreset;
   readonly modelSelected?: boolean;
+  readonly text?: string;
   readonly attachments: readonly PromptAttachmentDraft[];
+  /** Legacy selection is rejected before creating a Session; never fall back. */
+  readonly expertSelection?: ExpertRef;
   readonly createSession: () => Promise<MobileSessionCreateResult>;
   readonly selectModel?: (sessionId: string) => Promise<void>;
   readonly uploadAttachment: (item: PromptAttachmentDraft, sessionId: string) => Promise<PromptAttachmentDraft>;
@@ -46,6 +49,10 @@ export async function submitNewSessionDraft(input: {
   readonly attachments: readonly PromptAttachmentDraft[];
   readonly sent: boolean;
 }> {
+  if (input.expertSelection) {
+    throw new Error('旧专家发送已下线。草稿未发送，请新建普通会话；不能降级为普通指令。');
+  }
+
   const created = input.created ?? await input.createSession();
   input.onCreated?.(created);
   if (input.agentPreset !== undefined && created.agentPreset !== input.agentPreset) {

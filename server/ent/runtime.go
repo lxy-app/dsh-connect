@@ -11,6 +11,8 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/attachmentblob"
 	"github.com/deepseek/dsh-connect/server/ent/auditentry"
 	"github.com/deepseek/dsh-connect/server/ent/device"
+	"github.com/deepseek/dsh-connect/server/ent/expert"
+	"github.com/deepseek/dsh-connect/server/ent/expertrelease"
 	"github.com/deepseek/dsh-connect/server/ent/idempotencyrecord"
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
@@ -163,6 +165,60 @@ func init() {
 	deviceDescID := deviceFields[0].Descriptor()
 	// device.IDValidator is a validator for the "id" field. It is called by the builders before save.
 	device.IDValidator = deviceDescID.Validators[0].(func(string) error)
+	expertFields := schema.Expert{}.Fields()
+	_ = expertFields
+	// expertDescOriginalDeviceID is the schema descriptor for original_device_id field.
+	expertDescOriginalDeviceID := expertFields[1].Descriptor()
+	// expert.OriginalDeviceIDValidator is a validator for the "original_device_id" field. It is called by the builders before save.
+	expert.OriginalDeviceIDValidator = expertDescOriginalDeviceID.Validators[0].(func(string) error)
+	// expertDescCreatedAt is the schema descriptor for created_at field.
+	expertDescCreatedAt := expertFields[2].Descriptor()
+	// expert.DefaultCreatedAt holds the default value on creation for the created_at field.
+	expert.DefaultCreatedAt = expertDescCreatedAt.Default.(func() time.Time)
+	// expertDescID is the schema descriptor for id field.
+	expertDescID := expertFields[0].Descriptor()
+	// expert.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	expert.IDValidator = expertDescID.Validators[0].(func(string) error)
+	expertreleaseFields := schema.ExpertRelease{}.Fields()
+	_ = expertreleaseFields
+	// expertreleaseDescExpertID is the schema descriptor for expert_id field.
+	expertreleaseDescExpertID := expertreleaseFields[1].Descriptor()
+	// expertrelease.ExpertIDValidator is a validator for the "expert_id" field. It is called by the builders before save.
+	expertrelease.ExpertIDValidator = expertreleaseDescExpertID.Validators[0].(func(string) error)
+	// expertreleaseDescVersion is the schema descriptor for version field.
+	expertreleaseDescVersion := expertreleaseFields[2].Descriptor()
+	// expertrelease.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	expertrelease.VersionValidator = expertreleaseDescVersion.Validators[0].(func(string) error)
+	// expertreleaseDescSha256 is the schema descriptor for sha256 field.
+	expertreleaseDescSha256 := expertreleaseFields[4].Descriptor()
+	// expertrelease.Sha256Validator is a validator for the "sha256" field. It is called by the builders before save.
+	expertrelease.Sha256Validator = expertreleaseDescSha256.Validators[0].(func(string) error)
+	// expertreleaseDescRevision is the schema descriptor for revision field.
+	expertreleaseDescRevision := expertreleaseFields[6].Descriptor()
+	// expertrelease.DefaultRevision holds the default value on creation for the revision field.
+	expertrelease.DefaultRevision = expertreleaseDescRevision.Default.(int64)
+	// expertreleaseDescSubmittedByDeviceID is the schema descriptor for submitted_by_device_id field.
+	expertreleaseDescSubmittedByDeviceID := expertreleaseFields[7].Descriptor()
+	// expertrelease.SubmittedByDeviceIDValidator is a validator for the "submitted_by_device_id" field. It is called by the builders before save.
+	expertrelease.SubmittedByDeviceIDValidator = expertreleaseDescSubmittedByDeviceID.Validators[0].(func(string) error)
+	// expertreleaseDescSubmissionRequestID is the schema descriptor for submission_request_id field.
+	expertreleaseDescSubmissionRequestID := expertreleaseFields[8].Descriptor()
+	// expertrelease.SubmissionRequestIDValidator is a validator for the "submission_request_id" field. It is called by the builders before save.
+	expertrelease.SubmissionRequestIDValidator = expertreleaseDescSubmissionRequestID.Validators[0].(func(string) error)
+	// expertreleaseDescCreatedAt is the schema descriptor for created_at field.
+	expertreleaseDescCreatedAt := expertreleaseFields[15].Descriptor()
+	// expertrelease.DefaultCreatedAt holds the default value on creation for the created_at field.
+	expertrelease.DefaultCreatedAt = expertreleaseDescCreatedAt.Default.(func() time.Time)
+	// expertreleaseDescUpdatedAt is the schema descriptor for updated_at field.
+	expertreleaseDescUpdatedAt := expertreleaseFields[16].Descriptor()
+	// expertrelease.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	expertrelease.DefaultUpdatedAt = expertreleaseDescUpdatedAt.Default.(func() time.Time)
+	// expertrelease.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	expertrelease.UpdateDefaultUpdatedAt = expertreleaseDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// expertreleaseDescID is the schema descriptor for id field.
+	expertreleaseDescID := expertreleaseFields[0].Descriptor()
+	// expertrelease.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	expertrelease.IDValidator = expertreleaseDescID.Validators[0].(func(string) error)
 	idempotencyrecordFields := schema.IdempotencyRecord{}.Fields()
 	_ = idempotencyrecordFields
 	// idempotencyrecordDescRequestID is the schema descriptor for request_id field.

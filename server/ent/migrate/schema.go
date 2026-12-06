@@ -163,6 +163,61 @@ var (
 			},
 		},
 	}
+	// ExpertsColumns holds the columns for the "experts" table.
+	ExpertsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString, Unique: true},
+		{Name: "original_device_id", Type: field.TypeString},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// ExpertsTable holds the schema information for the "experts" table.
+	ExpertsTable = &schema.Table{
+		Name:       "experts",
+		Columns:    ExpertsColumns,
+		PrimaryKey: []*schema.Column{ExpertsColumns[0]},
+	}
+	// ExpertReleasesColumns holds the columns for the "expert_releases" table.
+	ExpertReleasesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString, Unique: true},
+		{Name: "expert_id", Type: field.TypeString},
+		{Name: "version", Type: field.TypeString},
+		{Name: "manifest_json", Type: field.TypeString},
+		{Name: "sha256", Type: field.TypeString},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"submitted", "published", "rejected", "withdrawn"}, Default: "submitted"},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "submitted_by_device_id", Type: field.TypeString},
+		{Name: "submission_request_id", Type: field.TypeString},
+		{Name: "reviewed_by", Type: field.TypeString, Nullable: true},
+		{Name: "reviewed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "review_reason", Type: field.TypeString, Nullable: true},
+		{Name: "withdrawn_by", Type: field.TypeString, Nullable: true},
+		{Name: "withdrawn_at", Type: field.TypeTime, Nullable: true},
+		{Name: "withdraw_reason", Type: field.TypeString, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// ExpertReleasesTable holds the schema information for the "expert_releases" table.
+	ExpertReleasesTable = &schema.Table{
+		Name:       "expert_releases",
+		Columns:    ExpertReleasesColumns,
+		PrimaryKey: []*schema.Column{ExpertReleasesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "expertrelease_expert_id_version",
+				Unique:  true,
+				Columns: []*schema.Column{ExpertReleasesColumns[1], ExpertReleasesColumns[2]},
+			},
+			{
+				Name:    "expertrelease_submitted_by_device_id_submission_request_id",
+				Unique:  true,
+				Columns: []*schema.Column{ExpertReleasesColumns[7], ExpertReleasesColumns[8]},
+			},
+			{
+				Name:    "expertrelease_status_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{ExpertReleasesColumns[5], ExpertReleasesColumns[15]},
+			},
+		},
+	}
 	// IdempotencyRecordsColumns holds the columns for the "idempotency_records" table.
 	IdempotencyRecordsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -412,6 +467,8 @@ var (
 		AttachmentBlobsTable,
 		AuditEntriesTable,
 		DevicesTable,
+		ExpertsTable,
+		ExpertReleasesTable,
 		IdempotencyRecordsTable,
 		MobileAccessGrantsTable,
 		MobileDevicesTable,

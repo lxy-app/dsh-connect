@@ -8,6 +8,7 @@ import {
   getMobileSessions,
   getMobileSessionModel,
   getSessionPreset,
+  getSessionExpert,
   getMobileTranscript,
   getMobileMessageFeedback,
   putMobileMessageFeedback,
@@ -20,6 +21,8 @@ import {
   selectMobileSessionModel,
   uploadMobileAttachment,
 } from './mobile-api';
+
+const mobileExpert = { expertId: 'pm', version: 'v1.0.0', sha256: 'a'.repeat(64), effectiveFromTurn: 1, selectionSeq: 2 };
 
 test('session list allows Server command timeout before aborting without extending access calls', async (t) => {
   const originalFetch = globalThis.fetch;
@@ -148,6 +151,20 @@ test('session preset query accepts only the two known ready presets', async (t) 
     });
     await assert.rejects(getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' }));
   }
+});
+
+test('legacy Expert projection remains a scoped read-only query', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return new Response(JSON.stringify({ sessionId: 'ses-1', workspaceId: 'ws-1', status: 'ready', current: mobileExpert }), { status: 200 });
+  };
+  const projection = await getSessionExpert('https://connect.example.com', 'token', 'ses-1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
+  assert.deepEqual(projection.current, mobileExpert);
+  assert.match(urls[0] ?? '', /\/v1\/mobile\/sessions\/ses-1\/expert\?deviceId=dev-1&workspaceId=ws-1$/);
+  assert.equal(urls.length, 1);
 });
 
 test('mobile transcript preserves delivered attachments and delivery-only messages', async (t) => {

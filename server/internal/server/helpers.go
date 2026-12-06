@@ -113,7 +113,7 @@ func httpStatus(code string) int {
 		return http.StatusUnauthorized
 	case protocol.CodeForbidden:
 		return http.StatusForbidden
-	case protocol.CodeInvalidRequest:
+	case protocol.CodeInvalidRequest, protocol.CodeExpertDependencyUnsupported, protocol.CodeUnsupportedContent:
 		return http.StatusBadRequest
 	case protocol.CodeRateLimited:
 		return http.StatusTooManyRequests
@@ -121,7 +121,7 @@ func httpStatus(code string) int {
 		return http.StatusNotFound
 	case protocol.CodePayloadTooLarge:
 		return http.StatusRequestEntityTooLarge
-	case protocol.CodePairingCodeUsed, protocol.CodePairingCodeExpired, protocol.CodePairingChallengeExpired, protocol.CodePairingAlreadyCompleted, protocol.CodeRequestInFlight, protocol.CodeIdempotencyConflict, protocol.CodeConflict, protocol.CodeModelUnavailable, protocol.CodeSessionMigrationRequired, protocol.CodePreviewFailed:
+	case protocol.CodePairingCodeUsed, protocol.CodePairingCodeExpired, protocol.CodePairingChallengeExpired, protocol.CodePairingAlreadyCompleted, protocol.CodeRequestInFlight, protocol.CodeIdempotencyConflict, protocol.CodeConflict, protocol.CodeExpertVersionConflict, protocol.CodeModelUnavailable, protocol.CodeSessionMigrationRequired, protocol.CodePreviewFailed:
 		return http.StatusConflict
 	case protocol.CodePreviewUnsupported:
 		return http.StatusUnsupportedMediaType

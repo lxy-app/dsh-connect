@@ -24,6 +24,9 @@ func TestRequiredScope(t *testing.T) {
 		protocol.MethodSessionFeedbackPut:    "prompt",
 		protocol.MethodSessionFeedbackDelete: "prompt",
 		protocol.MethodSessionCancel:         "cancel",
+		protocol.MethodExpertLocalList:       "read",
+		protocol.MethodSessionExpertGet:      "read",
+		protocol.MethodSessionExpertPrompt:   "prompt",
 	}
 	for method, expected := range tests {
 		actual, ok := requiredScope(method)
@@ -36,6 +39,9 @@ func TestRequiredScope(t *testing.T) {
 	}
 	if !isDurableIdempotentMethod(protocol.MethodSessionModelSelect) {
 		t.Fatal("model selection must use durable requestId idempotency")
+	}
+	if !isDurableIdempotentMethod(protocol.MethodSessionExpertPrompt) {
+		t.Fatal("expert prompt must use durable requestId idempotency")
 	}
 	if isDurableIdempotentMethod(protocol.MethodSessionModelCatalog) {
 		t.Fatal("read-only model catalog must not create idempotency records")

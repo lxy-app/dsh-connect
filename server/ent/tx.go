@@ -26,6 +26,10 @@ type Tx struct {
 	AuditEntry *AuditEntryClient
 	// Device is the client for interacting with the Device builders.
 	Device *DeviceClient
+	// Expert is the client for interacting with the Expert builders.
+	Expert *ExpertClient
+	// ExpertRelease is the client for interacting with the ExpertRelease builders.
+	ExpertRelease *ExpertReleaseClient
 	// IdempotencyRecord is the client for interacting with the IdempotencyRecord builders.
 	IdempotencyRecord *IdempotencyRecordClient
 	// MobileAccessGrant is the client for interacting with the MobileAccessGrant builders.
@@ -177,6 +181,8 @@ func (tx *Tx) init() {
 	tx.AttachmentBlob = NewAttachmentBlobClient(tx.config)
 	tx.AuditEntry = NewAuditEntryClient(tx.config)
 	tx.Device = NewDeviceClient(tx.config)
+	tx.Expert = NewExpertClient(tx.config)
+	tx.ExpertRelease = NewExpertReleaseClient(tx.config)
 	tx.IdempotencyRecord = NewIdempotencyRecordClient(tx.config)
 	tx.MobileAccessGrant = NewMobileAccessGrantClient(tx.config)
 	tx.MobileDevice = NewMobileDeviceClient(tx.config)

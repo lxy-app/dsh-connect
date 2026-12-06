@@ -3,7 +3,7 @@ import type { ConnectorRpcHandler, HostContext, RpcResult, WebRoute } from '../h
 import { errorCode, errorMessage } from '../types.js';
 
 const CHANNEL = '/dsh-connect';
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 96 * 1024;
 
 export type ConnectorHostContext = Pick<HostContext, 'webServer' | 'connection' | 'effect'>;
 
@@ -85,7 +85,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
     size += buffer.length;
     if (size > MAX_BODY_BYTES) {
-      const error = new Error('RPC payload exceeds 64 KiB') as Error & { code: string };
+      const error = new Error('RPC payload exceeds 96 KiB') as Error & { code: string };
       error.code = 'payload_too_large';
       throw error;
     }

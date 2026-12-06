@@ -48,6 +48,7 @@ interface SetupOverrides {
   readonly llm?: LlmRuntime;
   readonly attachments?: AttachmentWiring;
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
+  readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -114,6 +115,7 @@ function setup(overrides: SetupOverrides = {}) {
     logger: { warn() {} },
     ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
     ...(overrides.promptAttachments ? { promptAttachments: overrides.promptAttachments } : {}),
+    ...(overrides.assertOrdinaryPromptAllowed ? { assertOrdinaryPromptAllowed: overrides.assertOrdinaryPromptAllowed } : {}),
   });
   return { adapter, emitted, calls, controller, workspaces };
 }
@@ -133,12 +135,47 @@ test('list derives workspace ownership from workspaceRegistry and filters grants
   });
 });
 
+test('list forwards only granted workspace candidates and still filters old Host results', async () => {
+  const { adapter, calls } = setup();
+  const signal = new AbortController().signal;
+  const result = await adapter.list({ workspaceIds: ['ws-a', 'ws-b'] }, { signal });
+  assert.deepEqual(result.sessions.map((session) => session.sessionId), ['s1']);
+  assert.deepEqual(calls.find(([method]) => method === 'list'), ['list', { cursor: undefined, workspaceIds: ['ws-a'] }, signal]);
+
+  const previous = calls.length;
+  assert.deepEqual(await adapter.list({ workspaceIds: ['ws-b'] }, { signal }), { sessions: [] });
+  assert.equal(calls.length, previous, 'a disjoint user policy must not invoke global Host list');
+  assert.deepEqual(await adapter.list({ workspaceIds: [] }, { signal }), { sessions: [] });
+  assert.equal(calls.length, previous);
+});
+
+test('list rejects malformed workspace filters before any Host read', async () => {
+  const { adapter, calls } = setup();
+  await assert.rejects(adapter.list({ workspaceIds: [null] as unknown as string[] }, { signal: new AbortController().signal }), { code: 'invalid_request' });
+  assert.equal(calls.some(([method]) => method === 'list'), false);
+});
+
 test('prompt cannot use an allowed workspaceId to target another workspace session', async () => {
   const { adapter, calls } = setup();
   await assert.rejects(adapter.prompt({
     sessionId: 's2', workspaceId: 'ws-a', content: [{ type: 'text', text: 'run' }],
   }, { signal: new AbortController().signal, requestId: 'req-1' }), { code: 'workspace_forbidden' });
   assert.equal(calls.some(([method]) => method === 'prompt'), false);
+});
+
+test('ordinary remote prompt rejects retired or unknown Expert Session before Host admission', async () => {
+  const checks: string[] = [];
+  const { adapter, calls } = setup({
+    async assertOrdinaryPromptAllowed(sessionId, workspaceId) {
+      checks.push(`${sessionId}:${workspaceId}`);
+      throw Object.assign(new Error('legacy Expert session'), { code: 'legacy_expert_retired' });
+    },
+  });
+  await assert.rejects(adapter.prompt({ sessionId: 's1', workspaceId: 'ws-a',
+    content: [{ type: 'text', text: 'do not submit' }] },
+  { signal: new AbortController().signal, requestId: 'old-prompt' }), { code: 'legacy_expert_retired' });
+  assert.deepEqual(checks, ['s1:ws-a']);
+  assert.equal(calls.some(([kind]) => kind === 'prompt'), false);
 });
 
 test('prompt preserves DSH request semantics and AbortSignal', async () => {
@@ -352,6 +389,44 @@ test('moving a session to an unauthorized workspace revokes an active follow', a
   const error = eventAt(emitted, 1);
   assert.equal(error.kind, 'connector.error');
   assert.equal(asRecord(error.data).code, 'workspace_forbidden');
+});
+
+test('opt-in list pages the complete authorized Host snapshot without recomputing it', async () => {
+  const summaries = Array.from({ length: 420 }, (_, index): SessionSummary => ({
+    sessionId: `s${index}`, updatedAt: index * 1000, running: false, blank: false, agentAvailable: true,
+    projections: { kind: 'cached', asOfSeq: index, values: { title: `Title ${index} ${'a'.repeat(100)}` } },
+  }));
+  let listCalls = 0;
+  const { adapter, workspaces } = setup({ controller: { async list() { listCalls++; return { items: summaries }; } } });
+  workspaces[0].sessionIds = summaries.map((summary) => summary.sessionId);
+  workspaces[1].sessionIds = [];
+  const all: string[] = [];
+  let page = await adapter.list({ pageBytes: 12_000, workspaceIds: ['ws-a'] }, { signal: new AbortController().signal, requestId: 'req_1' });
+  for (let index = 0; index < 32; index++) {
+    assert.ok(Buffer.byteLength(JSON.stringify({ v: 1, type: 'result', requestId: 'req_2', result: page })) <= 12_000);
+    all.push(...page.sessions.map((summary) => summary.sessionId));
+    if (!page.nextCursor) break;
+    page = await adapter.list({ pageBytes: 12_000, workspaceIds: ['ws-a'], pageCursor: page.nextCursor },
+      { signal: new AbortController().signal, requestId: 'req_2' });
+  }
+  assert.deepEqual(all, summaries.map((summary) => summary.sessionId));
+  assert.equal(listCalls, 1);
+  adapter.dispose();
+});
+
+test('list cursor rejects changed real Session ownership before exposing a page', async () => {
+  const summaries = Array.from({ length: 150 }, (_, index): SessionSummary => ({
+    sessionId: `s${index}`, updatedAt: index * 1000, running: false, blank: false, agentAvailable: true,
+    projections: { kind: 'cached', asOfSeq: index, values: { title: 'A'.repeat(80) } },
+  }));
+  const { adapter, workspaces } = setup({ controller: { async list() { return { items: summaries }; } } });
+  workspaces[0].sessionIds = summaries.map((summary) => summary.sessionId);
+  const page = await adapter.list({ pageBytes: 8_000 }, { signal: new AbortController().signal, requestId: 'req_1' });
+  assert.ok(page.nextCursor);
+  workspaces[0].sessionIds.pop();
+  await assert.rejects(adapter.list({ pageBytes: 8_000, pageCursor: page.nextCursor },
+    { signal: new AbortController().signal, requestId: 'req_2' }), { code: 'workspace_forbidden' });
+  adapter.dispose();
 });
 
 test('list workspaceId filters the requested authorized subset', async () => {
@@ -611,9 +686,15 @@ test('page preserves explicit positive and legacy -1 cuts without replacing them
   assert.deepEqual(throughSeqs, [77, -1]);
 });
 
-test('transcript reports running state from the session list when the page has no turn marker', async () => {
+test('transcript reads passive state without scanning the global session list', async () => {
+  const stateRequests: string[] = [];
   const { adapter } = setup({
     controller: {
+      async list() { throw new Error('global list must not be used by transcript'); },
+      async state({ sessionId }) {
+        stateRequests.push(sessionId);
+        return { queue: null, running: true };
+      },
       async events() {
         return {
           cursor: 98,
@@ -630,7 +711,23 @@ test('transcript reports running state from the session list when the page has n
     { sessionId: 's1', workspaceId: 'ws-a' },
     { signal: new AbortController().signal },
   );
+  assert.deepEqual(stateRequests, ['s1']);
   assert.equal(result.active, true);
+});
+
+test('transcript keeps history readable when passive state is unavailable', async () => {
+  const { adapter } = setup({
+    controller: {
+      async list() { throw new Error('global list must not be used by transcript'); },
+      async state() { throw new Error('state temporarily unavailable'); },
+    },
+  });
+  const result = await adapter.transcript(
+    { sessionId: 's1', workspaceId: 'ws-a' },
+    { signal: new AbortController().signal },
+  );
+  assert.equal(result.active, false);
+  assert.equal(result.messages.length, 0);
 });
 
 test('transcript rejects a workspace claim that does not own the session', async () => {
@@ -939,4 +1036,18 @@ test('cold Session queue null fails closed without treating it as empty or updat
   await assert.rejects(adapter['queue.list'](address, { signal }), { code: 'conflict' });
   await assert.rejects(adapter['queue.update']({ ...address, itemId: 'pending', action: 'remove' }, { signal }), { code: 'conflict' });
   assert.equal(updates, 0);
+});
+
+test('expert admission and ordinary Connector prompt share one Session serial queue', async () => {
+  const { adapter, calls } = setup();
+  let release: (() => void) | undefined;
+  const expert = adapter.runExpertPromptSerialized('s1', () => new Promise<void>((resolve) => { release = resolve; }));
+  await new Promise(setImmediate);
+  const ordinary = adapter.prompt({ sessionId: 's1', workspaceId: 'ws-a', content: [{ type: 'text', text: 'ordinary' }] },
+    { signal: new AbortController().signal, requestId: 'ordinary-locked' });
+  await new Promise(setImmediate);
+  assert.equal(calls.some(([method]) => method === 'prompt'), false);
+  assert.ok(release); release();
+  await expert; await ordinary;
+  assert.equal(calls.filter(([method]) => method === 'prompt').length, 1);
 });

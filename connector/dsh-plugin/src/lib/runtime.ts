@@ -11,8 +11,11 @@ import type { AttachmentByteReader, MessageAttachmentByteReader } from './attach
 import { InteractionBridge } from './interaction-bridge.js';
 import { PairingController } from './pairing.js';
 import { protocolError } from './request-cache.js';
+import { SessionListDiagnostics } from './session-list-diagnostics.js';
 import { ConnectorTransport } from './transport.js';
 import { WorkspacePolicy } from './workspace-policy.js';
+import type { ExpertRuntime } from './experts/runtime.js';
+import { ExpertConnectorCommands } from './experts/connector.js';
 
 export interface ConnectorRuntimeOptions {
   readonly ctx: RuntimeHostContext;
@@ -20,6 +23,7 @@ export interface ConnectorRuntimeOptions {
   readonly serverUrl: string;
   readonly connectorVersion: string;
   readonly logger?: Logger;
+  readonly experts?: ExpertRuntime;
 }
 
 /** Composes pairing, Host adaptation and the single outbound connection. */
@@ -28,9 +32,11 @@ export class ConnectorRuntime extends EventEmitter {
   readonly #store: FileStateStore;
   readonly #logger: Logger;
   readonly #serverUrl: string;
+  readonly #experts: ExpertRuntime | undefined;
   readonly #transport: ConnectorTransport;
   readonly #pairing: PairingController;
   readonly #policy = new WorkspacePolicy();
+  readonly #sessionListDiagnostics = new SessionListDiagnostics();
   #host: HostSessionAdapter | null = null;
   #commands: CommandHandler | null = null;
   #interactions: InteractionBridge | null = null;
@@ -40,12 +46,13 @@ export class ConnectorRuntime extends EventEmitter {
     timer: NodeJS.Timeout;
   }>();
 
-  constructor({ ctx, store, serverUrl, connectorVersion, logger = console }: ConnectorRuntimeOptions) {
+  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, experts }: ConnectorRuntimeOptions) {
     super();
     this.#ctx = ctx;
     this.#store = store;
     this.#logger = logger;
     this.#serverUrl = serverUrl;
+    this.#experts = experts;
     this.#transport = new ConnectorTransport({
       serverUrl,
       getDeviceToken: () => store.get('deviceToken'),
@@ -96,6 +103,11 @@ export class ConnectorRuntime extends EventEmitter {
 
   get transport(): ConnectorTransport {
     return this.#transport;
+  }
+
+  /** A bounded, owner-local summary with hashed request identity only. */
+  sessionListDiagnostics(): ReturnType<SessionListDiagnostics['recent']> {
+    return this.#sessionListDiagnostics.recent();
   }
 
   async start(): Promise<void> {
@@ -331,6 +343,8 @@ export class ConnectorRuntime extends EventEmitter {
         uploads: this.#ctx.fileUploads,
         downloads: ({ attachmentId, signal }) => this.#downloadAttachment(attachmentId, signal),
       },
+      ...(this.#experts ? { assertOrdinaryPromptAllowed: (sessionId: string, workspaceId: string, signal: AbortSignal) =>
+        this.#experts!.assertOrdinaryPromptAllowed(sessionId, workspaceId, signal) } : {}),
     });
     this.#interactions = new InteractionBridge({
       ctx: this.#ctx,
@@ -343,11 +357,18 @@ export class ConnectorRuntime extends EventEmitter {
       graceMs: interactionGraceMs(),
     });
     this.#interactions.attach();
+    const expertCommands = this.#experts
+      ? new ExpertConnectorCommands(this.#experts, this.#policy, this.#ctx.workspaceRegistry, this.#host)
+      : undefined;
     this.#commands = new CommandHandler({
       transport: this.#transport,
       host: this.#host,
+      ...(expertCommands ? { experts: expertCommands } : {}),
       interactions: this.#interactions,
-      logger: this.#logger,
+      logger: { info: (message: string) => {
+        this.#sessionListDiagnostics.record(message);
+        this.#logger.info?.(message);
+      } },
     });
   }
 }

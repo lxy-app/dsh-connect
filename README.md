@@ -38,18 +38,21 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 - **推进**：发送或排队指令，切换模型与推理强度，按权限停止当前轮次。
 - **审批**：一次性审批与提问就地处理；默认 6 秒未响应时先撤回手机卡片，再交回桌面。
 - **语音**：按住说话转写，回复可朗读，支持系统语音或云厂商 ASR/TTS。
+- **历史专家**：新版移动 UI 已移除旧选择/专用发送，并在普通发送前检查旧会话状态；当前 Connector 还会拒绝含旧专家事实的远端普通 prompt。旧版桌面 Connector、DSH 原生发送及插件缺席时不具备同等保证；如需继续普通对话，请新建会话。
 
 **桌面 Connector · 明确开放桌面边界。** 桌面决定可开放的工作区和动作，后端用户策略决定每个账号实际获得的范围。
 
 - **范围授权**：桌面按工作区开放 `read`、`prompt`、`cancel`、`approve`，保存后立即生效。
 - **用户访问**：后端按账号配置桌面、工作区和动作；同一用户的所有登录手机继承相同权限，策略或桌面范围收窄即时生效。
-- **安全边界**：桌面只发起出站 WSS，无需公网入站端口；Host API 适配锁定 DSH `0.2.2-rc.3`。
+- **安全边界**：桌面只发起出站 WSS，无需公网入站端口；Host API 适配锁定 DSH `0.2.2-rc.5`。
+- **本机专家**：在 DSH Connect「AI 资产 → 专家管理」输入自然语言需求，由独立 Agent 生成 JSON/角色 MD 候选，用户预览并确认后保存到本机；会话输入栏「＋ 专家」选择后仅对当前消息生效，使用 DSH 原生 Send/Enter。旧 `/expert` 命令、旧组织审核写入已进入退役，未清旧数据。
 
 **管理后台 · 设备、策略与审计一处掌握。** 面向团队的自托管控制台。
 
 - **设备**：桌面 Connector 配对、吊销和重命名；手机登录设备查看与吊销，一次性桌面配对码带有效期。
 - **策略**：按成员、桌面和工作区组合访问范围，并支持用户视角预览。
 - **审批**：远程审批开关与 TTL；只读会话元数据、待处理请求和完整审计记录。
+- **历史专家审计**：旧专家审核页面和写入入口已下线；Server 保留受原权限约束的历史详情与审计，待另行确认备份及不可逆清理。
 
 > 截图使用本地演示数据，来源与边界见[截图说明](docs/images/README.md)。可打开[交互原型](prototype/dsh-connect-prototype.html)体验完整流程，或访问[官网](https://lxy.app/dsh-connect/)。
 
@@ -315,6 +318,10 @@ dsh-connect/
 | [04-implementation-roadmap.md](docs/04-implementation-roadmap.md) | 阶段、验收标准、测试重点与风险 |
 | [05-p0-verification.md](docs/05-p0-verification.md) | P0 已实现范围、自动化结果与真实 DSH 验收清单 |
 | [06-mobile-attachments-design.md](docs/06-mobile-attachments-design.md) | 移动端文件与图片展示：来源、契约、字节通道、安全与分阶段实施 |
+| [12-expert-module-technical-design.md](docs/12-expert-module-technical-design.md) | 旧专家方案历史设计，现已由本机 AI 创建方案替代 |
+| [17-ai-asset-management-armory-rfc.md](docs/17-ai-asset-management-armory-rfc.md) | 已暂停的 dsh-armory 资产库历史方案 |
+| [19-legacy-expert-retirement-plan.md](docs/19-legacy-expert-retirement-plan.md) | 旧 Expert 代码停写、历史兼容和未来数据清理门槛 |
+| [20-expert-ai-creation-mvp.md](docs/20-expert-ai-creation-mvp.md) | 当前本机 AI 创建与逐条专家调用范围、验证与风险 |
 | [11-ci-cd.md](docs/11-ci-cd.md) | GitHub Actions 质量门禁、组件发布、Website 部署与运维边界 |
 | [server/README.md](server/README.md) | Server 配置、PostgreSQL/SQLite + ent 迁移与管理 API |
 | [apps/admin/README.md](apps/admin/README.md) | 管理后台开发、页面与权限模型 |
