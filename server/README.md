@@ -2,7 +2,7 @@
 
 单实例 Go 中继 Server。它只通过 Connector 调用 `session.*` 方法并中继事件，**不读取 DSH 文件、不直接调用 DSH Service，也不保存会话正文**。
 
-持久层为 **PostgreSQL 18（默认）或 SQLite + ent ORM**：配对码、设备凭据 hash、create/prompt/model.select 幂等结果、审计、管理账号与浏览器会话、手机登录设备与移动令牌、用户访问策略。所有密钥只以 SHA-256 存储。两种数据库共用同一套 ent schema 和 Store 业务代码，由 `DSH_CONNECT_DATABASE_URL` 的 scheme 选择。
+持久层为 **PostgreSQL 18（默认）或 SQLite + ent ORM**：配对码、设备凭据 hash、create/普通 prompt/model.select 幂等结果、旧专家 requestId 与发布/审核历史（仅保留兼容读取和审计，不再允许新写入）、管理账号与浏览器会话、手机登录设备与移动令牌、用户访问策略。所有密钥只以 SHA-256 存储。两种数据库共用同一套 ent schema 和 Store 业务代码，由 `DSH_CONNECT_DATABASE_URL` 的 scheme 选择。
 
 ## 运行
 
@@ -105,6 +105,11 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 | GET | `/v1/admin/users/{id}/access-preview` | owner/admin/auditor | 按用户预览策略可见桌面、工作区和 scopes，不含路径 |
 | GET | `/v1/admin/interactions` | owner/admin/auditor | 只读待处理审批/提问及完整核对上下文，不提供 Admin 决定 |
 | GET/PATCH | `/v1/admin/approval-policy` | 读含 auditor；写 owner/admin | 远程审批开关、30–86400 秒（最长 1 天）TTL 与 revision 乐观锁；默认 600 秒 |
+| GET | `/v1/admin/experts/submissions` | owner/admin/auditor | 旧专家提交历史列表，只读兼容 |
+| GET | `/v1/admin/experts/submissions/{releaseId}` | owner/admin/auditor | 旧快照详情，含 rejected/withdrawn |
+| POST | `/v1/admin/experts/submissions/{releaseId}/approve` | owner/admin | 旧审核写入口已退役，返回 `method_not_supported` |
+| POST | `/v1/admin/experts/submissions/{releaseId}/reject` | owner/admin | 旧审核写入口已退役，返回 `method_not_supported` |
+| POST | `/v1/admin/experts/versions/{releaseId}/withdraw` | owner/admin | 旧撤回写入口已退役，返回 `method_not_supported` |
 | GET | `/v1/admin/settings` | owner/admin | 只读运行配置、数据库方言/健康与生成时间，不含秘密 |
 
 安全约束：
@@ -137,7 +142,9 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 
 Connector 配对链路会向 stderr 输出 `connector connected`、`pair.start received/waiting_desktop_authorization`、`pair.authorize received/completed` 及错误码日志。日志只包含 requestId、deviceId、数量与错误等白名单字段，不记录配对码、token/hash、Authorization、原始帧或工作区路径。配对数据库操作受 `CommandTimeout`（默认 15 秒）约束，内部错误返回 `internal_error`，不会误报为配对码无效。
 
-`session.create`、`session.prompt` 与 `session.model.select` 的 `requestId` 都是持久幂等键，由数据库唯一约束保证：并发重复等待同一执行，完成后的重复直接读取首次结果，不同 method/device/params 复用同一 key 返回 `idempotency_conflict`。不同命令必须使用不同 requestId；模型选择的 sessionId/workspaceId/provider/model/reasoningEffort 都进入请求哈希。
+`session.create`、普通 `session.prompt`、`session.model.select` 及历史 `session.expert.prompt` 的 `requestId` 都在同一持久幂等表中。旧专家新请求已退役：Router 先匹配历史同 ID 的 method/device/params，确定结果原样回放（含曾 accepted），旧 `outcome_unknown` 原样保留、不重新下发；异参冲突；同 ID 在途请求等待既有 flight；**仅新请求**返回 `method_not_supported`。其他方法按既有持久幂等语义并发去重，同一 requestId 不得混用不同命令，模型选择的 sessionId/workspaceId/provider/model/reasoningEffort 进入哈希。
+
+旧 `session.expert.prompt` 不再从持久 `outcome_unknown` 执行恢复写入；原未知结果保留以供只读核对，不得用新 requestId 重发。普通 prompt 和其他命令的幂等/错误语义保持原状。
 
 Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无错误且已完成准入的唯一记录；同一 requestId 重试不重复计数，未提交的离线请求不落记录。该指标表示 Connector 成功响应的唯一 prompt 准入数，不表示 Turn 已完成。
 
@@ -159,6 +166,9 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 | GET | `/v1/mobile/workspaces/{id}/model` | 新建会话草稿的可用模型目录，需 `read`；不创建会话、不读投影或激活 Agent |
 | GET | `/v1/mobile/sessions/{id}/model` | 当前会话模型与可用目录，需 `read`；不激活冷 Agent |
 | GET | `/v1/mobile/sessions/{id}/preset` | 当前 Agent 预设，需 `read`；仅 sequenced 的 standard/cordis 为 ready，其余为 unknown，缺失会话返回 404 |
+| GET | `/v1/mobile/devices/{deviceId}/experts?workspaceId=...` | 旧专家目录已退役，原权限检查后返回 `method_not_supported` |
+| GET | `/v1/mobile/sessions/{id}/expert` | **保留**旧会话只读专家投影与 `unknown`，需 `read`；双壳据此拒绝对旧选中/未决会话发普通 prompt |
+| POST | `/v1/mobile/sessions/{id}/expert/prompt` | 旧专用发送已退役；新 requestId 返回 `method_not_supported`，已持久的 accepted/unknown 结果按原 ID 回放、不落普通 prompt |
 | POST | `/v1/mobile/sessions/{id}/model` | 只切换当前会话模型，需 `prompt`，持久幂等 |
 | GET | `/v1/mobile/events/ws` | 需用户有效 `read`；compact follow 并过滤原始工具 payload |
 | POST | `/v1/mobile/sessions/{id}/prompt` | 发送提示词，需 `prompt`，沿用 requestId 幂等 |
@@ -168,7 +178,7 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 | GET | `/v1/admin/mobile-devices` | 登录设备管理列表 |
 | POST | `/v1/admin/mobile-devices/{id}/revoke` | 管理员吊销单台登录设备 |
 
-会话列表对授权桌面最多并行查询 4 台，单台失败保留其他桌面的会话并附 `warnings`。排查慢查询时，Server 的 `mobile session.list` 日志记录设备 ID 与请求 ID 的 SHA-256 短摘要、阶段、耗时和固定错误分类；实际发送命令的 `connector session.list` 日志还记录本进程连接代次。不记录会话正文、设备名、原始 requestId 或 Connector 返回的错误文本。Connector WebSocket 对桌面反向请求最多同时处理 16 个，超限关闭连接，避免拖住同连接的 `session.list` 结果帧。
+会话列表对授权桌面最多并行查询 4 台，单台失败保留其他桌面的会话并附 `warnings`。Mobile 与 Admin 的 `session.list` 向新 Connector 显式请求含 WebSocket 结果信封的安全字节预算，在最多 21 秒、128 页内收齐同一个短期快照后才向客户端返回；每页与最终返回前重验授权，错误页或撤权不返回先前已经收到的部分列表。旧 Connector 不返回 `nextCursor` 时仍视作完整单页；过大或超限返回明确 warning，不增大全局 WSS 帧上限。排查慢查询时，Server 的 `mobile session.list` 日志记录设备 ID 与请求 ID 的 SHA-256 短摘要、阶段、耗时和固定错误分类；实际发送命令的 `connector session.list` 日志还记录本进程连接代次。不记录会话正文、设备名、原始 requestId 或 Connector 返回的错误文本。Connector WebSocket 对桌面反向请求最多同时处理 16 个，超限关闭连接，避免拖住同连接的 `session.list` 结果帧。
 
 安全约束：
 
@@ -227,6 +237,10 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 | `mobile_access_grants` | 历史遗留逐手机授权数据；不再参与有效权限计算，仅保留表避免破坏性迁移 |
 | `session_attachments` | 会话声明的文件元数据：归属、来源、状态、digest、过期时间（不含路径与字节） |
 | `attachment_blobs` | 按 sha256 去重的 blob 索引，字节存 `DSH_CONNECT_ATTACHMENT_DIR` |
+| `experts` | 旧专家根历史身份与原提交设备；当前不再接受新增旧提交 |
+| `expert_releases` | 旧不可变 manifestJson/sha256 与审核历史；暂留供只读核对，非新本机 AI 创建专家目录 |
+
+旧专家 role-only v1/v2 manifest 校验、原始摘要与审核/撤回事实仍供受原权限保护的历史读取；Connector reverse `expert.submission.create`、`expert.catalog.list/get`、Admin 审核写与移动专用发送均已停写。新专家 AI 创建/逐条调用保存在桌面 Connector 独立目录，由 `dshc-expert-*` Skill 提供，不进入 Server 旧表。Server 尚未执行数据库表清理或自动迁移，历史 Session Log 和审计不改写；永久清理须单独确认数据范围、备份与恢复计划。
 
 修改 schema 后重新生成：
 

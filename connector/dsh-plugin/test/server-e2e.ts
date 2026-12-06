@@ -255,6 +255,19 @@ async function main(): Promise<void> {
     assert.ok(desktopAccess.availableScopes.includes('prompt'));
     assert.ok(desktopAccess.availableScopes.includes('approve'));
 
+    // Retired legacy Expert calls never fall back to ordinary session.prompt.
+    const priorOrdinaryPrompts = host.promptCalls;
+    await assert.rejects(mobileRequest(`/v1/mobile/devices/${deviceId}/experts?workspaceId=ws-1`, phone.accessToken),
+      /method_not_supported/);
+    const retiredBody = {
+      requestId: `mobile-expert-retired-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1',
+      expertSelection: { expertId: 'old-expert', version: '1', sha256: 'a'.repeat(64) }, text: 'do not send',
+    };
+    const retiredURL = `/v1/mobile/sessions/${existingSessionId}/expert/prompt`;
+    await assert.rejects(mobileRequest(retiredURL, phone.accessToken, { method: 'POST', body: retiredBody }),
+      /method_not_supported/);
+    assert.equal(host.promptCalls, priorOrdinaryPrompts, 'retired Expert cannot issue ordinary prompt');
+
     // An active, authorized phone is eligible even before its first poll. The
     // Host waterfall waits at Connector while either the local Owner panel or
     // the phone can decide this one shared request.
@@ -690,6 +703,7 @@ async function main(): Promise<void> {
         'mobile workspace draft catalog + new Session model before first prompt + idempotent replay',
         'mobile model catalog + Session-only selection + model/selection event',
         'device token reconnect',
+        'retired mobile Expert list and dedicated prompt reject without ordinary prompt fallback',
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',

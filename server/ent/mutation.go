@@ -16,6 +16,8 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/attachmentblob"
 	"github.com/deepseek/dsh-connect/server/ent/auditentry"
 	"github.com/deepseek/dsh-connect/server/ent/device"
+	"github.com/deepseek/dsh-connect/server/ent/expert"
+	"github.com/deepseek/dsh-connect/server/ent/expertrelease"
 	"github.com/deepseek/dsh-connect/server/ent/idempotencyrecord"
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
@@ -41,6 +43,8 @@ const (
 	TypeAttachmentBlob    = "AttachmentBlob"
 	TypeAuditEntry        = "AuditEntry"
 	TypeDevice            = "Device"
+	TypeExpert            = "Expert"
+	TypeExpertRelease     = "ExpertRelease"
 	TypeIdempotencyRecord = "IdempotencyRecord"
 	TypeMobileAccessGrant = "MobileAccessGrant"
 	TypeMobileDevice      = "MobileDevice"
@@ -1655,6 +1659,588 @@ func (m *DeviceMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldLastSeenAt(ctx)
 	}
 	return nil, fmt.Errorf("unknown Device field %s", name)
+}
+
+// ExpertMutation represents an operation that mutates the Expert nodes in the graph.
+type ExpertMutation struct {
+	expert.Mutation
+	config
+	id       *string
+	done     bool
+	oldValue func(context.Context) (*Expert, error)
+}
+
+var _ ent.Mutation = (*ExpertMutation)(nil)
+
+// expertOption allows management of the mutation configuration using functional options.
+type expertOption func(*ExpertMutation)
+
+// newExpertMutation creates new mutation for the Expert entity.
+func newExpertMutation(c config, op Op, opts ...expertOption) *ExpertMutation {
+	m := &ExpertMutation{
+		Mutation: *expert.NewMutation(op),
+		config:   c,
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of Expert entities.
+func (m *ExpertMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ExpertMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// withExpertID sets the ID field of the mutation.
+func withExpertID(id string) expertOption {
+	return func(m *ExpertMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *Expert
+		)
+		m.oldValue = func(ctx context.Context) (*Expert, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().Expert.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withExpert sets the old Expert of the mutation.
+func withExpert(node *Expert) expertOption {
+	return func(m *ExpertMutation) {
+		m.oldValue = func(context.Context) (*Expert, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ExpertMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ExpertMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ExpertMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.Op().Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.Op().Is(OpUpdate | OpDelete):
+		return m.Client().Expert.Query().Where(m.Predicates()...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.Op())
+	}
+}
+
+// OldOriginalDeviceID returns the old "original_device_id" field's value of the Expert entity.
+// If the Expert object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertMutation) OldOriginalDeviceID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldOriginalDeviceID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldOriginalDeviceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOriginalDeviceID: %w", err)
+	}
+	return oldValue.OriginalDeviceID, nil
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the Expert entity.
+// If the Expert object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ExpertMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case expert.FieldOriginalDeviceID:
+		return m.OldOriginalDeviceID(ctx)
+	case expert.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown Expert field %s", name)
+}
+
+// ExpertReleaseMutation represents an operation that mutates the ExpertRelease nodes in the graph.
+type ExpertReleaseMutation struct {
+	expertrelease.Mutation
+	config
+	id       *string
+	done     bool
+	oldValue func(context.Context) (*ExpertRelease, error)
+}
+
+var _ ent.Mutation = (*ExpertReleaseMutation)(nil)
+
+// expertreleaseOption allows management of the mutation configuration using functional options.
+type expertreleaseOption func(*ExpertReleaseMutation)
+
+// newExpertReleaseMutation creates new mutation for the ExpertRelease entity.
+func newExpertReleaseMutation(c config, op Op, opts ...expertreleaseOption) *ExpertReleaseMutation {
+	m := &ExpertReleaseMutation{
+		Mutation: *expertrelease.NewMutation(op),
+		config:   c,
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of ExpertRelease entities.
+func (m *ExpertReleaseMutation) SetID(id string) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *ExpertReleaseMutation) ID() (id string, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// withExpertReleaseID sets the ID field of the mutation.
+func withExpertReleaseID(id string) expertreleaseOption {
+	return func(m *ExpertReleaseMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *ExpertRelease
+		)
+		m.oldValue = func(ctx context.Context) (*ExpertRelease, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().ExpertRelease.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withExpertRelease sets the old ExpertRelease of the mutation.
+func withExpertRelease(node *ExpertRelease) expertreleaseOption {
+	return func(m *ExpertReleaseMutation) {
+		m.oldValue = func(context.Context) (*ExpertRelease, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m ExpertReleaseMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m ExpertReleaseMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *ExpertReleaseMutation) IDs(ctx context.Context) ([]string, error) {
+	switch {
+	case m.Op().Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []string{id}, nil
+		}
+		fallthrough
+	case m.Op().Is(OpUpdate | OpDelete):
+		return m.Client().ExpertRelease.Query().Where(m.Predicates()...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.Op())
+	}
+}
+
+// OldExpertID returns the old "expert_id" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldExpertID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldExpertID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldExpertID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpertID: %w", err)
+	}
+	return oldValue.ExpertID, nil
+}
+
+// OldVersion returns the old "version" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// OldManifestJSON returns the old "manifest_json" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldManifestJSON(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldManifestJSON is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldManifestJSON requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldManifestJSON: %w", err)
+	}
+	return oldValue.ManifestJSON, nil
+}
+
+// OldSha256 returns the old "sha256" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldSha256(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldSha256 is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldSha256 requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSha256: %w", err)
+	}
+	return oldValue.Sha256, nil
+}
+
+// OldStatus returns the old "status" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldStatus(ctx context.Context) (v expertrelease.Status, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// OldRevision returns the old "revision" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// OldSubmittedByDeviceID returns the old "submitted_by_device_id" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldSubmittedByDeviceID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldSubmittedByDeviceID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldSubmittedByDeviceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubmittedByDeviceID: %w", err)
+	}
+	return oldValue.SubmittedByDeviceID, nil
+}
+
+// OldSubmissionRequestID returns the old "submission_request_id" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldSubmissionRequestID(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldSubmissionRequestID is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldSubmissionRequestID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubmissionRequestID: %w", err)
+	}
+	return oldValue.SubmissionRequestID, nil
+}
+
+// OldReviewedBy returns the old "reviewed_by" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldReviewedBy(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldReviewedBy is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldReviewedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReviewedBy: %w", err)
+	}
+	return oldValue.ReviewedBy, nil
+}
+
+// OldReviewedAt returns the old "reviewed_at" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldReviewedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldReviewedAt is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldReviewedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReviewedAt: %w", err)
+	}
+	return oldValue.ReviewedAt, nil
+}
+
+// OldReviewReason returns the old "review_reason" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldReviewReason(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldReviewReason is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldReviewReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReviewReason: %w", err)
+	}
+	return oldValue.ReviewReason, nil
+}
+
+// OldWithdrawnBy returns the old "withdrawn_by" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldWithdrawnBy(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldWithdrawnBy is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldWithdrawnBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWithdrawnBy: %w", err)
+	}
+	return oldValue.WithdrawnBy, nil
+}
+
+// OldWithdrawnAt returns the old "withdrawn_at" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldWithdrawnAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldWithdrawnAt is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldWithdrawnAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWithdrawnAt: %w", err)
+	}
+	return oldValue.WithdrawnAt, nil
+}
+
+// OldWithdrawReason returns the old "withdraw_reason" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldWithdrawReason(ctx context.Context) (v string, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldWithdrawReason is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldWithdrawReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWithdrawReason: %w", err)
+	}
+	return oldValue.WithdrawReason, nil
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the ExpertRelease entity.
+// If the ExpertRelease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ExpertReleaseMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.Op().Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if _, exists := m.ID(); !exists || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *ExpertReleaseMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case expertrelease.FieldExpertID:
+		return m.OldExpertID(ctx)
+	case expertrelease.FieldVersion:
+		return m.OldVersion(ctx)
+	case expertrelease.FieldManifestJSON:
+		return m.OldManifestJSON(ctx)
+	case expertrelease.FieldSha256:
+		return m.OldSha256(ctx)
+	case expertrelease.FieldStatus:
+		return m.OldStatus(ctx)
+	case expertrelease.FieldRevision:
+		return m.OldRevision(ctx)
+	case expertrelease.FieldSubmittedByDeviceID:
+		return m.OldSubmittedByDeviceID(ctx)
+	case expertrelease.FieldSubmissionRequestID:
+		return m.OldSubmissionRequestID(ctx)
+	case expertrelease.FieldReviewedBy:
+		return m.OldReviewedBy(ctx)
+	case expertrelease.FieldReviewedAt:
+		return m.OldReviewedAt(ctx)
+	case expertrelease.FieldReviewReason:
+		return m.OldReviewReason(ctx)
+	case expertrelease.FieldWithdrawnBy:
+		return m.OldWithdrawnBy(ctx)
+	case expertrelease.FieldWithdrawnAt:
+		return m.OldWithdrawnAt(ctx)
+	case expertrelease.FieldWithdrawReason:
+		return m.OldWithdrawReason(ctx)
+	case expertrelease.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case expertrelease.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown ExpertRelease field %s", name)
 }
 
 // IdempotencyRecordMutation represents an operation that mutates the IdempotencyRecord nodes in the graph.

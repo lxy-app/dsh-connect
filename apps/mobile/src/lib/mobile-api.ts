@@ -32,9 +32,11 @@ import type {
   MobileUser,
   MobileWorkspaceList,
   MobileWorkspaceSummary,
+  SessionExpert,
 } from '@shared/types/mobile';
 
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
+import { readSessionExpert } from '@shared/lib/expert-wire';
 import {
   normalizeMessageFeedbackNote,
   readMobileMessageFeedback,
@@ -181,6 +183,27 @@ export function describeMobileApiError(error: unknown): string {
       return '这个会话不在当前账号被授权的工作区内。请检查账号访问策略。';
     case 'permission_denied':
       return '桌面 Connector 当前未开放这项动作。请联系管理员检查账号访问策略。';
+    case 'expert_not_installed':
+      return '目标桌面未安装这个专家版本，请安装后重新选择，不会降级为普通指令。';
+    case 'expert_version_conflict':
+      return '专家版本或摘要已变化，请刷新列表并重新选择。';
+    case 'expert_revoked_known':
+      return '这个专家版本已撤回，请选择其他版本或明确切回普通助手。';
+    case 'expert_dependency_missing':
+      return '专家所需能力尚未在桌面就绪，请桌面所有者处理后重试。';
+    case 'expert_dependency_unsupported':
+      return '第一阶段仅支持无 Skill/MCP 依赖的纯角色专家。';
+    case 'expert_mcp_unavailable':
+      return '这个专家需要当前不可用的 MCP 能力，手机端不能绕过该限制。';
+    case 'expert_switch_busy':
+      return '当前 Turn 或队列尚不允许切换专家，请等待空闲后重试。';
+    case 'expert_selection_unknown':
+    case 'outcome_unknown':
+      return '专家指令结果尚不确定，请保持原选择和内容按原请求重试，或到桌面核对。';
+    case 'expert_unsupported_host':
+      return '目标 DSH 或 Connector 不支持专家运行，请更新桌面组件。';
+    case 'unsupported_content':
+      return '专家指令当前仅支持文本。请移除附件，或取消专家切换后使用普通指令。';
     case 'invalid_request':
       return '请求信息不完整或格式不正确。';
     case 'invalid_response':
@@ -357,6 +380,23 @@ export async function getSessionPreset(
     { method: 'GET', accessToken },
   );
   return parseSessionPreset(payload, sessionId, input.workspaceId);
+}
+
+export async function getSessionExpert(
+  serverUrl: string,
+  accessToken: string,
+  sessionId: string,
+  input: { deviceId: string; workspaceId: string },
+): Promise<SessionExpert> {
+  const query = new URLSearchParams({ deviceId: input.deviceId, workspaceId: input.workspaceId });
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/expert?${query.toString()}`,
+    { method: 'GET', accessToken },
+  );
+  const result = readSessionExpert(payload, { sessionId, workspaceId: input.workspaceId });
+  if (!result) throw invalidResponse();
+  return result;
 }
 
 export async function getMobileWorkspaceModel(

@@ -836,6 +836,162 @@ paths:
             application/json:
               schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/experts/submissions:
+    get:
+      tags: [admin]
+      operationId: listAdminExpertSubmissions
+      summary: List desktop-submitted expert releases
+      description: |
+        Available to owner, admin and auditor roles; member is forbidden. Creation is
+        desktop-only: this API deliberately has no POST operation. Optional status is
+        submitted, published, rejected or withdrawn. No Session content is returned.
+      security: [{bootstrapBearer: []}, {adminBearer: []}]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: {type: string, enum: [submitted, published, rejected, withdrawn]}
+      responses:
+        "200":
+          description: Desktop submissions ordered newest first.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/AdminExpertSubmissionListResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/experts/submissions/{releaseId}:
+    parameters:
+      - {name: releaseId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+    get:
+      tags: [admin]
+      operationId: getAdminExpertSubmission
+      summary: Read one expert release and exact immutable manifest
+      description: Available to owner, admin and auditor roles; member is forbidden. Rejected and withdrawn releases remain readable.
+      security: [{bootstrapBearer: []}, {adminBearer: []}]
+      responses:
+        "200":
+          description: Exact release content and lifecycle metadata.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/ExpertRelease}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/experts/submissions/{releaseId}/approve:
+    parameters:
+      - {name: releaseId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+    post:
+      tags: [admin]
+      operationId: approveAdminExpertSubmission
+      summary: Retired expert approval endpoint (always rejects new reviews)
+      deprecated: true
+      description: |
+        After the existing owner/admin role check (auditor/member are forbidden),
+        this legacy endpoint returns `method_not_supported` (HTTP 502). No release is published. Historical
+        submissions and reviews remain available through the authorized GET routes.
+      security: [{bootstrapBearer: []}, {adminBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/expert.schema.json#/$defs/AdminExpertApproveRequest}
+      responses:
+        "200":
+          description: Retired endpoint; current Server returns method_not_supported, never a new published release.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/ExpertRelease}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Historical 409 response; no new reviews are accepted.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: Retired endpoint (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/experts/submissions/{releaseId}/reject:
+    parameters:
+      - {name: releaseId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+    post:
+      tags: [admin]
+      operationId: rejectAdminExpertSubmission
+      summary: Retired expert rejection endpoint (always rejects new reviews)
+      deprecated: true
+      description: After the owner/admin role check (auditor/member forbidden), returns `method_not_supported` (HTTP 502). No release is rejected.
+      security: [{bootstrapBearer: []}, {adminBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/expert.schema.json#/$defs/AdminExpertRejectRequest}
+      responses:
+        "200":
+          description: Retired endpoint; current Server returns method_not_supported, never a new rejected release.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/ExpertRelease}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Historical 409 response; no new reviews are accepted.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: Retired endpoint (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/experts/versions/{releaseId}/withdraw:
+    parameters:
+      - {name: releaseId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+    post:
+      tags: [admin]
+      operationId: withdrawAdminExpertVersion
+      summary: Retired expert withdrawal endpoint (always rejects new changes)
+      deprecated: true
+      description: After the owner/admin role check (auditor/member forbidden), returns `method_not_supported` (HTTP 502). Historical releases remain readable.
+      security: [{bootstrapBearer: []}, {adminBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/expert.schema.json#/$defs/AdminExpertWithdrawRequest}
+      responses:
+        "200":
+          description: Retired endpoint; current Server returns method_not_supported, never a new withdrawal.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/ExpertRelease}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Historical 409 response; no new withdrawals are accepted.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: Retired endpoint (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/admin/pairing-codes:
     post:
       tags: [admin]
@@ -1292,6 +1448,110 @@ paths:
               schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
         "502":
           description: The Connector or Host does not support message feedback (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/devices/{deviceId}/experts:
+    get:
+      tags: [mobileAccess]
+      operationId: listMobileDeviceExperts
+      summary: Retired legacy desktop expert list endpoint
+      deprecated: true
+      description: |
+        Requires the former mobile `read` grant, then returns `method_not_supported`
+        (HTTP 502). New local experts are not listed through this route.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {name: deviceId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      responses:
+        "200":
+          description: Historical response shape, not returned by the retired list endpoint.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/MobileExpertListResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "502":
+          description: The legacy expert list is retired (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/expert:
+    get:
+      tags: [mobileAccess]
+      operationId: getMobileSessionExpert
+      summary: Read the legacy Session expert projection (read-only compatibility)
+      description: |
+        Requires an effective user-policy `read` scope for the device, workspace and
+        Session. Retired Expert history or unresolved requests return `status=unknown`
+        and must not be interpreted as permission to send an ordinary prompt.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      responses:
+        "200":
+          description: Current/pending expert references or explicit ordinary-assistant clear flags.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/MobileSessionExpertResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "502":
+          description: The Connector does not support Session expert state (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/expert/prompt:
+    post:
+      tags: [mobileAccess]
+      operationId: promptMobileSessionExpert
+      summary: Retired legacy expert prompt endpoint (new requests rejected)
+      deprecated: true
+      description: |
+        Requires the former mobile `prompt` grant. A new requestId receives
+        `method_not_supported` (HTTP 502), with no fallback to ordinary
+        `session.prompt`. Matching historical requestIds replay their original
+        accepted or outcome_unknown result; unknown outcomes are not resent.
+        Conflicting method, device or parameters return `idempotency_conflict`.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/expert.schema.json#/$defs/MobileExpertPromptRequest}
+      responses:
+        "200":
+          description: A matching previously accepted requestId is replayed; no new legacy Expert prompt is admitted.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/expert.schema.json#/$defs/SessionExpertPromptResult}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: requestId was reused with different input or Host rejected the selection/admission state.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: The legacy Expert prompt is retired (`method_not_supported`).
           content:
             application/json:
               schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}

@@ -41,6 +41,7 @@ const METHODS = new Set([
   'session.feedback.delete',
   'session.cancel',
   'session.attachment.fetch',
+  'expert.local.list', 'session.expert.get', 'session.expert.prompt',
   'interaction.respond',
 ]);
 
@@ -77,9 +78,18 @@ export interface CommandHost {
   respondInteraction?(params: InteractionRespondParams): ReturnType<HostMethod>;
 }
 
+type ExpertMethod = 'expert.local.list' | 'session.expert.get' | 'session.expert.prompt';
+
+export interface ExpertCommandHost {
+  'expert.local.list'?(params: UnknownRecord, context: CommandContext): unknown;
+  'session.expert.get'?(params: UnknownRecord, context: CommandContext): unknown;
+  'session.expert.prompt'?(params: UnknownRecord, context: CommandContext): unknown;
+}
+
 export interface CommandHandlerOptions {
   readonly transport: MessageTransport;
   readonly host: CommandHost;
+  readonly experts?: ExpertCommandHost;
   readonly interactions?: Pick<InteractionBridge, 'respond'>;
   readonly cache?: RequestCache;
   readonly maxTimeoutMs?: number;
@@ -91,6 +101,7 @@ export interface CommandHandlerOptions {
 export class CommandHandler {
   readonly #transport: MessageTransport;
   readonly #host: CommandHost;
+  readonly #experts: ExpertCommandHost | undefined;
   readonly #cache: RequestCache;
   readonly #interactions: Pick<InteractionBridge, 'respond'> | undefined;
   readonly #maxTimeoutMs: number;
@@ -98,9 +109,10 @@ export class CommandHandler {
   #diagnosticSequence = 0;
   readonly #controllers = new Map<string, AbortController>();
 
-  constructor({ transport, host, interactions, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
+  constructor({ transport, host, experts, interactions, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
     this.#transport = transport;
     this.#host = host;
+    this.#experts = experts;
     this.#interactions = interactions;
     this.#cache = cache;
     this.#maxTimeoutMs = maxTimeoutMs;
@@ -196,6 +208,11 @@ export class CommandHandler {
     try {
       const params: unknown = command.params ?? {};
       const context: CommandContext = { signal: controller.signal, requestId: command.requestId };
+      if (isExpertMethod(command.method)) {
+        const handler = this.#experts?.[command.method];
+        if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
+        return await handler.call(this.#experts, params as UnknownRecord, context);
+      }
       switch (method) {
         case 'list':
           return await this.#executeList(params as SessionListParams, context, command.method, listTrace, listState);
@@ -321,6 +338,9 @@ function listSendErrorCategory(error: unknown): 'payload_too_large' | 'connector
   }
 }
 
+function isExpertMethod(value: string): value is ExpertMethod {
+  return value === 'expert.local.list' || value === 'session.expert.get' || value === 'session.expert.prompt';
+}
 
 function isCommand(value: unknown): value is CommandMessage {
   return isRecord(value)

@@ -281,6 +281,8 @@ export interface SessionController {
   resolveAgent(sessionId: string): Promise<SessionAgentResult>;
   cancel(request: { readonly sessionId: string }): { readonly accepted: boolean };
   follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>;
+  registerPromptGuard?(id: string, guard: (agent: ExpertHostAgent, message: unknown) => void): () => void;
+  setRequiredPromptGuards?(agent: ExpertHostAgent, requiredGuardIds: readonly string[]): void;
 }
 
 export interface HostWorkspace {
@@ -397,6 +399,99 @@ export interface HostFileUploads {
   }): Promise<HostFileUploadValue>;
 }
 
+export interface ExpertHostSession {
+  readonly id: string;
+  readonly inheritedEventCount: number;
+  append?(type: 'command/done', data: { readonly commandId: string; readonly kind: 'error'; readonly text: string }): unknown;
+  snapshotEvents(): readonly SessionWireEvent[];
+}
+
+export interface ExpertHostMessage {
+  readonly id: string;
+  readonly role: 'user';
+  readonly content: readonly { readonly type: 'text'; readonly text: string }[];
+  readonly source: { readonly kind: 'user'; readonly rpcId: string };
+}
+
+export interface ExpertHostAgent {
+  readonly id: string;
+  readonly session: ExpertHostSession;
+  readonly status: 'idle' | 'running';
+  readonly inbox: {
+    readonly nextTurn: readonly ExpertHostMessage[];
+    readonly nextStep: readonly ExpertHostMessage[];
+    remove(messageId: string): boolean;
+    prepend(target: 'next-turn', message: ExpertHostMessage): void;
+  };
+  steer(message: ExpertHostMessage): void;
+  runMaintenance<T>(job: (signal: AbortSignal) => Promise<T>): Promise<T>;
+}
+
+export interface ExpertHostCommandResult {
+  readonly kind: 'success' | 'error';
+  readonly text?: string;
+}
+
+export interface HostExpertAgentLoop {
+  registerClaimGuard(id: string, guard: (agent: ExpertHostAgent, messages: readonly unknown[]) => void): () => void;
+  wakePending(agent: ExpertHostAgent): void;
+}
+
+export interface HostExpertCommands {
+  register(definition: {
+    readonly name: 'expert' | 'expert-preselect';
+    readonly description: string;
+    readonly input: { readonly hint: string; readonly attachments: false };
+    readonly handler: (input: {
+      readonly agent: ExpertHostAgent;
+      readonly rawInput: string;
+      readonly signal: AbortSignal;
+    }) => Promise<ExpertHostCommandResult>;
+  }): () => void;
+  execute(agent: ExpertHostAgent, line: string, attachments: readonly [], signal: AbortSignal): Promise<{
+    readonly result: ExpertHostCommandResult;
+  } | undefined>;
+}
+
+export interface HostExpertProjectionRegistry {
+  register(definition: unknown): Promise<{
+    stateOf(session: ExpertHostSession): unknown;
+    dispose(): Promise<void>;
+  }>;
+}
+
+export interface ExpertDomainTable<T> {
+  get(key: string): T | undefined;
+  entries(): IterableIterator<[string, T]>;
+  put(key: string, value: T): Promise<void>;
+}
+
+export interface ExpertDomain {
+  table<T>(name: string): ExpertDomainTable<T>;
+  close(): Promise<void>;
+}
+
+export interface HostExpertStorageDomains {
+  open(spec: unknown): Promise<ExpertDomain>;
+}
+
+export interface HostExpertSessions {
+  flush(session: ExpertHostSession): Promise<boolean>;
+}
+
+export interface HostExpertAgents {
+  turnBoundaryOf(session: ExpertHostSession): { readonly openTurnStartSeq: number | null };
+}
+
+export interface HostExpertPrompt {
+  section(definition: {
+    readonly name: string;
+    readonly order: number;
+    readonly interpolate: false;
+    readonly text: (context: { readonly agent?: ExpertHostAgent }) => string;
+  }): () => void;
+}
+
 export interface HostContext {
   readonly sessionController: SessionController;
   readonly llm: LlmRuntime;
@@ -411,6 +506,13 @@ export interface HostContext {
    * are stored by the Host and referenced by an opaque receipt, never by path.
    */
   readonly fileUploads?: HostFileUploads;
+  readonly commands?: HostExpertCommands;
+  readonly sessionProjections?: HostExpertProjectionRegistry;
+  readonly storageDomain?: HostExpertStorageDomains;
+  readonly sessions?: HostExpertSessions;
+  readonly agents?: HostExpertAgents;
+  readonly agentLoop?: HostExpertAgentLoop;
+  readonly systemPrompt?: HostExpertPrompt;
   readonly logger?: Logger;
   /** Optional Cordis service lookup; absence keeps older Hosts loadable. */
   get?(name: string): unknown;

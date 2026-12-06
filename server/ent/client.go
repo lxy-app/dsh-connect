@@ -20,6 +20,8 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/attachmentblob"
 	"github.com/deepseek/dsh-connect/server/ent/auditentry"
 	"github.com/deepseek/dsh-connect/server/ent/device"
+	"github.com/deepseek/dsh-connect/server/ent/expert"
+	"github.com/deepseek/dsh-connect/server/ent/expertrelease"
 	"github.com/deepseek/dsh-connect/server/ent/idempotencyrecord"
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
@@ -48,6 +50,10 @@ type Client struct {
 	AuditEntry *AuditEntryClient
 	// Device is the client for interacting with the Device builders.
 	Device *DeviceClient
+	// Expert is the client for interacting with the Expert builders.
+	Expert *ExpertClient
+	// ExpertRelease is the client for interacting with the ExpertRelease builders.
+	ExpertRelease *ExpertReleaseClient
 	// IdempotencyRecord is the client for interacting with the IdempotencyRecord builders.
 	IdempotencyRecord *IdempotencyRecordClient
 	// MobileAccessGrant is the client for interacting with the MobileAccessGrant builders.
@@ -79,6 +85,8 @@ func (c *Client) init() {
 	c.AttachmentBlob = NewAttachmentBlobClient(c.config)
 	c.AuditEntry = NewAuditEntryClient(c.config)
 	c.Device = NewDeviceClient(c.config)
+	c.Expert = NewExpertClient(c.config)
+	c.ExpertRelease = NewExpertReleaseClient(c.config)
 	c.IdempotencyRecord = NewIdempotencyRecordClient(c.config)
 	c.MobileAccessGrant = NewMobileAccessGrantClient(c.config)
 	c.MobileDevice = NewMobileDeviceClient(c.config)
@@ -184,6 +192,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		AttachmentBlob:    NewAttachmentBlobClient(cfg),
 		AuditEntry:        NewAuditEntryClient(cfg),
 		Device:            NewDeviceClient(cfg),
+		Expert:            NewExpertClient(cfg),
+		ExpertRelease:     NewExpertReleaseClient(cfg),
 		IdempotencyRecord: NewIdempotencyRecordClient(cfg),
 		MobileAccessGrant: NewMobileAccessGrantClient(cfg),
 		MobileDevice:      NewMobileDeviceClient(cfg),
@@ -216,6 +226,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		AttachmentBlob:    NewAttachmentBlobClient(cfg),
 		AuditEntry:        NewAuditEntryClient(cfg),
 		Device:            NewDeviceClient(cfg),
+		Expert:            NewExpertClient(cfg),
+		ExpertRelease:     NewExpertReleaseClient(cfg),
 		IdempotencyRecord: NewIdempotencyRecordClient(cfg),
 		MobileAccessGrant: NewMobileAccessGrantClient(cfg),
 		MobileDevice:      NewMobileDeviceClient(cfg),
@@ -253,9 +265,9 @@ func (c *Client) Close() error {
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.AccessPolicy, c.AdminSession, c.ApprovalPolicy, c.AttachmentBlob,
-		c.AuditEntry, c.Device, c.IdempotencyRecord, c.MobileAccessGrant,
-		c.MobileDevice, c.MobilePairingCode, c.PairingCode, c.SessionAttachment,
-		c.User,
+		c.AuditEntry, c.Device, c.Expert, c.ExpertRelease, c.IdempotencyRecord,
+		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode, c.PairingCode,
+		c.SessionAttachment, c.User,
 	} {
 		n.Use(hooks...)
 	}
@@ -266,9 +278,9 @@ func (c *Client) Use(hooks ...Hook) {
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.AccessPolicy, c.AdminSession, c.ApprovalPolicy, c.AttachmentBlob,
-		c.AuditEntry, c.Device, c.IdempotencyRecord, c.MobileAccessGrant,
-		c.MobileDevice, c.MobilePairingCode, c.PairingCode, c.SessionAttachment,
-		c.User,
+		c.AuditEntry, c.Device, c.Expert, c.ExpertRelease, c.IdempotencyRecord,
+		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode, c.PairingCode,
+		c.SessionAttachment, c.User,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -289,6 +301,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.AuditEntry.mutate(ctx, m)
 	case *DeviceMutation:
 		return c.Device.mutate(ctx, m)
+	case *ExpertMutation:
+		return c.Expert.mutate(ctx, m)
+	case *ExpertReleaseMutation:
+		return c.ExpertRelease.mutate(ctx, m)
 	case *IdempotencyRecordMutation:
 		return c.IdempotencyRecord.mutate(ctx, m)
 	case *MobileAccessGrantMutation:
@@ -1103,6 +1119,272 @@ func (c *DeviceClient) mutate(ctx context.Context, m *DeviceMutation) (Value, er
 		return (&DeviceDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Device mutation op: %q", m.Op())
+	}
+}
+
+// ExpertClient is a client for the Expert schema.
+type ExpertClient struct {
+	config
+}
+
+// NewExpertClient returns a client for the Expert from the given config.
+func NewExpertClient(c config) *ExpertClient {
+	return &ExpertClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `expert.Hooks(f(g(h())))`.
+func (c *ExpertClient) Use(hooks ...Hook) {
+	c.hooks.Expert = append(c.hooks.Expert, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `expert.Intercept(f(g(h())))`.
+func (c *ExpertClient) Intercept(interceptors ...Interceptor) {
+	c.inters.Expert = append(c.inters.Expert, interceptors...)
+}
+
+// Create returns a builder for creating a Expert entity.
+func (c *ExpertClient) Create() *ExpertCreate {
+	mutation := newExpertMutation(c.config, OpCreate)
+	return &ExpertCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of Expert entities.
+func (c *ExpertClient) CreateBulk(builders ...*ExpertCreate) *ExpertCreateBulk {
+	return &ExpertCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ExpertClient) MapCreateBulk(slice any, setFunc func(*ExpertCreate, int)) *ExpertCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ExpertCreateBulk{err: fmt.Errorf("calling to ExpertClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ExpertCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ExpertCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for Expert.
+func (c *ExpertClient) Update() *ExpertUpdate {
+	mutation := newExpertMutation(c.config, OpUpdate)
+	return &ExpertUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ExpertClient) UpdateOne(_m *Expert) *ExpertUpdateOne {
+	mutation := newExpertMutation(c.config, OpUpdateOne, withExpert(_m))
+	return &ExpertUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ExpertClient) UpdateOneID(id string) *ExpertUpdateOne {
+	mutation := newExpertMutation(c.config, OpUpdateOne, withExpertID(id))
+	return &ExpertUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for Expert.
+func (c *ExpertClient) Delete() *ExpertDelete {
+	mutation := newExpertMutation(c.config, OpDelete)
+	return &ExpertDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ExpertClient) DeleteOne(_m *Expert) *ExpertDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ExpertClient) DeleteOneID(id string) *ExpertDeleteOne {
+	builder := c.Delete().Where(expert.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.SetOp(OpDeleteOne)
+	return &ExpertDeleteOne{builder}
+}
+
+// Query returns a query builder for Expert.
+func (c *ExpertClient) Query() *ExpertQuery {
+	return &ExpertQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeExpert},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a Expert entity by its id.
+func (c *ExpertClient) Get(ctx context.Context, id string) (*Expert, error) {
+	return c.Query().Where(expert.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ExpertClient) GetX(ctx context.Context, id string) *Expert {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ExpertClient) Hooks() []Hook {
+	return c.hooks.Expert
+}
+
+// Interceptors returns the client interceptors.
+func (c *ExpertClient) Interceptors() []Interceptor {
+	return c.inters.Expert
+}
+
+func (c *ExpertClient) mutate(ctx context.Context, m *ExpertMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ExpertCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ExpertUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ExpertUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ExpertDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown Expert mutation op: %q", m.Op())
+	}
+}
+
+// ExpertReleaseClient is a client for the ExpertRelease schema.
+type ExpertReleaseClient struct {
+	config
+}
+
+// NewExpertReleaseClient returns a client for the ExpertRelease from the given config.
+func NewExpertReleaseClient(c config) *ExpertReleaseClient {
+	return &ExpertReleaseClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `expertrelease.Hooks(f(g(h())))`.
+func (c *ExpertReleaseClient) Use(hooks ...Hook) {
+	c.hooks.ExpertRelease = append(c.hooks.ExpertRelease, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `expertrelease.Intercept(f(g(h())))`.
+func (c *ExpertReleaseClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ExpertRelease = append(c.inters.ExpertRelease, interceptors...)
+}
+
+// Create returns a builder for creating a ExpertRelease entity.
+func (c *ExpertReleaseClient) Create() *ExpertReleaseCreate {
+	mutation := newExpertReleaseMutation(c.config, OpCreate)
+	return &ExpertReleaseCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ExpertRelease entities.
+func (c *ExpertReleaseClient) CreateBulk(builders ...*ExpertReleaseCreate) *ExpertReleaseCreateBulk {
+	return &ExpertReleaseCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ExpertReleaseClient) MapCreateBulk(slice any, setFunc func(*ExpertReleaseCreate, int)) *ExpertReleaseCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ExpertReleaseCreateBulk{err: fmt.Errorf("calling to ExpertReleaseClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ExpertReleaseCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ExpertReleaseCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ExpertRelease.
+func (c *ExpertReleaseClient) Update() *ExpertReleaseUpdate {
+	mutation := newExpertReleaseMutation(c.config, OpUpdate)
+	return &ExpertReleaseUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ExpertReleaseClient) UpdateOne(_m *ExpertRelease) *ExpertReleaseUpdateOne {
+	mutation := newExpertReleaseMutation(c.config, OpUpdateOne, withExpertRelease(_m))
+	return &ExpertReleaseUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ExpertReleaseClient) UpdateOneID(id string) *ExpertReleaseUpdateOne {
+	mutation := newExpertReleaseMutation(c.config, OpUpdateOne, withExpertReleaseID(id))
+	return &ExpertReleaseUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ExpertRelease.
+func (c *ExpertReleaseClient) Delete() *ExpertReleaseDelete {
+	mutation := newExpertReleaseMutation(c.config, OpDelete)
+	return &ExpertReleaseDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ExpertReleaseClient) DeleteOne(_m *ExpertRelease) *ExpertReleaseDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ExpertReleaseClient) DeleteOneID(id string) *ExpertReleaseDeleteOne {
+	builder := c.Delete().Where(expertrelease.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.SetOp(OpDeleteOne)
+	return &ExpertReleaseDeleteOne{builder}
+}
+
+// Query returns a query builder for ExpertRelease.
+func (c *ExpertReleaseClient) Query() *ExpertReleaseQuery {
+	return &ExpertReleaseQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeExpertRelease},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ExpertRelease entity by its id.
+func (c *ExpertReleaseClient) Get(ctx context.Context, id string) (*ExpertRelease, error) {
+	return c.Query().Where(expertrelease.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ExpertReleaseClient) GetX(ctx context.Context, id string) *ExpertRelease {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ExpertReleaseClient) Hooks() []Hook {
+	return c.hooks.ExpertRelease
+}
+
+// Interceptors returns the client interceptors.
+func (c *ExpertReleaseClient) Interceptors() []Interceptor {
+	return c.inters.ExpertRelease
+}
+
+func (c *ExpertReleaseClient) mutate(ctx context.Context, m *ExpertReleaseMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ExpertReleaseCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ExpertReleaseUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ExpertReleaseUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ExpertReleaseDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ExpertRelease mutation op: %q", m.Op())
 	}
 }
 
@@ -2041,13 +2323,13 @@ func (c *UserClient) mutate(ctx context.Context, m *UserMutation) (Value, error)
 type (
 	hooks struct {
 		AccessPolicy, AdminSession, ApprovalPolicy, AttachmentBlob, AuditEntry, Device,
-		IdempotencyRecord, MobileAccessGrant, MobileDevice, MobilePairingCode,
-		PairingCode, SessionAttachment, User []ent.Hook
+		Expert, ExpertRelease, IdempotencyRecord, MobileAccessGrant, MobileDevice,
+		MobilePairingCode, PairingCode, SessionAttachment, User []ent.Hook
 	}
 	inters struct {
 		AccessPolicy, AdminSession, ApprovalPolicy, AttachmentBlob, AuditEntry, Device,
-		IdempotencyRecord, MobileAccessGrant, MobileDevice, MobilePairingCode,
-		PairingCode, SessionAttachment, User []ent.Interceptor
+		Expert, ExpertRelease, IdempotencyRecord, MobileAccessGrant, MobileDevice,
+		MobilePairingCode, PairingCode, SessionAttachment, User []ent.Interceptor
 	}
 )
 

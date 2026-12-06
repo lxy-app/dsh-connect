@@ -1,0 +1,311 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-connect.local/schemas/v1/expert.schema.json",
+  "title": "DSH Connect expert catalog and Session DTOs v1",
+  "$defs": {
+    "ExpertRef": {
+      "type": "object",
+      "required": ["expertId", "version", "sha256"],
+      "properties": {
+        "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      },
+      "additionalProperties": false
+    },
+    "NullableExpertRef": {
+      "anyOf": [{"$ref": "#/$defs/ExpertRef"}, {"type": "null"}]
+    },
+    "ExpertBehavior": {
+      "type": "object",
+      "required": ["identity", "objectives", "workflow", "outputFormat", "guardrails", "clarification"],
+      "properties": {
+        "identity": {"type": "string", "minLength": 1},
+        "objectives": {"type": "string", "minLength": 1},
+        "workflow": {"type": "string", "minLength": 1},
+        "outputFormat": {"type": "string", "minLength": 1},
+        "guardrails": {"type": "string", "minLength": 1},
+        "clarification": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "ExpertManifest": {
+      "type": "object",
+      "description": "Role-only immutable manifest. compilerVersion selects exactly one content shape: v1 requires six behavior sections and exact original compiled roleText without instructions; v2 requires non-empty instructions, forbids behavior, and requires roleText===instructions. The Server enforces exact roleText relationships and the 65536-byte limit.",
+      "required": ["manifestVersion", "expertId", "version", "title", "roleLabel", "summary", "scenarios", "roleText", "compilerVersion", "requiredSkills", "requiredMcp", "allowedMcp"],
+      "properties": {
+        "manifestVersion": {"const": 1},
+        "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "title": {"type": "string", "minLength": 1, "maxLength": 256},
+        "roleLabel": {"type": "string", "minLength": 1, "maxLength": 128},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "scenarios": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
+        "behavior": {"$ref": "#/$defs/ExpertBehavior"},
+        "instructions": {"type": "string", "minLength": 1},
+        "roleText": {"type": "string", "minLength": 1},
+        "compilerVersion": {"type": "string", "enum": ["dsh-connect-role-v1", "dsh-connect-role-v2"]},
+        "requiredSkills": {"type": "array", "maxItems": 0},
+        "requiredMcp": {"type": "array", "maxItems": 0},
+        "allowedMcp": {"type": "array", "maxItems": 0},
+        "minDshVersion": {"const": "0.2.2-rc.5"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {"compilerVersion": {"const": "dsh-connect-role-v1"}},
+            "required": ["compilerVersion"]
+          },
+          "then": {
+            "required": ["behavior"],
+            "not": {"required": ["instructions"]}
+          }
+        },
+        {
+          "if": {
+            "properties": {"compilerVersion": {"const": "dsh-connect-role-v2"}},
+            "required": ["compilerVersion"]
+          },
+          "then": {
+            "required": ["instructions"],
+            "not": {"required": ["behavior"]}
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "ExpertRelease": {
+      "type": "object",
+      "required": ["releaseId", "expertId", "version", "sha256", "status", "revision", "manifestJson", "createdAt", "updatedAt"],
+      "properties": {
+        "releaseId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "status": {"type": "string", "enum": ["submitted", "published", "rejected", "withdrawn"]},
+        "revision": {"type": "integer", "format": "int64", "minimum": 1},
+        "manifestJson": {"type": "string", "minLength": 1, "maxLength": 65536, "description": "Exact manifest text. The byte-level 64 KiB limit is enforced by the Server."},
+        "createdAt": {"type": "string", "format": "date-time"},
+        "updatedAt": {"type": "string", "format": "date-time"},
+        "submittedByDeviceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "submissionRequestId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "reviewedBy": {"type": "string", "minLength": 1, "maxLength": 128},
+        "reviewedAt": {"type": "string", "format": "date-time"},
+        "reviewReason": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "withdrawnBy": {"type": "string", "minLength": 1, "maxLength": 128},
+        "withdrawnAt": {"type": "string", "format": "date-time"},
+        "withdrawReason": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "additionalProperties": false
+    },
+    "AdminExpertSubmissionListResponse": {
+      "type": "object",
+      "required": ["submissions"],
+      "properties": {
+        "submissions": {"type": "array", "items": {"$ref": "#/$defs/ExpertRelease"}}
+      },
+      "additionalProperties": false
+    },
+    "AdminExpertApproveRequest": {
+      "type": "object",
+      "required": ["expectedRevision"],
+      "properties": {"expectedRevision": {"type": "integer", "format": "int64", "minimum": 1}},
+      "additionalProperties": false
+    },
+    "AdminExpertRejectRequest": {
+      "type": "object",
+      "required": ["expectedRevision", "reason"],
+      "properties": {
+        "expectedRevision": {"type": "integer", "format": "int64", "minimum": 1},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "additionalProperties": false
+    },
+    "AdminExpertWithdrawRequest": {
+      "type": "object",
+      "required": ["expectedRevision", "reason"],
+      "properties": {
+        "expectedRevision": {"type": "integer", "format": "int64", "minimum": 1},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "additionalProperties": false
+    },
+    "ExpertSubmissionCreateParams": {
+      "type": "object",
+      "required": ["submissionRequestId", "manifestJson"],
+      "properties": {
+        "submissionRequestId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "manifestJson": {"type": "string", "minLength": 1, "maxLength": 65536}
+      },
+      "additionalProperties": false
+    },
+    "ExpertCatalogListParams": {"type": "object", "additionalProperties": false},
+    "ExpertCatalogGetParams": {
+      "type": "object",
+      "required": ["releaseId"],
+      "properties": {"releaseId": {"type": "string", "minLength": 1, "maxLength": 128}},
+      "additionalProperties": false
+    },
+    "ExpertCatalogItem": {
+      "type": "object",
+      "required": ["releaseId", "expertId", "version", "sha256", "title", "roleLabel", "summary", "status", "revision", "createdAt", "updatedAt"],
+      "properties": {
+        "releaseId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 256},
+        "roleLabel": {"type": "string", "minLength": 1, "maxLength": 128},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "status": {"const": "published"},
+        "revision": {"type": "integer", "format": "int64", "minimum": 1},
+        "createdAt": {"type": "string", "format": "date-time"},
+        "updatedAt": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    },
+    "ExpertCatalogListResult": {
+      "type": "object",
+      "required": ["items"],
+      "properties": {"items": {"type": "array", "items": {"$ref": "#/$defs/ExpertCatalogItem"}}},
+      "additionalProperties": false
+    },
+    "ExpertLocalListParams": {
+      "type": "object",
+      "required": ["workspaceId"],
+      "properties": {"workspaceId": {"type": "string", "minLength": 1, "maxLength": 128}},
+      "additionalProperties": false
+    },
+    "SessionExpertGetParams": {
+      "type": "object",
+      "required": ["sessionId", "workspaceId"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "additionalProperties": false
+    },
+    "ExpertTextContentPart": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": {
+        "type": {"const": "text"},
+        "text": {"type": "string", "minLength": 1, "maxLength": 65536}
+      },
+      "additionalProperties": false
+    },
+    "ExpertClearSemantics": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {"expertSelection": {"type": "null"}},
+            "required": ["expertSelection"]
+          },
+          "then": {
+            "required": ["clearExpert"],
+            "properties": {"clearExpert": {"const": true}}
+          },
+          "else": {
+            "properties": {"clearExpert": {"const": false}}
+          }
+        }
+      ]
+    },
+    "SessionExpertPromptParams": {
+      "type": "object",
+      "required": ["sessionId", "workspaceId", "mode", "content", "expertSelection"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "mode": {"const": "queue"},
+        "content": {"type": "array", "minItems": 1, "maxItems": 1, "items": {"$ref": "#/$defs/ExpertTextContentPart"}},
+        "clientTimeZone": {"type": "string", "minLength": 1, "maxLength": 128},
+        "expertSelection": {"$ref": "#/$defs/NullableExpertRef"},
+        "clearExpert": {"type": "boolean"}
+      },
+      "allOf": [{"$ref": "#/$defs/ExpertClearSemantics"}],
+      "additionalProperties": false
+    },
+    "SessionExpertPromptResult": {
+      "type": "object",
+      "required": ["sessionId", "requestId", "status"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "requestId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "status": {"const": "accepted"}
+      },
+      "additionalProperties": false
+    },
+    "MobileExpertSummary": {
+      "type": "object",
+      "required": ["expertId", "version", "sha256", "title", "roleLabel", "summary", "origin", "status", "selectable", "blockers"],
+      "properties": {
+        "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 256},
+        "roleLabel": {"type": "string", "minLength": 1, "maxLength": 128},
+        "summary": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "origin": {"type": "string", "enum": ["personal", "catalog"]},
+        "status": {"type": "string", "enum": ["ready", "unavailable"]},
+        "selectable": {"type": "boolean"},
+        "blockers": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 256}}
+      },
+      "additionalProperties": false
+    },
+    "MobileExpertListResponse": {
+      "type": "object",
+      "required": ["experts"],
+      "properties": {"experts": {"type": "array", "items": {"$ref": "#/$defs/MobileExpertSummary"}}},
+      "additionalProperties": false
+    },
+    "SessionExpertRef": {
+      "type": "object",
+      "required": ["expertId", "version", "sha256", "effectiveFromTurn", "selectionSeq"],
+      "properties": {
+        "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "version": {"type": "string", "minLength": 1, "maxLength": 128},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "effectiveFromTurn": {"type": "integer", "minimum": 0},
+        "selectionSeq": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "MobileSessionExpertResponse": {
+      "type": "object",
+      "required": ["sessionId", "workspaceId", "status"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "status": {"type": "string", "enum": ["ready", "unknown"]},
+        "current": {"$ref": "#/$defs/SessionExpertRef"},
+        "pending": {"$ref": "#/$defs/SessionExpertRef"},
+        "currentClear": {"const": true},
+        "pendingClear": {"const": true},
+        "error": {"type": "string", "minLength": 1, "maxLength": 512}
+      },
+      "allOf": [
+        {"not": {"required": ["current", "currentClear"]}},
+        {"not": {"required": ["pending", "pendingClear"]}}
+      ],
+      "additionalProperties": false,
+      "description": "Sequenced Host projection or explicit unknown. currentClear/pendingClear explicitly represent the ordinary assistant; current/currentClear and pending/pendingClear are mutually exclusive."
+    },
+    "MobileExpertPromptRequest": {
+      "type": "object",
+      "required": ["requestId", "deviceId", "workspaceId", "expertSelection", "text"],
+      "properties": {
+        "requestId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "deviceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "expertSelection": {"$ref": "#/$defs/NullableExpertRef"},
+        "clearExpert": {"type": "boolean"},
+        "text": {"type": "string", "minLength": 1, "maxLength": 65536},
+        "timeoutMs": {"type": "integer", "minimum": 0, "maximum": 120000}
+      },
+      "allOf": [{"$ref": "#/$defs/ExpertClearSemantics"}],
+      "additionalProperties": false,
+      "description": "Text-only dedicated admission. Exiting an expert requires expertSelection:null and clearExpert:true; attachments and implicit clearing are rejected."
+    }
+  }
+}

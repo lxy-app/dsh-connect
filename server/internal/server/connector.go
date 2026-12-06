@@ -68,7 +68,7 @@ func (s *Server) handleConnector(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	connection.SetReadLimit(s.config.MaxPayloadBytes)
+	connection.SetReadLimit(expertRequestLimit(s.config.MaxPayloadBytes))
 	c := &connectorConn{
 		generation:    connectorGeneration.Add(1),
 		server:        s,

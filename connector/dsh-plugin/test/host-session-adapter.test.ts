@@ -48,6 +48,7 @@ interface SetupOverrides {
   readonly llm?: LlmRuntime;
   readonly attachments?: AttachmentWiring;
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
+  readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -114,6 +115,7 @@ function setup(overrides: SetupOverrides = {}) {
     logger: { warn() {} },
     ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
     ...(overrides.promptAttachments ? { promptAttachments: overrides.promptAttachments } : {}),
+    ...(overrides.assertOrdinaryPromptAllowed ? { assertOrdinaryPromptAllowed: overrides.assertOrdinaryPromptAllowed } : {}),
   });
   return { adapter, emitted, calls, controller, workspaces };
 }
@@ -151,7 +153,6 @@ test('list rejects malformed workspace filters before any Host read', async () =
   await assert.rejects(adapter.list({ workspaceIds: [null] as unknown as string[] }, { signal: new AbortController().signal }), { code: 'invalid_request' });
   assert.equal(calls.some(([method]) => method === 'list'), false);
 });
-
 
 test('prompt cannot use an allowed workspaceId to target another workspace session', async () => {
   const { adapter, calls } = setup();
@@ -1019,4 +1020,18 @@ test('cold Session queue null fails closed without treating it as empty or updat
   await assert.rejects(adapter['queue.list'](address, { signal }), { code: 'conflict' });
   await assert.rejects(adapter['queue.update']({ ...address, itemId: 'pending', action: 'remove' }, { signal }), { code: 'conflict' });
   assert.equal(updates, 0);
+});
+
+test('expert admission and ordinary Connector prompt share one Session serial queue', async () => {
+  const { adapter, calls } = setup();
+  let release: (() => void) | undefined;
+  const expert = adapter.runExpertPromptSerialized('s1', () => new Promise<void>((resolve) => { release = resolve; }));
+  await new Promise(setImmediate);
+  const ordinary = adapter.prompt({ sessionId: 's1', workspaceId: 'ws-a', content: [{ type: 'text', text: 'ordinary' }] },
+    { signal: new AbortController().signal, requestId: 'ordinary-locked' });
+  await new Promise(setImmediate);
+  assert.equal(calls.some(([method]) => method === 'prompt'), false);
+  assert.ok(release); release();
+  await expert; await ordinary;
+  assert.equal(calls.filter(([method]) => method === 'prompt').length, 1);
 });

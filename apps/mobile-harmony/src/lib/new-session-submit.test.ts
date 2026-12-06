@@ -174,6 +174,21 @@ test('a prompt retry does not repeat a confirmed model selection', async () => {
   assert.equal(prompts, 2);
 });
 
+test('retired Expert first input fails closed before create, model, uploads or ordinary prompt', async () => {
+  const selection = { expertId: 'pm', version: 'v1', sha256: 'a'.repeat(64) };
+  for (const attachments of [[], [image()]]) {
+    let sideEffects = 0;
+    await assert.rejects(submitNewSessionDraft({
+      created: null, text: '保留草稿', attachments, expertSelection: selection,
+      createSession: async () => { sideEffects += 1; return created; },
+      selectModel: async () => { sideEffects += 1; },
+      uploadAttachment: async (item) => { sideEffects += 1; return item; },
+      prompt: async () => { sideEffects += 1; },
+    }), /已下线.*不能降级/);
+    assert.equal(sideEffects, 0);
+  }
+});
+
 test('voice transcription only edits the bounded new-session draft', () => {
   assert.equal(appendNewSessionTranscript('', '  第一条指令。 '), '第一条指令。');
   assert.equal(appendNewSessionTranscript('已有文字', '语音补充'), '已有文字\n语音补充');

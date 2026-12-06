@@ -16,9 +16,18 @@ import { protocolError } from './lib/request-cache.js';
 import type { InteractionRespondParams } from './lib/interaction-bridge.js';
 import { ConnectorRuntime } from './lib/runtime.js';
 import { normalizeServerUrl, normalizeSettings } from './lib/settings.js';
+import { ExpertRuntime } from './lib/experts/runtime.js';
+import { expertLocalRpc } from './lib/experts/local-rpc.js';
+import { ExpertCreationFiles } from './lib/expert-creation-files.js';
+import { ExpertGenerationJobs, type GenerationServices } from './lib/expert-generation-jobs.js';
+import { GeneratedExpertSkillProvider, type GeneratedExpertSkillControl } from './lib/generated-expert-skill-provider.js';
+import { generatedExpertPromptAllowed } from './lib/generated-expert-prompt-guard.js';
 
 export const name = 'dsh-connect-connector';
-export const inject = ['sessionController', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads'];
+export const inject = [
+  'sessionController', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads',
+  'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
+];
 
 const VERSION = '0.2.0';
 
@@ -108,12 +117,37 @@ export function localInteractionRpc(
   return success({ accepted: true, interactionId });
 }
 
+function creationPayload(input: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).sort().join(',') !== [...keys].sort().join(',')) {
+    throw protocolError('invalid_request', 'Unexpected AI expert request fields');
+  }
+  return input as Record<string, unknown>;
+}
+
 /** Host entry. Pairing/authorization are explicit calls from the desktop RPC panel. */
 export function apply(ctx: HostContext): void {
   const store = new FileStateStore(
     process.env.DSH_CONNECT_STATE_FILE ?? join(homedir(), '.dsh-connect', 'connector.json'),
   );
   const logger = ctx.logger ?? console;
+  const expertRuntime = new ExpertRuntime(ctx, ctx.workspaceRegistry);
+  const creationFiles = new ExpertCreationFiles(join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-connect', 'generated-experts'));
+  let creationJobs: ExpertGenerationJobs | null = null;
+  const getCreationJobs = (): ExpertGenerationJobs => {
+    if (creationJobs) return creationJobs;
+    const agents: unknown = ctx.get?.('agents');
+    const defaultModel: unknown = ctx.get?.('agentDefaultModel');
+    if (!agents || typeof (agents as { create?: unknown }).create !== 'function'
+      || !defaultModel || typeof (defaultModel as { currentSelection?: unknown }).currentSelection !== 'function') {
+      throw protocolError('method_not_supported', 'Expert AI creation requires Agent and default model services');
+    }
+    creationJobs = new ExpertGenerationJobs({ agents, defaultModel,
+      sessionExists: async (sessionId: string): Promise<boolean> =>
+        (await ctx.sessionController.projections({ sessionId }, new AbortController().signal)) !== null,
+    } as GenerationServices);
+    return creationJobs;
+  };
   const environmentServerUrl = process.env.DSH_CONNECT_URL ?? process.env.DSH_CONNECT_SERVER_URL;
   const recordHostStage = (stage: string, extra: Readonly<Record<string, unknown>> = {}): void => {
     void store.setMany({
@@ -141,6 +175,7 @@ export function apply(ctx: HostContext): void {
       serverUrl: normalizeServerUrl(serverUrl),
       connectorVersion: VERSION,
       logger,
+      experts: expertRuntime,
     });
     return runtime;
   };
@@ -269,8 +304,8 @@ export function apply(ctx: HostContext): void {
         scopes: await store.get('scopes') ?? [],
         pairingState: runtime?.pairing.state ?? 'disconnected',
         connected: runtime?.transport.connected ?? false,
-        sessionListDiagnostics: runtime?.sessionListDiagnostics() ?? [],
         challenge: runtime?.pairing.publicChallenge() ?? null,
+        sessionListDiagnostics: runtime?.sessionListDiagnostics() ?? [],
       };
     },
   };
@@ -278,6 +313,29 @@ export function apply(ctx: HostContext): void {
   try {
     recordHostStage('providing-service');
     ctx.provide('dshConnectConnector', api);
+    // New generated experts use a separate user-invocable Skill namespace; legacy ExpertRef stays untouched.
+    const skillService: unknown = ctx.get?.('skills');
+    const registry = skillService as { registerProvider?: (factory: (control: GeneratedExpertSkillControl) => GeneratedExpertSkillProvider) => () => void;
+      get?: (name: string, options: { scope?: object; cwd?: string; signal?: AbortSignal }) => Promise<{ provider: string } | undefined> } | undefined;
+    if (typeof registry?.registerProvider === 'function' && typeof registry.get === 'function' && ctx.on) {
+      let provider: GeneratedExpertSkillProvider | undefined;
+      ctx.effect(() => registry.registerProvider!((control) => {
+        provider = new GeneratedExpertSkillProvider(creationFiles, control);
+        return provider;
+      }), 'dsh-connect: generated expert skills');
+      ctx.effect(() => creationFiles.subscribe(() => provider?.refresh()), 'dsh-connect: refresh generated experts');
+      const workingDirectory = ctx.get?.('workingDirectory') as { get?: (session: object) => string } | undefined;
+      ctx.effect(() => ctx.on!('agent/pre-step', (async (payload: { agent: { session?: { header?: { cwd?: string } } };
+        messages: readonly unknown[]; signal: AbortSignal }, next: () => Promise<{ kind: 'reject' | 'enter'; messages?: readonly unknown[] }>) => {
+        const decision = await next();
+        if (decision.kind !== 'enter') return decision;
+        const session = payload.agent.session;
+        const cwd = session ? workingDirectory?.get?.(session) ?? session.header?.cwd : undefined;
+        const allowed = await generatedExpertPromptAllowed(decision.messages as never,
+          (name) => registry.get!(name, { scope: payload.agent, cwd, signal: payload.signal }));
+        return allowed ? decision : { kind: 'reject' };
+      }) as never), 'dsh-connect: reject unavailable generated expert commands');
+    }
     recordHostStage('registering-rpc');
     registerConnectorRpc(ctx, async (endpoint, payload, _signal, peer): Promise<RpcResult> => {
       if (peer.principal.kind !== 'owner') {
@@ -297,6 +355,65 @@ export function apply(ctx: HostContext): void {
           case 'interaction.pending':
           case 'interaction.decide':
           case 'interaction.takeover': return localInteractionRpc(endpoint, payload, peer, runtime);
+          case 'expert.creation.model': {
+            creationPayload(payload ?? {}, []);
+            const defaultModel: unknown = ctx.get?.('agentDefaultModel');
+            if (!defaultModel || typeof (defaultModel as { currentSelection?: unknown }).currentSelection !== 'function') {
+              throw protocolError('method_not_supported', 'Default model service unavailable');
+            }
+            const choice = (defaultModel as GenerationServices['defaultModel']).currentSelection();
+            return success({ provider: choice.provider, model: choice.model });
+          }
+          case 'expert.creation.start': {
+            const input = creationPayload(payload, ['requestId', 'description', 'provider', 'model']);
+            if (typeof input.provider !== 'string' || typeof input.model !== 'string') {
+              throw protocolError('invalid_request', 'Explicit model selection required');
+            }
+            return success(getCreationJobs().start('owner', input.requestId as string, input.description as string,
+              { provider: input.provider, model: input.model }));
+          }
+          case 'expert.creation.status': {
+            const input = creationPayload(payload, ['jobId']);
+            if (typeof input.jobId !== 'string' || input.jobId.length > 160) throw protocolError('invalid_request', 'Valid jobId required');
+            return success(getCreationJobs().status('owner', input.jobId));
+          }
+          case 'expert.creation.save': {
+            const input = creationPayload(payload, ['pluginJson', 'agentMd']);
+            const saved = await creationFiles.create(input.pluginJson, input.agentMd);
+            return success({ name: saved.name, displayName: saved.displayName,
+              description: saved.description, profession: saved.profession });
+          }
+          case 'expert.creation.get': {
+            const input = creationPayload(payload, ['name']);
+            if (typeof input.name !== 'string') throw protocolError('invalid_request', 'Expert name required');
+            return success(await creationFiles.detail(input.name));
+          }
+          case 'expert.creation.update': {
+            const input = creationPayload(payload, ['name', 'expectedRevision', 'pluginJson', 'agentMd']);
+            if (typeof input.name !== 'string' || typeof input.expectedRevision !== 'string') {
+              throw protocolError('invalid_request', 'Expert identity and revision required');
+            }
+            return success(await creationFiles.update(input.name, input.expectedRevision, input.pluginJson, input.agentMd));
+          }
+          case 'expert.creation.list':
+            creationPayload(payload ?? {}, []); return success(await creationFiles.inventory());
+          case 'expert.draft.list':
+          case 'expert.session.get':
+          case 'expert.session.reconcile':
+            // Legacy Session facts and unresolved request IDs remain readable.
+            return expertLocalRpc(endpoint, payload, peer, _signal, expertRuntime);
+          case 'expert.draft.upsert':
+          case 'expert.personal.save':
+          case 'expert.draft.prepare':
+          case 'expert.submission.submit':
+          case 'expert.catalog.list':
+          case 'expert.catalog.install':
+          case 'expert.local.list':
+          case 'expert.session.prompt':
+          case 'expert.session.select':
+          case 'expert.session.wake':
+          case 'expert.session.reconcileMalformed':
+            return failure('method_not_supported', 'legacy_expert_retired: use the new local Expert management');
           default: return failure('gateway/bad-request', `Unknown Connector endpoint: ${endpoint}`);
         }
       } catch (error) {
@@ -312,6 +429,8 @@ export function apply(ctx: HostContext): void {
     ctx.effect(() => () => {
       disposed = true;
       stopRuntime();
+      creationJobs?.dispose();
+      void expertRuntime.dispose();
     }, 'dsh-connect: stop connector');
   } catch (error) {
     recordHostStage('apply-failed', {

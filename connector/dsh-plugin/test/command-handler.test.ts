@@ -355,6 +355,46 @@ test('feedback commands are allowlisted and mutations share the requestId outcom
   assert.equal(transport.sent.some((message) => message.error !== undefined), false);
 });
 
+test('expert commands use dedicated adapter and retain requestId outcome', async () => {
+  const transport = new FakeTransport(); const calls: string[] = [];
+  const handler = new CommandHandler({ transport, host: {}, experts: {
+    async 'expert.local.list'() { calls.push('list'); return { experts: [] }; },
+    async 'session.expert.get'() { calls.push('get'); return { sessionId: 's1', workspaceId: 'ws1', status: 'ready' }; },
+    async 'session.expert.prompt'(_params, context) { calls.push('prompt'); return { sessionId: 's1', requestId: context.requestId, status: 'accepted' }; },
+  } });
+  const prompt = { v: 1 as const, type: 'command' as const, requestId: 'expert1', method: 'session.expert.prompt',
+    params: { sessionId: 's1', workspaceId: 'ws1', mode: 'queue', content: [{ type: 'text', text: 'run' }], expertSelection: null, clearExpert: true } };
+  await Promise.all([handler.handle(prompt), handler.handle(prompt)]);
+  await handler.handle({ v: 1, type: 'command', requestId: 'list1', method: 'expert.local.list', params: { workspaceId: 'ws1' } });
+  await handler.handle({ v: 1, type: 'command', requestId: 'get1', method: 'session.expert.get', params: { sessionId: 's1', workspaceId: 'ws1' } });
+  assert.deepEqual(calls, ['prompt', 'list', 'get']);
+});
+
+test('CommandHandler re-enters Host after expert post-flush unknown and recovers the original id', async () => {
+  const transport = new FakeTransport(); let pending = false; let calls = 0;
+  const handler = new CommandHandler({ transport, host: {}, experts: {
+    async 'session.expert.prompt'(_params, context) {
+      calls += 1;
+      if (!pending) { pending = true; throw Object.assign(new Error('post-steer flush failed'), { code: 'outcome_unknown' }); }
+      assert.equal(pending, true);
+      return { sessionId: 's1', requestId: context.requestId, status: 'accepted' };
+    },
+  } });
+  const command = { v: 1 as const, type: 'command' as const, requestId: 'recover-flush', method: 'session.expert.prompt',
+    params: { sessionId: 's1', workspaceId: 'ws1', mode: 'queue', content: [{ type: 'text', text: 'same' }], expertSelection: null, clearExpert: true } };
+  await handler.handle(command); await handler.handle(command);
+  assert.equal(calls, 2);
+  assert.equal(transport.sent[0]?.error?.code, 'outcome_unknown');
+  assert.deepEqual(transport.sent[1]?.result, { sessionId: 's1', requestId: 'recover-flush', status: 'accepted' });
+});
+
+test('expert prompt never falls back to ordinary Host prompt', async () => {
+  const transport = new FakeTransport();
+  const handler = new CommandHandler({ transport, host: { async prompt() { throw new Error('must not run'); } } });
+  await handler.handle({ v: 1, type: 'command', requestId: 'old-expert', method: 'session.expert.prompt', params: {} });
+  assert.equal(transport.sent[0]?.error?.code, 'method_not_found');
+});
+
 test('unknown methods fail without reaching Host', async () => {
   const transport = new FakeTransport();
   const handler = new CommandHandler({ transport, host: {} });

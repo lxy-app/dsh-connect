@@ -54,3 +54,18 @@ test('expired outcomes can be executed again', async () => {
   now = 111;
   assert.equal(await cache.execute('req-4', 'session.list', operation), 2);
 });
+
+test('only dedicated expert outcome_unknown re-enters Host with the same fingerprint', async () => {
+  const cache = new RequestCache(); let calls = 0;
+  const unknown = Object.assign(new Error('flush uncertain'), { code: 'outcome_unknown' });
+  await assert.rejects(cache.execute('expert-req', 'session.expert.prompt', async () => { calls += 1; throw unknown; }, 'same'), unknown);
+  assert.equal(await cache.execute('expert-req', 'session.expert.prompt', async () => { calls += 1; return 'accepted'; }, 'same'), 'accepted');
+  assert.equal(calls, 2);
+  await assert.rejects(cache.execute('other-req', 'session.expert.prompt', async () => { throw unknown; }, 'a'), unknown);
+  await assert.rejects(cache.execute('other-req', 'session.expert.prompt', async () => 'must not run', 'b'), { code: 'idempotency_conflict' });
+
+  let ordinaryCalls = 0;
+  await assert.rejects(cache.execute('ordinary', 'session.prompt', async () => { ordinaryCalls += 1; throw unknown; }), unknown);
+  await assert.rejects(cache.execute('ordinary', 'session.prompt', async () => { ordinaryCalls += 1; throw unknown; }), unknown);
+  assert.equal(ordinaryCalls, 1);
+});

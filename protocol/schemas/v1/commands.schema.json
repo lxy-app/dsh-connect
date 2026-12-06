@@ -45,6 +45,9 @@
             "session.feedback.delete",
             "session.cancel",
             "session.attachment.fetch",
+            "expert.local.list",
+            "session.expert.get",
+            "session.expert.prompt",
             "interaction.respond"
           ]
         },
@@ -469,6 +472,12 @@
       },
       "additionalProperties": false
     },
+    "ExpertLocalListParams": {"$ref": "expert.schema.json#/$defs/ExpertLocalListParams"},
+    "SessionExpertGetParams": {"$ref": "expert.schema.json#/$defs/SessionExpertGetParams"},
+    "SessionExpertPromptParams": {"$ref": "expert.schema.json#/$defs/SessionExpertPromptParams"},
+    "ExpertSubmissionCreateParams": {"$ref": "expert.schema.json#/$defs/ExpertSubmissionCreateParams"},
+    "ExpertCatalogListParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogListParams"},
+    "ExpertCatalogGetParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogGetParams"},
     "ConnectorRequest": {
       "type": "object",
       "required": [
@@ -493,7 +502,10 @@
           "type": "string",
           "enum": [
             "pair.updateGrants",
-            "interaction.audience"
+            "interaction.audience",
+            "expert.submission.create",
+            "expert.catalog.list",
+            "expert.catalog.get"
           ]
         },
         "params": {

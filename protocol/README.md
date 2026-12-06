@@ -12,12 +12,12 @@
 Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DSH Host API 获得，不能通过读取 DSH 文件生成。事件持久游标与实时流坐标不能混用；`assistant.stream` 不携带持久 `seq`。
 
 当前 DSH Host `follow` 不接受 `afterSeq/cursor` 参数。外部 cursor 仅表示客户端恢复意图，Connector 必须重新获取 opening snapshot，再按 `(sessionId,seq)` 去重或通过 page 修复空洞。历史分页的 REST `cursor` 映射为排他的 `beforeSeq`，不是 `throughSeq`。
+
 ## 大会话列表的 WSS 分页
 
 新版 Server 在 `session.list` 命令中显式携带 `pageBytes`（含整个 `result` 信封的字节上限，最多 56 KiB）与已经授权且排序的 `workspaceIds`，Connector 使用本机随机、不含会话数据的 `nextCursor` 将一份完整快照分帧；后续命令以 `pageCursor` 请求同一快照，保持 `workspaceIds/pageBytes` 不变。Server 对 mobile 和 Admin 分别逐页重验用户策略/桌面授权，并在收全所有页后才对外返回完整列表；任意过期、撤权、循环、错误帧、超限或取消都清空已取页面并返回设备 warning，不伪装成完整结果。旧 Connector 未提供 `nextCursor` 时按单帧结果处理；旧 Server 未显式传 `pageBytes` 时，Connector 必须返回完整单帧或小型 `payload_too_large` 错误，绝不只返回第一页。
 
 Connector 快照只留在内存，60 秒到期自动释放，最多 16 个/总计 8 MiB/每个 20,000 条且最多 128 页；单条摘要超过预算或快照容量已满时明确失败，不裁掉会话、标题或状态。移动请求总取页时限 21 秒，低于 App 的 25 秒列表超时；增大或放宽全局 WSS 帧大小不是本设计。分页 cursor 与历史事件 cursor、Host 保留的 `list.cursor` 均互不混用，不能作为权限凭据或记录到日志。
-
 
 ## 远程审批/提问 v1
 
@@ -41,7 +41,7 @@ App REST         POST /v1/mobile/interactions/{interactionId}/decision
 
 ## Create / Prompt / Model Selection 幂等边界
 
-`session.create`、`session.prompt`、`session.model.select` 与 `session.queue.update` 都使用持久 `requestId` 幂等。不同命令必须使用不同的 requestId；相同 ID 搭配不同 method、device 或 params 会返回 `idempotency_conflict`。相同并发或完成后的重放返回首次结果，不会再次到达 Connector。移动新建会话可选传 `agentPreset=standard|cordis`，省略字段时跟随 Host 配置默认（不等于 `standard`）；Server 显式校验 allowlist 并将显式值传入 `session.create` command params 与请求哈希，相同 requestId 改变 preset（包括省略与显式指定的差异）会冲突。返回的 `agentPreset` 保留桌面报告的会话实际预设，不由 Server 从请求推断；显式指定时若桌面响应缺失或不匹配，Server 返回 `internal_error`，不以 201 悄悄降级。此时桌面可能已经创建会话，Router 已保存该 requestId 的首次原始结果；同 ID 重放仍返回错误且不会再次创建，客户端不能换新 ID 盲目重试。模型选择的 `sessionId/workspaceId/provider/model/reasoningEffort` 都进入 command params 与请求哈希。
+`session.create`、普通 `session.prompt`、`session.model.select` 与 `session.queue.update` 使用持久 `requestId` 幂等；旧 `session.expert.prompt` 的已存 requestId 也保留在共享幂等表，**新请求已停用**。不同命令必须使用不同的 requestId；相同 ID 搭配不同 method、device 或 params 返回 `idempotency_conflict`。相同并发或完成后的重放读取首次结果，不再次到达 Connector；旧 Expert 的已存 accepted/outcome_unknown 原样回放，unknown 不再恢复重发。移动新建会话可选传 `agentPreset=standard|cordis`，省略字段时跟随 Host 配置默认（不等于 `standard`）；Server 显式校验 allowlist 并将显式值传入 `session.create` command params 与请求哈希，相同 requestId 改变 preset（包括省略与显式指定的差异）会冲突。返回的 `agentPreset` 保留桌面报告的会话实际预设，不由 Server 从请求推断；显式指定时若桌面响应缺失或不匹配，Server 返回 `internal_error`，不以 201 悄悄降级。此时桌面可能已经创建会话，Router 已保存该 requestId 的首次原始结果；同 ID 重放仍返回错误且不会再次创建，客户端不能换新 ID 盲目重试。模型选择的 `sessionId/workspaceId/provider/model/reasoningEffort` 都进入 command params 与请求哈希。
 
 在 Server 确认设备不在线、尚未向 Connector 提交时，创建、提示词和模型选择请求均返回 `device_offline`，并携带 `error.details.submitted=false`。该结果不写入持久幂等 Store，设备恢复后客户端必须沿用原 `requestId` 重试。命令已经写出后发生断线或 timeout 时结果不确定，Server 仍持久化首次结果，重试不会再次提交。移动端“创建并发送首条指令”依次调用 create、可选的模型选择与 prompt，并分别保留独立请求 ID；create 成功后的后续重试不得重新创建会话，模型已确认后的附件或 prompt 重试不得重复切换。模型未确认时不得继续附件或 prompt。
 
@@ -64,6 +64,14 @@ DELETE /v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback?deviceId=..
 PUT 严格接收 `{requestId,rating,category?,note?,ifVersion}`，其中 `ifVersion` 必须存在且为不透明字符串或 `null`；DELETE 严格接收 `{requestId,ifVersion}` 且版本必须为字符串。`deviceId/workspaceId` 只在 query 中，不允许重复塞进 body。PUT 直接返回 `MobileMessageFeedback`，DELETE 返回 `{absent:true}`，列表返回 `{items:[...]}`；`createdAt/updatedAt` 为整数毫秒。PUT/DELETE 的客户端 `requestId` 由 Router 信封携带，但 Server 不写持久幂等记录；Connector 仅在进程内对相同 requestId + method + params 共享首次结果，缓存丢失后不伪造持久重放。不确定重试保留原 requestId 和输入：Host 以 ifVersion/CAS 防止重复创建或覆盖新版本，删除在已 absent 时仍返回 `{absent:true}`。只有 `MobileMessage.idPersistent===true` 的真实 Host 消息 ID 可作为反馈目标；`message-${seq}` 合成 fallback 不具备该标记。
 
 Host 的 `version-conflict` 映射为 `conflict`（HTTP 409，可不携带 current，客户端重读列表），`session-not-found/target-not-found` 映射为 `not_found`，`note-blank` 与非法输入映射为 `invalid_request`，`note-too-large` 映射为 `payload_too_large`。旧 Connector 或无 `messageFeedback` 的 Host 明确返回 `method_not_supported`（旧 Connector 的等价 `method_not_found` 由 Server 归一化）。审计只记录动作、会话和结果，不记录 note 正文。
+
+## 旧专家 v1 契约（退役兼容，不用于新专家）
+
+`expert.schema.json` 与旧 `ExpertRef/ExpertManifest` 等 DTO 暂保留用于既有提交/会话事实和客户端的只读兼容，**不等于已发布或当前支持新写入**。新本机 AI 创建专家定义位于 Connector 私有 `generated-experts` 目录，通过独立的 `dshc-expert-*` Skill 按消息调用，不使用旧 ExpertRef、旧组织审核表或此 v1 Mobile 路径。
+
+旧 Mobile `GET /v1/mobile/devices/{deviceId}/experts` 在原 `read` 授权后返回 `method_not_supported`；旧 `POST /v1/mobile/sessions/{id}/expert/prompt` 在原 `prompt` 授权后拒绝新请求。Router 先复查持久 requestId 的 method/device/params，再将历史 accepted/outcome_unknown 原样回放、异参拒绝、在途同 ID 等待；**未知结果不再交给 Connector 盲重发**。`GET /v1/mobile/sessions/{id}/expert` 仍按 `read` 返回旧 Session 的选中/未决/unknown 状态，移动端用它阻断旧专家会话被当普通助手发送。旧 Connector reverse `expert.submission.create` 与 `expert.catalog.list/get` 均停写并返回 `method_not_supported`，只保留 Admin 原 RBAC 下的历史提交列表/详情只读；旧本机 `/expert` 命令从 Host 注册表移除，浏览器墓碑 Source 对 `/expert` 和 `/dsc-expert-*` 留稿，Host 插件正常加载时的 pre-step 再拒绝漏入旧字面指令；**整套插件缺席/半加载的 DSH rc.5 不保证发送前硬拦截**。
+
+旧 Server 表、审计和 Session Log 均未物理删除；永久清理须单独确认实例、备份、历史只读替代与数据范围。以上旧协议字段须在客户端升级期留存，不能单独删 schema 让老请求静默变普通 prompt。实施和边界见 [旧 Expert 退役计划](../docs/19-legacy-expert-retirement-plan.md)。
 
 ## App follow 生命周期
 
