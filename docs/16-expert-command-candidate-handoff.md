@@ -1,0 +1,11 @@
+# 专家命令原型移植与启用门槛
+
+2026-12-05 用户改变先前的禁用决定：**不改 DSH 上游源码；接受整个 Connector 缺席、或 Host 插件仍在但浏览器 Client source 半加载时，已保存专家命令可能退化为普通消息**；要求输入框外侧选专家、原生 Send/Enter、纯文本，角色从下一条开始持续生效，直到明确切换。正常插件运行时专家缺版本、摘要不符或已知撤回仍必须拒绝，不应当交给普通助手。后续普通原生消息遇撤回可能在 Agent Loop claim 后丢失，用户已接受；首条专家命令如失败须至少留本地原稿可复制到新会话人工重发，不要求原会话自动恢复。该风险放宽不能描述为已彻底消除误发。
+
+前期隔离候选在被 Git 忽略的 `.tmp/expert-command-candidate/`；`EXPERIMENT.md` 记录最终构建 SHA、300/300 Node 测试、安装版 DSH 0.2.2-rc.5 真 Host 与隔离 Web 浏览器报告。命令使用唯一 `/dsc-expert-<UUID>` token、session+token 不可变 ExpertRef、本机每 requestId 冻结原文备份；Host `expert.session.prompt` 保留 Owner-only 并在目标 `user/message` 精确入账及 flush 后才向 Client 回 success。引用、附件、原生 quote 均不纳入专家命令正文；固定 rc5 私有 live+持久草稿快照都不含引用/quote 才提交。真实浏览器正向纯文本、精确 ref 无效时拒绝留稿、`@` chip 拒绝已验证；HOME4 发现原生 Quote text 在已有 command chip 时静默不插卡，quote-first 的选择器拒绝加入 chip，不宣称 quote 完整可用。最终 per-request 版浏览器报告保留了测试脚本最初误 trim 前导空格的失败断言，复核 raw 字符串后才得到通过；两个 tab 各发独立请求的真实并发仍只有 VM 证据。
+
+候选已定向移入 [Connector 源码](<../connector/dsh-plugin/src/client.ts>)、[Host 专家运行时](<../connector/dsh-plugin/src/lib/experts/runtime.ts>)及[本地 RPC](<../connector/dsh-plugin/src/lib/experts/local-rpc.ts>)，未覆盖原有会话列表诊断等用户未提交改动。移植后的产品包先在忽略的 `.tmp/expert-product-integration-check-3/` 单独编译，Connector **304/304**、SQLite Go Server+Connector E2E 通过；同一隔离 dist 使用安装版 ASAR `0.2.2-rc.5` 的真 Agent Loop、本地假模型，在独立进程 create/resume/mobile-style 三阶段均退出 0：Owner 首条 exact user/message+flush 后 accepted，system 包含专家 roleText，恢复成功 ID 不自动重发，移动原子调用仍 accepted，见 `.tmp/expert-product-real-host/report.md`。不宣称外部真实模型、真实手机网络、产品版本浏览器自然撤回竞态或双标签页独立并发已验收。
+
+旧本地 Connector 制品已复制到忽略的 `.tmp/rollback-expert-profile-20261205-01/dist/` 并核对哈希。用户本轮授权启用原型后，当前 Profile 的本地链接 `@lxyapp/dsh-connect` 经 `set_bundle(false)`→产品 `npm test` **304/304**→SQLite `test:e2e` **ok:true**→`set_bundle(true)`，两次 Profile 操作均 `application:applied`；live Client Slot Inspect `conversation.input.left` 显示 `dsh-connect-expert-candidate-picker`（order 4）和存量风险警示，`conversation.input.overlay` 没有新的专家浮层，插件管理器报告 enabled/active。当前 GUI URL `http://127.0.0.1:65373/` 可达但匿名访问 HTTP 401；用户刷新当前页面后确认输入框左侧出现一个**默认文案为「选择下一条身份」的下拉选择器**。这确认了外侧入口的视觉存在，不等于已在当前真实会话发送专家消息，也不等于验证了下拉选项的全部可选状态；未启动替代 Web 服务器。运行版 DSH 上游及 `app.asar` 没有修改，历史上游补丁不安装。
+
+仍须提示：插件全缺席或 Client source 半加载时，已保存命令可回退普通发送；用户已明确接受，但不是故障自动恢复。只有纯文本命令走专家准入，附件/原生 quote/结构化 `@` 引用不支持；后续普通原生消息遇已选专家撤回仍可能在 Loop 认领后丢失。若撤回风险不可接受，不要继续在已选专家的旧会话发送，先从可验证路径新建普通会话。
