@@ -1,6 +1,6 @@
 # 专家原生发送准入：DSH 上游扩展 RFC
 
-状态：**此 DSH 上游补丁方案未发布且未安装，当前安装版 DSH 不修改。** 用户最初只放宽“整个插件缺席时可能误发”，随后又明确放宽 Host 在、浏览器 Client source 半加载时的误发风险，授权移植**仅插件实现**的专家私有命令与输入框外选择器，并要求如实警示。用户确认专家从下一条开始持续作用于本会话，接受以后撤回引起的后续消息丢失；首条故障至少保留可复制浏览器原稿，接受人工到新会话核对重发，不要求原会话自动恢复。隔离候选构建 300/300，真实安装版 DSH Host+Web 覆盖纯文本发送、测试版无效精确 ref 拒绝留稿、真正 `@` 引用拒绝及原生 quote 组合态不可达；最终每 requestId 冻结备份版也完成浏览器验证，双标签两条独立并发请求仍仅 VM 证据。产品 Connector 源码已定向移植，原包与隔离副本均通过 **304/304** Node 测试及 SQLite Connector–Server E2E；隔离产品 dist 使用安装版 ASAR `0.2.2-rc.5` 真 Host 本地假模型三阶段均退出 0。用户授权的当前 Profile 本地链接 `@lxyapp/dsh-connect` 经停用→生产构建/回归→启用，两次插件管理操作均为 `application:applied`；live Client Slot Inspect 已见外侧专家选择器和存量警示、无额外发送按钮。当前 GUI URL 可达但匿名访问 401，没有已登录页面视觉截图；请刷新页面后核对。上游 DSH `app.asar` 与历史 `dsh-v0.2.2-rc.5` 补丁均未修改或安装。
+状态：**此 DSH 上游补丁方案已不采用；未发布、未安装，本仓库不保存补丁，当前安装版 DSH 不修改。** 用户最初只放宽“整个插件缺席时可能误发”，随后又明确放宽 Host 在、浏览器 Client source 半加载时的误发风险，授权移植**仅插件实现**的专家私有命令与输入框外选择器，并要求如实警示。用户确认专家从下一条开始持续作用于本会话，接受以后撤回引起的后续消息丢失；首条故障至少保留可复制浏览器原稿，接受人工到新会话核对重发，不要求原会话自动恢复。隔离候选构建 300/300，真实安装版 DSH Host+Web 覆盖纯文本发送、测试版无效精确 ref 拒绝留稿、真正 `@` 引用拒绝及原生 quote 组合态不可达；最终每 requestId 冻结备份版也完成浏览器验证，双标签两条独立并发请求仍仅 VM 证据。产品 Connector 源码已定向移植，原包与隔离副本均通过 **304/304** Node 测试及 SQLite Connector–Server E2E；隔离产品 dist 使用安装版 ASAR `0.2.2-rc.5` 真 Host 本地假模型三阶段均退出 0。用户授权的当前 Profile 本地链接 `@lxyapp/dsh-connect` 经停用→生产构建/回归→启用，两次插件管理操作均为 `application:applied`；live Client Slot Inspect 已见外侧专家选择器和存量警示、无额外发送按钮。当前 GUI URL 可达但匿名访问 401，没有已登录页面视觉截图；请刷新页面后核对。上游 DSH `app.asar` 与历史 `dsh-v0.2.2-rc.5` 补丁均未修改或安装。
 
 ## 问题与安全门槛
 
@@ -59,6 +59,6 @@
 
 ## 上游补丁与验收现状
 
-完整可应用的上游差异保存在 [DSH `dsh-v0.2.2-rc.5` 专家原生发送补丁](<patches/dsh-v0.2.2-rc.5-expert-native.patch>)，包含源码、正式 Session 格式记录、生成目录、双语文档和 TS/Python/Web 已验证金样本；目标基线是该 tag 的提交 `9c2670d3bce5275e0d1610272958121af87787bb`。在**干净、同版本**的 DSH 检出中先运行 `git apply --check <补丁>` 再应用；不得对正在运行的 `app.asar` 直接覆盖。补丁在隔离工作树已通过 `git apply --reverse --check` 与 `git diff --check`，不等于已被上游合并或 Desktop 发布。
+该方案只在本地隔离检出中验证过，**本仓库不保存上游补丁，也不对 DSH 上游源码或运行中的 `app.asar` 打补丁**。隔离基线是公开 tag `dsh-v0.2.2-rc.5` 的提交 `9c2670d3bce5275e0d1610272958121af87787bb`，相关差异与验证记录只保留在项目忽略的 `.tmp/` 工作目录，不进入版本库；这不等于补丁已获上游合并或 Desktop 发布。
 
-已执行：上游 `build:artifacts` 8/8、`build:check` 2/2；Agent Loop 528/528、TS SDK 41/41 无密钥快照回放、Python SDK `sdk-snapshot`/`sdk-restart` 金样本刷新后复验、隔离真实 Host 六阶段及 Web 原生附件/引文/引用专项 16/16。完整 `doc-sync` 的内容门禁已通过，仍有本机原生 addon/codesign 环境失败；全量 Web 回归也未通过（部分 Forge 界面用例失败），不能将专项通过写成全站通过。Connector 联合浏览器已验证选择挂起时原生 Enter 留稿、对账后原稿以专家角色提交；有效文件+PNG 通过原生 Send 同序成为持久 `user/message`，模拟已知撤回时草稿和两张卡片留存。测试-only 模型容量缺失导致装配失败后，同一原 MessageId 和 file/image/text 在磁盘 inbox 保留，修正测试上下文并手动 wake 后一次入账；这不是第二个 Host 进程的冷恢复或模型成功答复。原生 quote UI、真实 Host catalog 撤回在上述**补丁方案**联合浏览器中仍未覆盖。DSH 上游补丁没有安装到当前 GUI；Connector Profile 仅应用了后来确认的桌面禁用版本。
+隔离检出中的已执行项：上游 `build:artifacts` 8/8、`build:check` 2/2；Agent Loop 528/528、TS SDK 41/41 无密钥快照回放、Python SDK `sdk-snapshot`/`sdk-restart` 金样本刷新后复验、隔离真实 Host 六阶段及 Web 原生附件/引文/引用专项 16/16。完整 `doc-sync` 的内容门禁已通过，仍有本机原生 addon/codesign 环境失败；全量 Web 回归也未通过（部分 Forge 界面用例失败），不能将专项通过写成全站通过。Connector 联合浏览器已验证选择挂起时原生 Enter 留稿、对账后原稿以专家角色提交；有效文件+PNG 通过原生 Send 同序成为持久 `user/message`，模拟已知撤回时草稿和两张卡片留存。测试-only 模型容量缺失导致装配失败后，同一原 MessageId 和 file/image/text 在磁盘 inbox 保留，修正测试上下文并手动 wake 后一次入账；这不是第二个 Host 进程的冷恢复或模型成功答复。原生 quote UI、真实 Host catalog 撤回在上述**补丁方案**联合浏览器中仍未覆盖。DSH 上游补丁没有安装到当前 GUI；Connector Profile 仅应用了后来确认的桌面禁用版本。
