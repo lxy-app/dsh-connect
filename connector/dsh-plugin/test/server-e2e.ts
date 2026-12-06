@@ -387,6 +387,7 @@ async function main(): Promise<void> {
       '/v1/mobile/sessions', phone.accessToken,
     );
     assert.ok(mobileSessions.sessions.some((session) => session.sessionId === existingSessionId));
+    assert.ok(mobileSessions.sessions.some((session) => session.sessionId === mobileCreated.sessionId));
     const releaseBulk = host.addBulkSessions(560);
     try {
       const before = host.listCalls;
@@ -409,7 +410,6 @@ async function main(): Promise<void> {
     } finally {
       releaseBulk();
     }
-    assert.ok(mobileSessions.sessions.some((session) => session.sessionId === mobileCreated.sessionId));
     const mobileTranscript = await mobileRequest<{
       readonly messages: readonly {
         readonly role: string;
@@ -834,9 +834,9 @@ async function waitForServer(): Promise<{ readonly code: string }> {
 
 interface HostFixture {
   createCalls: number;
+  readonly createPresets: (string | undefined)[];
   listCalls: number;
   addBulkSessions(count: number): () => void;
-  readonly createPresets: (string | undefined)[];
   promptCalls: number;
   attachmentReads: number;
   modelSelectCalls: number;
@@ -916,6 +916,7 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
   };
   const host: HostFixture = {
     createCalls: 0,
+    createPresets: [],
     listCalls: 0,
     addBulkSessions(count) {
       const workspace = workspaces[0];
@@ -925,7 +926,6 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
       ids.push(...Array.from({ length: count }, (_, index) => `e2e-bulk-${index}`));
       return () => { ids.splice(start, count); };
     },
-    createPresets: [],
     promptCalls: 0,
     attachmentReads: 0,
     modelSelectCalls: 0,

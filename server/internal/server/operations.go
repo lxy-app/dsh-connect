@@ -160,6 +160,7 @@ func (s *Server) listAdminDeviceSessions(ctx context.Context, record store.Devic
 	}
 	return adminDeviceSessions{sessions: sessions}
 }
+
 func (s *Server) recheckAdminSessionAccess(ctx context.Context, original store.DeviceRecord) *protocol.Error {
 	actor, ok := adminFromContext(ctx)
 	if !ok {

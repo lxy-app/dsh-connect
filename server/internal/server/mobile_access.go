@@ -307,6 +307,7 @@ func (s *Server) listMobileDeviceSessions(ctx context.Context, userID, deviceID 
 		return output
 	}
 	requestDigest := sha256.Sum256([]byte(requestID))
+	requestHash = hex.EncodeToString(requestDigest[:8])
 	// This is an optimization hint, not an authorization boundary: older
 	// Connectors may ignore it, so the response is filtered again below.
 	workspaceIDs := make([]string, 0, len(workspaces))
@@ -314,7 +315,6 @@ func (s *Server) listMobileDeviceSessions(ctx context.Context, userID, deviceID 
 		workspaceIDs = append(workspaceIDs, workspaceID)
 	}
 	sort.Strings(workspaceIDs)
-	requestHash = hex.EncodeToString(requestDigest[:8])
 	stage = "connector.rpc"
 	listed, commandError := s.collectConnectorSessions(ctx, deviceID, requestID,
 		map[string]any{"workspaceIds": workspaceIDs},

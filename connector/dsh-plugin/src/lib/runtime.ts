@@ -10,8 +10,8 @@ import type { AttachmentWiring } from './host-session-adapter.js';
 import type { AttachmentByteReader, MessageAttachmentByteReader } from './attachment-fetch.js';
 import { InteractionBridge } from './interaction-bridge.js';
 import { PairingController } from './pairing.js';
-import { SessionListDiagnostics } from './session-list-diagnostics.js';
 import { protocolError } from './request-cache.js';
+import { SessionListDiagnostics } from './session-list-diagnostics.js';
 import { ConnectorTransport } from './transport.js';
 import { WorkspacePolicy } from './workspace-policy.js';
 import type { ExpertRuntime } from './experts/runtime.js';
@@ -35,8 +35,8 @@ export class ConnectorRuntime extends EventEmitter {
   readonly #experts: ExpertRuntime | undefined;
   readonly #transport: ConnectorTransport;
   readonly #pairing: PairingController;
-  readonly #sessionListDiagnostics = new SessionListDiagnostics();
   readonly #policy = new WorkspacePolicy();
+  readonly #sessionListDiagnostics = new SessionListDiagnostics();
   #host: HostSessionAdapter | null = null;
   #commands: CommandHandler | null = null;
   #interactions: InteractionBridge | null = null;
@@ -104,11 +104,11 @@ export class ConnectorRuntime extends EventEmitter {
   get transport(): ConnectorTransport {
     return this.#transport;
   }
+
   /** A bounded, owner-local summary with hashed request identity only. */
   sessionListDiagnostics(): ReturnType<SessionListDiagnostics['recent']> {
     return this.#sessionListDiagnostics.recent();
   }
-
 
   async start(): Promise<void> {
     const [deviceId, workspaces, scopes, deviceToken] = await Promise.all([

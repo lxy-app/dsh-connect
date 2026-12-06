@@ -71,9 +71,9 @@ export type SessionFollowFrame =
     };
 
 export interface SessionListRequest {
+  readonly cursor?: string;
   /** Optional Host-side candidate filter; older DSH versions ignore this field. */
   readonly workspaceIds?: readonly string[];
-  readonly cursor?: string;
 }
 
 export interface SessionCreateRequest {

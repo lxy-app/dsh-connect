@@ -63,8 +63,8 @@ test('session.list records received, Host duration and result without private co
   await handler.handle(command); // cached response must not claim another Host invocation
   assert.equal(transport.sent[0]?.type, 'result');
   assert.equal(transport.sent[1]?.type, 'result');
-  const responseBytes = Buffer.byteLength(JSON.stringify(transport.sent[0]));
   const requestHash = createHash('sha256').update(secret).digest('hex').slice(0, 16);
+  const responseBytes = Buffer.byteLength(JSON.stringify(transport.sent[0]));
   assert.deepEqual(logs.map((line) => line.replace(/elapsedMs=\d+/, 'elapsedMs=N')),
     [
       `DSH Connect session.list trace=1 requestHash=${requestHash} command_received`,
@@ -106,8 +106,8 @@ test('session.list timeout logs a fixed category while preserving AbortSignal an
   assert.equal(logs.length, 6);
   assert.match(logs[2] ?? '', /host_timeout pending=true elapsedMs=\d+$/);
   assert.match(logs[3] ?? '', /host_finished outcome=error category=timeout elapsedMs=\d+$/);
-  assert.match(logs[5] ?? '', /send_queued$/);
   assert.match(logs[4] ?? '', /response_constructed outcome=error category=timeout$/);
+  assert.match(logs[5] ?? '', /send_queued$/);
   assert.equal(logs.join('\n').includes('/private/token'), false);
 });
 
@@ -154,10 +154,11 @@ test('session.list Host failures and throwing logger do not leak or alter the pr
   assert.equal(transport.sent[0]?.error?.code, sensitive); // unchanged wire semantics
   assert.equal(logs.length, 5);
   assert.match(logs[2] ?? '', /host_finished outcome=error category=host elapsedMs=\d+$/);
-  assert.match(logs[4] ?? '', /send_queued$/);
   assert.match(logs[3] ?? '', /response_constructed outcome=error category=host$/);
+  assert.match(logs[4] ?? '', /send_queued$/);
   assert.equal(logs.join('\n').includes(sensitive), false);
 });
+
 test('oversized session.list result sends a small error instead of leaving Server waiting', async () => {
   const logs: string[] = [];
   const sent: TransportEnvelope[] = [];
@@ -186,7 +187,6 @@ test('oversized session.list result sends a small error instead of leaving Serve
   assert.ok(logs.some((line) => /send_failed category=payload_too_large$/.test(line)));
   assert.ok(logs.some((line) => /host_finished outcome=success elapsedMs=\d+$/.test(line)));
 });
-
 
 test('session.list invalid timeout is classified without claiming a Host call', async () => {
   const transport = new FakeTransport();

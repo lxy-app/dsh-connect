@@ -68,17 +68,17 @@ import { PromptAttachmentAdmitter } from './prompt-attachments.js';
 import type { AttachmentByteDownloader } from './prompt-attachments.js';
 import { protocolError } from './request-cache.js';
 import { queuePage } from './session-queue.js';
+import { fitTranscriptBudget } from './transcript-budget.js';
 import { SessionListPager } from './session-list-pager.js';
 import type { SessionListPage } from './session-list-pager.js';
-import { fitTranscriptBudget } from './transcript-budget.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
 
 export interface SessionListParams {
   readonly cursor?: string;
+  readonly workspaceId?: string;
   readonly workspaceIds?: readonly string[];
   readonly pageCursor?: string;
   readonly pageBytes?: number;
-  readonly workspaceId?: string;
 }
 
 export interface SessionCreateParams {
@@ -274,8 +274,8 @@ export class HostSessionAdapter {
   readonly #assertOrdinaryPromptAllowed: HostSessionAdapterOptions['assertOrdinaryPromptAllowed'];
   #sessions = new Map<string, string>();
   readonly #follows = new Map<string, FollowSubscription>();
-  readonly #listPager = new SessionListPager<SessionSummaryView>();
   readonly #sessionOperations = new Map<string, Promise<void>>();
+  readonly #listPager = new SessionListPager<SessionSummaryView>();
 
   constructor({
     controller,
@@ -321,6 +321,7 @@ export class HostSessionAdapter {
   async list(
     params: SessionListParams, { signal, requestId = 'local' }: { readonly signal: AbortSignal; readonly requestId?: string },
   ): Promise<SessionListPage<SessionSummaryView>> {
+    this.#requireScope('read');
     if (params.workspaceIds !== undefined && (!Array.isArray(params.workspaceIds)
       || params.workspaceIds.some((id) => typeof id !== 'string' || id.length === 0))) {
       throw protocolError('invalid_request', 'workspaceIds must contain workspace IDs');
@@ -334,7 +335,6 @@ export class HostSessionAdapter {
     if (params.pageCursor !== undefined && params.pageBytes === undefined) {
       throw protocolError('invalid_request', 'Session list page cursor requires a frame budget');
     }
-    this.#requireScope('read');
     this.#refreshWorkspaces();
     const allowed = new Set(this.#policy.list()
       .map((workspace) => workspace.id)
