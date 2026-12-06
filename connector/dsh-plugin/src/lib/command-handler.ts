@@ -41,6 +41,7 @@ const METHODS = new Set([
   'session.feedback.delete',
   'session.cancel',
   'session.attachment.fetch',
+  'expert.local.list', 'session.expert.get', 'session.expert.prompt',
   'interaction.respond',
 ]);
 
@@ -77,9 +78,18 @@ export interface CommandHost {
   respondInteraction?(params: InteractionRespondParams): ReturnType<HostMethod>;
 }
 
+type ExpertMethod = 'expert.local.list' | 'session.expert.get' | 'session.expert.prompt';
+
+export interface ExpertCommandHost {
+  'expert.local.list'?(params: UnknownRecord, context: CommandContext): unknown;
+  'session.expert.get'?(params: UnknownRecord, context: CommandContext): unknown;
+  'session.expert.prompt'?(params: UnknownRecord, context: CommandContext): unknown;
+}
+
 export interface CommandHandlerOptions {
   readonly transport: MessageTransport;
   readonly host: CommandHost;
+  readonly experts?: ExpertCommandHost;
   readonly interactions?: Pick<InteractionBridge, 'respond'>;
   readonly cache?: RequestCache;
   readonly maxTimeoutMs?: number;
@@ -91,6 +101,7 @@ export interface CommandHandlerOptions {
 export class CommandHandler {
   readonly #transport: MessageTransport;
   readonly #host: CommandHost;
+  readonly #experts: ExpertCommandHost | undefined;
   readonly #cache: RequestCache;
   readonly #interactions: Pick<InteractionBridge, 'respond'> | undefined;
   readonly #maxTimeoutMs: number;
@@ -98,9 +109,10 @@ export class CommandHandler {
   #diagnosticSequence = 0;
   readonly #controllers = new Map<string, AbortController>();
 
-  constructor({ transport, host, interactions, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
+  constructor({ transport, host, experts, interactions, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
     this.#transport = transport;
     this.#host = host;
+    this.#experts = experts;
     this.#interactions = interactions;
     this.#cache = cache;
     this.#maxTimeoutMs = maxTimeoutMs;
@@ -142,10 +154,26 @@ export class CommandHandler {
       };
     }
     try {
+      if (listTrace !== undefined && response.type === 'result') {
+        this.#diagnose(listTrace, `response_bytes value=${Buffer.byteLength(JSON.stringify(response))}`);
+      }
       this.#transport.send(response);
+      if (listTrace !== undefined) this.#diagnose(listTrace, 'send_queued');
     } catch (error) {
+      const sendCode = errorCode(error);
+      if (listTrace !== undefined) this.#diagnose(listTrace, `send_failed category=${listSendErrorCategory(error)}`);
+      // A read-only list may exceed the frame limit as more Sessions are
+      // authorized. Tell Server immediately rather than letting it wait for a
+      // result that the transport refused to send.
+      if (command.method === 'session.list' && sendCode === 'payload_too_large') {
+        this.#transport.send({
+          v: 1, type: 'error', requestId: command.requestId,
+          error: { code: 'payload_too_large', message: 'Session list exceeds the Connector frame limit', retryable: false },
+        });
+        return;
+      }
       // A lost response must not replace an already-completed Host outcome.
-      if (errorCode(error) !== 'connector_offline') throw error;
+      if (sendCode !== 'connector_offline') throw error;
     }
   }
 
@@ -180,6 +208,11 @@ export class CommandHandler {
     try {
       const params: unknown = command.params ?? {};
       const context: CommandContext = { signal: controller.signal, requestId: command.requestId };
+      if (isExpertMethod(command.method)) {
+        const handler = this.#experts?.[command.method];
+        if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
+        return await handler.call(this.#experts, params as UnknownRecord, context);
+      }
       switch (method) {
         case 'list':
           return await this.#executeList(params as SessionListParams, context, command.method, listTrace, listState);
@@ -295,6 +328,19 @@ function listErrorCategory(error: unknown): 'timeout' | 'cancelled' | 'request' 
     case 'method_not_found': return 'request';
     default: return 'host';
   }
+}
+
+function listSendErrorCategory(error: unknown): 'payload_too_large' | 'connector_backpressure' | 'connector_offline' | 'other' {
+  switch (errorCode(error)) {
+    case 'payload_too_large': return 'payload_too_large';
+    case 'connector_backpressure': return 'connector_backpressure';
+    case 'connector_offline': return 'connector_offline';
+    default: return 'other';
+  }
+}
+
+function isExpertMethod(value: string): value is ExpertMethod {
+  return value === 'expert.local.list' || value === 'session.expert.get' || value === 'session.expert.prompt';
 }
 
 function isCommand(value: unknown): value is CommandMessage {

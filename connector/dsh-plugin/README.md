@@ -2,15 +2,21 @@
 
 这是实际的 DeepSeek Harness 桌面 Connector，不是根目录的交互原型。
 
-当前版本锁定 **DSH `0.2.2-rc.5`**（对应插件 `0.2.0`）。`engines.dsh` 是精确版本：插件版本与 DSH 版本不匹配时，DSH 的兼容性预检会在启动时直接禁用该 bundle，侧边栏不会出现 Connector 面板，必须先安装匹配的插件版本。Host API 属于版本敏感接口，升级 DSH 后必须重新核对方法签名和事件 DTO。0.2.2-rc.1 适配建立的基础保持不变：历史读取使用 `SessionController.events()`，按 `approval/request` / `user-questions/request` 的 `agent.id` 解析会话，审批的本地化 `displayReason` 在 Connector 内投影为协议 v1 的有界文本；模型选择使用公开的 `resolveAgent + llm + agent.model.select` 会话级路径，不依赖上游尚未提供的 `persistDefault` 参数。0.2.2-rc.5 的 `events()` 支持省略 `throughSeq` 并在响应中返回精确 `cursor`；交互与模型选择仍沿用上述路径，`selectModel` 仍会无条件写回桌面默认模型，因此不切换到该接口。该历史契约在 rc.3 发布包中已经存在，本次同步修正 Connector 本地 DTO 与水位逻辑；rc.3→rc.5 升级指南不要求其他 Host 调用迁移。
+当前兼容 **DSH `^0.2.1`**（对应插件 `0.2.1`）。DSH 只按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围覆盖 0.2.1 及之后发布的全部 0.2.x 版本，已验证至 `0.2.3-alpha.4`；按 SemVer，低于 0.2.1 的 0.2.1 预发布版（如 `0.2.1-rc.5`）和 0.3.0 及以后都不满足该范围。范围外会在启动时直接禁用该 bundle，侧边栏不会出现 Connector 面板，必须先安装匹配的插件版本。Host API 属于版本敏感接口，升入未验证的版本（如 0.3）后必须重新核对方法签名和事件 DTO，不能只放宽版本范围。`@deepseek-ai/dsh-*` Host 包由 DSH 运行时提供，且 npm 上只有预发布版，因此不写入 `peerDependencies`：这类 SemVer 范围无法被 npm 解析，会破坏源码构建的 `npm ci`。`@deepseek-ai/dsh-api-session-controller@0.2.3-alpha.4` 只作为 `devDependencies`，供编译期 Host DTO 合约测试使用。0.2.2-rc.1 适配建立的基础保持不变：历史读取使用 `SessionController.events()`，按 `approval/request` / `user-questions/request` 的 `agent.id` 解析会话，审批的本地化 `displayReason` 在 Connector 内投影为协议 v1 的有界文本；模型选择使用公开的 `resolveAgent + llm + agent.model.select` 会话级路径，不依赖上游尚未提供的 `persistDefault` 参数。0.2.2-rc.5 的 `events()` 支持省略 `throughSeq` 并在响应中返回精确 `cursor`；交互与模型选择仍沿用上述路径，`selectModel` 仍会无条件写回桌面默认模型，因此不切换到该接口。该历史契约在 rc.3 发布包中已经存在，本次同步修正 Connector 本地 DTO 与水位逻辑；rc.3→rc.5 升级指南不要求其他 Host 调用迁移。
+
+从 `0.2.3` 起，Host 先按路由的 `auth: 'required'` 完成准入，再把已认证 Peer 传给路由 handler。Connector 的 `/dsh-connect` RPC 因此直接使用该 Peer；若在插件作用域内再次调用 `connection.admit()`，Cordis 会因该作用域未注入 `connection.authentication` 而抛错，Host 只回空体 HTTP 400（面板显示 `transport failure for /dsh-connect/status.get: HTTP 400`）。旧版 0.2.x 不向 handler 传 Peer，仍走本地准入回退，两代 Host 共用同一路由实现。
 
 ## 已实现
 
 - 持久化 npm bundle，Host 命名导出 `apply/inject`。
 - DSH 侧边栏桌面面板：Server 配置保存、一次性配对码、桌面名称、指纹核对、工作区多选和动作授权；配对完成后仍可在“桌面授权范围”中随时增减工作区和动作（`pair.updateGrants`，无需重新配对）。手机权限由后端用户策略与这里开放的桌面范围取交集，不再提供逐手机申请审批卡片。工作区授权支持三态全选、名称/路径搜索、“仅看已选”和固定高度列表内滚动；搜索与筛选不改变已有选择，全选始终作用于全部工作区，空工作区或空动作不能保存。面板品牌色使用石墨/银白令牌，按宿主实际背景亮度切换明暗主题和主按钮对比前景色，不继承宿主的高饱和品牌色。
+- P0「AI 资产」页提供 Owner-only `asset.local.list` 只读盘点：选择工作区后列举该工作区 cwd 下 Skill registry 的全局层胜出项，以及全局 MCP manager 的名称与连接状态；只展示最多 200 项，不返回 Skill 正文/路径、MCP 连接配置、密钥或错误详情。旧版专家的**当前 Connector 面板标签已移除**，其数据与原有会话/远程链路未删除；旧版专家也不在新资产盘点中展示或自动迁移。Skill 的 scoped preset 层、未完成发现和不受 manager 管理的 MCP 均不构成“未安装”结论；连接状态也不代表会话实际可调用。盘点不会发布到 Server、自动拉取、下载、安装或改变会话权限。个人资产后续须逐项主动发布到 Server，其他设备按需下载安装，详见 [AI 资产 RFC](../../docs/17-ai-asset-management-armory-rfc.md)。
+- 新「AI 资产 → 专家管理」页的单人专家创作（首个切片）：输入自然语言需求后通过独立 DSH Agent 生成受限 JSON/角色 MD 候选，用户可编辑预览，确认后仅写入 `$DSH_HOME/dsh-connect/generated-experts/<name>/`（未配置 `DSH_HOME` 则使用 `~/.dsh/dsh-connect/generated-experts/<name>/`）中的 `.codebuddy-plugin/plugin.json` 与 `agents/agent.md`；与旧 `dsh_connect_experts` 草稿/安装快照隔离；新建文件只注册为仅用户可调用的独立 Skill，不开放旧持久专家会话或 Server 发布。该 Agent 的输入进入 DSH Session Log 并发送到当前配置模型提供方，Host 作用域拒绝工具执行；测试用替身，不调用真实模型。用户确认后，当前运行 Profile 中的本地链接 bundle 已重新加载（管理器返回 `applied`，Client 面板 Slot 活跃）；隔离真实 DSH `0.2.2-rc.5` Host + 假模型的 Agent 创建/独立进程恢复/本机保存通过。**尚未完成当前浏览器视觉验收或真实付费模型调用**，不可据此承诺页面交互与实际模型输出一定成功。
+- 新单条专家使用（**搜索弹窗/友好短引用源码与 339 项 Connector 测试通过；当前链接 Profile 已重载、Client Slot active，用户手工确认弹窗/短标识/原纯文本保留；新测试会话一次原生 Send/Enter 已收到精确 Skill 注入并按角色回答**）：会话输入栏「＋ 专家」打开可搜索单人专家弹窗，选中并确认后在原有纯文本前插入 `专家 · 名称` 原子引用，保留用户草稿；附件、引用或其他起始 slash 命令拒绝。本条仍由原生 Send/Enter 发送，引用 codec 在发送时校验完整修订号并转换成 `/dshc-expert-<name>-<digest12>`，编辑后旧引用不能加载新版正文。若 source 整体缺席，结构引用序列化失败会留稿；若它退化为普通文本则不可执行 sentinel 在 Host 插件仍存在时被拒绝。注册 `userInvocable:true/modelInvocable:false` 的名字空间，**整套插件缺席时 DSH 仍可能把失效 /name 当普通文本**；这是用户确认接受的风险。Host 已准入后若才发现撤回/覆盖，模型请求会拒绝但草稿可能已被清除；隔离真 Host/假模型仅验证真实 slash 注入与失效拒绝，尚未验证友好引用的真实浏览器发送，不宣称完全失败关闭。
 - `/dsh-connect` 自定义 unary RPC，仅 owner peer 可调用；会话流不经过该 RPC。
 - 单条主动出站 Connector WSS，心跳、指数退避、设备令牌重连和固定背压上限。
 - `session.list/create/page/transcript/prompt/follow/unfollow/cancel` Host 适配；`session.transcript` 保留 user/assistant 对话文本，并把 `tool/call` + `tool/result` 投影成单行步骤（`toolName`、脱敏摘要、状态、耗时、turn）；工具参数、命令输出、推理内容以及注入的 runtime/time/skill context 不进入移动 transcript；历史分页未显式指定 cut 时省略 `throughSeq`，由 Host `events()` 在观察到的日志末尾读取并返回精确 `cursor`；list 的 cached/sequenced projection 只用于列表投影和运行状态，不再作为历史水位，超出体积预算时优先保留最新消息。
+- `session.list` 最近八条诊断只在当前 Host 内存中保留请求哈希、固定阶段、时间、Host 耗时、响应字节数和固定发送错误分类（含 `payload_too_large`），由 Owner-only `status.get` 在 Connector 面板显示最近五条；不持久化原始请求标识、Token、工作区路径或会话正文。列表帧超过 64 KiB 时，Connector 立即回传小型 `payload_too_large` 错误，不再让 Server 将发送失败误报成 15 秒桌面超时；此保护不截断会话，也不代替完整列表分页。源码构建不会自动改变已运行插件，加载新代码需另行确认。
 - 使用 `workspaceRegistry.sessionIds` 校验真实 session → workspace 归属，默认拒绝；归属变化会撤销旧权限和 active follow。
 - prompt 与模型选择全链路 `requestId` 去重，超时后不盲目重新提交。
 - `session.model.catalog` 组合 `modelCatalog + projections`，只读目录不唤醒冷 Agent；省略 `sessionId` 时仅校验 workspace read grant 并调用 `modelCatalog`，返回 `new-session` 草稿投影，不创建 Session、不读 projections 或 resolve Agent；`session.model.select` 重新校验 provider/model/reasoningEffort 后直接调用公开 `agent.model.select`，prompt 与切换按 sessionId 串行，迁移未完成时失败关闭。
@@ -19,6 +25,8 @@
 - follow opening snapshot、持久事件去重/空洞检测、assistant stream 独立坐标；移动端 follow 使用 `compact` 省略大快照，assistant stream 归一化为 `start/delta/end` 文本增量；最后一个 App 事件连接关闭后显式 unfollow。
 - 插件卸载/断连时取消 Host 调用和旧 follow；恢复以 DSH snapshot 为准。
 - 通过同一条已认证出站 WSS 发送 `request` 信封：`pair.updateGrants` 更新桌面自身授权范围，`interaction.audience` 查询当前有无具备用户级 `approve` 权限的 active 手机（旧 Server 仍按“正在轮询”判定）。
+- 旧 Expert 专用链已进入**停写退役**：全局 `/expert` 命令不再注册，旧桌面 Owner RPC 的新建/准备/提交/目录安装/专用发送，以及旧移动远程目录和专用发送均明确返回 `method_not_supported`，不会回落普通 `session.prompt`。旧 `/dsc-expert-*` 草稿与手输 `/expert` 在浏览器 Client 正常加载时由墓碑 Source 拦截并留稿；旧 Session 投影、冻结请求只读对账、Admin 历史详情与原数据仍保留，不声称已永久清库。已接受的旧 requestId 仍按 Server 持久结果回放，未知结果不得换 ID 盲重发。
+- 旧 Runtime 保留 `dshConnectExpert` 历史事件折叠与当前角色的只读防护；当前 Connector 会在普通远端 prompt 准入前检查旧请求事实，在 `agent/pre-step` 拒绝历史旧会话进入模型，新「＋ 专家」浮层也拒绝在旧状态/未知状态会话插入新 Skill 引用。当前 DSH rc.5 缺少可验证的原生发送前强守卫：旧 Session 的浏览器原生 Send 仍可能先写入 user/message 或清除草稿，即使随后拒绝模型请求。应新建普通会话继续；插件缺席/半加载时 `/expert` 仍可能被当普通文本。新本机 AI 创建/单条 `dshc-expert-*` Skill 路径独立，不受旧命令退役影响。物理数据删除及迁移需另行确认，参见 [退役计划](../../docs/19-legacy-expert-retirement-plan.md)。
 
 ## 安全边界
 
@@ -74,7 +82,7 @@ APP='/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
 CLI='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
 
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop add \
-  '/absolute/path/to/lxyapp-dsh-connect-0.2.0.tgz'
+  '/absolute/path/to/lxyapp-dsh-connect-0.2.1.tgz'
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop why \
   '@lxyapp/dsh-connect'
 ```
@@ -105,6 +113,9 @@ Host `ctx.provide('dshConnectConnector')` 供 Host 内集成使用，Web 面板�
 | `interaction.pending` | Owner-only 本地查看待处理审批/问题详情和截止时间 |
 | `interaction.decide` | Owner-only 本地一次性批准、拒绝或回答，争夺同一 pending 状态；无法从手机/Server 调用 |
 | `interaction.takeover` | Owner-only 撤回手机副本后转入 DSH 原生界面，不自动批准 |
+| `expert.creation.model/start/status/save/get/update/list` | 新本机单人专家创建与修订，Owner-only；仅写独立 `generated-experts` 目录 |
+| `expert.draft.list`, `expert.session.get/reconcile` | 旧专家草稿与历史 Session/请求的 Owner-only 只读兼容 |
+| 旧 `expert.draft.upsert/prepare`, `expert.personal.save`, `expert.submission.submit`, `expert.catalog.list/install`, `expert.local.list`, `expert.session.prompt/select/wake/reconcileMalformed` | 新操作已退役，原 Owner 鉴权后返回 `method_not_supported`，不提交普通 prompt |
 
 ## 调试客户端
 
@@ -126,7 +137,7 @@ npm --prefix connector/dsh-plugin run debug -- cancel --device dev_xxx --session
 
 `accepted` 仅表示 DSH 准入，完成必须等待对应 turn 的持久 `turn/end`。重复逻辑请求应复用相同 `--request-id`。
 
-DSH `0.2.2-rc.5` 的 Host follow 不接受 resume cursor。外部 cursor 只记录客户端已确认水位，Connector 始终获取最新 opening snapshot（`recovery:'latest_snapshot'`），再按 `(sessionId,seq)` 去重或用 page 修复空洞；不会伪称 Host 从旧 cursor 回放。
+Connector 不依赖 Host 的 resume cursor：从 `0.2.2-rc.5` 起 Host follow 不接受 resume cursor。外部 cursor 只记录客户端已确认水位，Connector 始终获取最新 opening snapshot（`recovery:'latest_snapshot'`），再按 `(sessionId,seq)` 去重或用 page 修复空洞；不会伪称 Host 从旧 cursor 回放。
 
 ## 测试
 
@@ -135,7 +146,7 @@ npm test
 npm run test:e2e
 ```
 
-- `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试。
+- `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试；其中 Host DTO 合约测试按 `devDependencies` 里的 `@deepseek-ai/dsh-api-session-controller@0.2.3-alpha.4` 类型编译。
 - `npm run test:e2e`：执行类型检查后，构建并启动真实 Go Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server 和状态。
 
 E2E 是协议与跨语言集成验证，**不是实际 DSH 生命周期或真实 Agent 执行验收**。实际 DSH smoke path 应为：

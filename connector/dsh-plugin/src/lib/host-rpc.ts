@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { ConnectorRpcHandler, HostContext, RpcResult, WebRoute } from '../host-api.js';
+import type { ConnectorRpcHandler, HostContext, PeerAdmission, RpcResult, WebRoute } from '../host-api.js';
 import { errorCode, errorMessage } from '../types.js';
 
 const CHANNEL = '/dsh-connect';
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 96 * 1024;
 
 export type ConnectorHostContext = Pick<HostContext, 'webServer' | 'connection' | 'effect'>;
 
@@ -11,13 +11,24 @@ export type ConnectorHostContext = Pick<HostContext, 'webServer' | 'connection' 
  * Mount the P0 unary RPC using the current DSH webServer/connection services.
  * This preserves the standard Connection envelope and admission fence while
  * avoiding rpc.handle()'s service-owner webServer injection issue in 0.2.1-rc.3.
+ *
+ * DSH 0.2.3 resolves the route's `auth: 'required'` policy itself and hands the
+ * admitted Peer to the handler. That Peer is authoritative, and re-admitting the
+ * request here would re-enter the Connection service from this plugin's scope:
+ * `admit()` reads the caller-visible `connection.authentication` service, which
+ * Cordis only exposes to a context that injects it, so the re-entry throws and
+ * the Web Server answers a bodyless 400 before any envelope is read. Earlier
+ * 0.2.x releases call the handler with two arguments, so only they take the
+ * local admission path this module originally required.
  */
 export function registerConnectorRpc(ctx: ConnectorHostContext, handler: ConnectorRpcHandler): () => void {
   const route: WebRoute = {
     kind: 'prefix',
     path: CHANNEL,
-    handler: async (req, res) => {
-      const admission = ctx.connection.admit(req);
+    handler: async (req, res, admittedPeer) => {
+      const admission: PeerAdmission = admittedPeer === undefined
+        ? ctx.connection.admit(req)
+        : { peer: admittedPeer };
       if ('rejection' in admission) {
         res.writeHead(admission.rejection);
         res.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden');
@@ -85,7 +96,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
     size += buffer.length;
     if (size > MAX_BODY_BYTES) {
-      const error = new Error('RPC payload exceeds 64 KiB') as Error & { code: string };
+      const error = new Error('RPC payload exceeds 96 KiB') as Error & { code: string };
       error.code = 'payload_too_large';
       throw error;
     }

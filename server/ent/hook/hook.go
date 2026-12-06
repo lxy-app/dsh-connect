@@ -81,6 +81,30 @@ func (f DeviceFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, erro
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DeviceMutation", m)
 }
 
+// The ExpertFunc type is an adapter to allow the use of ordinary
+// function as Expert mutator.
+type ExpertFunc func(context.Context, *ent.ExpertMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ExpertFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ExpertMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ExpertMutation", m)
+}
+
+// The ExpertReleaseFunc type is an adapter to allow the use of ordinary
+// function as ExpertRelease mutator.
+type ExpertReleaseFunc func(context.Context, *ent.ExpertReleaseMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f ExpertReleaseFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.ExpertReleaseMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ExpertReleaseMutation", m)
+}
+
 // The IdempotencyRecordFunc type is an adapter to allow the use of ordinary
 // function as IdempotencyRecord mutator.
 type IdempotencyRecordFunc func(context.Context, *ent.IdempotencyRecordMutation) (ent.Value, error)

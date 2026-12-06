@@ -45,6 +45,9 @@
             "session.feedback.delete",
             "session.cancel",
             "session.attachment.fetch",
+            "expert.local.list",
+            "session.expert.get",
+            "session.expert.prompt",
             "interaction.respond"
           ]
         },
@@ -112,7 +115,15 @@
       "properties": {
         "workspaceId": {
           "type": "string"
-        }
+        },
+        "workspaceIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1},
+          "description": "Optional sorted subset of effective read-authorized workspace IDs for session.list. Older Connectors may ignore it; Server still filters returned sessions."
+        },
+        "pageBytes": {"type": "integer", "minimum": 1024, "description": "Opts in to a byte-bounded complete Session-list snapshot; absent means the legacy single response."},
+        "pageCursor": {"type": "string", "minLength": 32, "maxLength": 32, "description": "Opaque, short-lived nextCursor from a previous page on this Connector."}
       },
       "additionalProperties": false
     },
@@ -461,6 +472,12 @@
       },
       "additionalProperties": false
     },
+    "ExpertLocalListParams": {"$ref": "expert.schema.json#/$defs/ExpertLocalListParams"},
+    "SessionExpertGetParams": {"$ref": "expert.schema.json#/$defs/SessionExpertGetParams"},
+    "SessionExpertPromptParams": {"$ref": "expert.schema.json#/$defs/SessionExpertPromptParams"},
+    "ExpertSubmissionCreateParams": {"$ref": "expert.schema.json#/$defs/ExpertSubmissionCreateParams"},
+    "ExpertCatalogListParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogListParams"},
+    "ExpertCatalogGetParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogGetParams"},
     "ConnectorRequest": {
       "type": "object",
       "required": [
@@ -485,7 +502,10 @@
           "type": "string",
           "enum": [
             "pair.updateGrants",
-            "interaction.audience"
+            "interaction.audience",
+            "expert.submission.create",
+            "expert.catalog.list",
+            "expert.catalog.get"
           ]
         },
         "params": {

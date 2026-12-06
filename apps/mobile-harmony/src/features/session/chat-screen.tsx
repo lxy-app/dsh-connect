@@ -2,7 +2,7 @@ import { requestRecordingPermissionsAsync, setAudioModeAsync } from 'expo-audio'
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from '@/shims/expo-speech-recognition';
 import { HARMONY_AUDIO_STREAM_UNAVAILABLE, useAudioStream } from '@/shims/expo-audio-stream';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -28,6 +28,7 @@ import { useSessionQueue } from '@shared/hooks/use-session-queue';
 import type { QueueAction } from '@shared/lib/session-queue';
 import { SessionInteractionLayer } from '@shared/components/session-interaction-layer';
 import { ReplyPlaybackBar } from '@shared/components/reply-playback-bar';
+import { StopExecutionButton } from '@shared/components/stop-execution-button';
 import { useMessageFeedback } from '@shared/hooks/use-message-feedback';
 import type { MessageFeedbackClient, MessageFeedbackDraft } from '@shared/lib/message-feedback';
 import { ModelSheet } from '@/features/session/model-sheet';
@@ -45,6 +46,8 @@ import { ChatIcon } from '@/components/chat-icon';
 import { AgentPresetBadge } from '@shared/components/agent-preset-badge';
 import { SessionHeader } from '@shared/components/session-header';
 import { useAgentPreset } from '@shared/hooks/use-agent-preset';
+import { useSessionExpert } from '@shared/hooks/use-session-expert';
+import { legacyExpertPromptBlocker } from '@shared/lib/legacy-expert-guard';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
@@ -76,6 +79,7 @@ import {
   getSessionQueue,
   updateSessionQueue,
   getSessionPreset,
+  getSessionExpert,
   MobileApiError,
   promptMobileSession,
   uploadMobileAttachment,
@@ -185,6 +189,13 @@ function ChatScreenContent() {
     [authorized],
   );
   const [presetState, refreshPreset] = useAgentPreset(sessionId, deviceId, workspaceId, fetchPreset);
+  const fetchExpert = useCallback(
+    (id: string, device: string, workspace: string) => authorized((serverUrl, token) =>
+      getSessionExpert(serverUrl, token, id, { deviceId: device, workspaceId: workspace }),
+    ),
+    [authorized],
+  );
+  const [expertState, refreshExpert] = useSessionExpert(sessionId, deviceId, workspaceId, fetchExpert);
   const {
     data: modelCatalog,
     loading: modelLoading,
@@ -218,7 +229,9 @@ function ChatScreenContent() {
   const queueActionAttempt = useRef<{ itemId: string; action: QueueAction; requestId: string } | null>(null);
   const submittingPrompt = useRef(false);
   const [sending, setSending] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const [cancellingScope, setCancellingScope] = useState<string | null>(null);
+  const cancelAttempt = useRef<{ scope: string; requestId: string } | null>(null);
+  const mountedRef = useRef(false);
   const [optimistic, setOptimistic] = useState<MobileMessage | null>(null);
   const [pendingReply, setPendingReply] = useState<
     { since: number; afterSeq: number; text: string; userObserved?: boolean } | null
@@ -441,6 +454,16 @@ function ChatScreenContent() {
     });
   };
   const canCancel = scopes.includes('cancel');
+  const cancelContext = useRef({ scope: playbackScope, running, canCancel });
+  useLayoutEffect(() => {
+    cancelContext.current = { scope: playbackScope, running, canCancel };
+  }, [canCancel, playbackScope, running]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const openModelSheet = useCallback(() => {
     setModelSheetOpen(true);
     void refreshModel();
@@ -450,7 +473,6 @@ function ChatScreenContent() {
     void refreshModel();
   }, [refreshModel]);
   const sessionInteractions = interactions.filter((item) => interactionBelongsToSession(item, { sessionId, deviceId, workspaceId }));
-
   const loadLatest = useCallback(
     async (mode: 'initial' | 'refresh' | 'silent' = 'silent') => {
       if (!sessionId || !deviceId || !workspaceId) {
@@ -464,6 +486,7 @@ function ChatScreenContent() {
       if (mode === 'refresh') {
         setRefreshing(true);
         refreshPreset();
+        void refreshExpert();
         void refreshQueue().catch(() => undefined);
       }
       try {
@@ -502,7 +525,7 @@ function ChatScreenContent() {
         setRefreshing(false);
       }
     },
-    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
+    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshExpert, refreshQueue],
   );
 
   useEffect(() => {
@@ -843,6 +866,15 @@ function ChatScreenContent() {
 
   const send = async () => {
     const text = draft.trim();
+    // Refresh the Host projection on every send. An old current/pending selection,
+    // an unknown Host state, or an unreadable projection must never become an
+    // ordinary prompt simply because the retired selector is no longer visible.
+    const projection = await refreshExpert();
+    const blocker = legacyExpertPromptBlocker(projection, true);
+    if (blocker) {
+      Alert.alert('旧专家会话只读', blocker);
+      return;
+    }
     if (submittingPrompt.current || !canSubmitPrompt(text, attachments) || sending || uploadingAttachments || !canPrompt || modelPending) return;
     // Use the post-upload snapshot: the original React state still contains
     // local/failed entries and none of the ids returned by these uploads.
@@ -864,11 +896,19 @@ function ChatScreenContent() {
       submittingPrompt.current = false;
       return;
     }
+    // Upload may have taken time: recheck immediately before the prompt request.
+    const latestProjection = await refreshExpert();
+    const latestBlocker = legacyExpertPromptBlocker(latestProjection, true);
+    if (latestBlocker) {
+      submittingPrompt.current = false;
+      Alert.alert('旧专家会话只读', latestBlocker);
+      return;
+    }
     const stagedIds = attachmentIds(stagedAttachments);
     const attachmentKey = JSON.stringify(stagedIds);
     const previous = promptAttempt.current;
-    const requestId = previous?.text === text && previous.attachments === attachmentKey
-      ? previous.requestId : createRequestId('mpr');
+    const sameAttempt = previous?.text === text && previous.attachments === attachmentKey;
+    const requestId = sameAttempt ? previous.requestId : createRequestId('mpr');
     promptAttempt.current = { text, attachments: attachmentKey, requestId };
     const afterSeq = (transcript?.messages ?? []).reduce(
       (highest, message) => Math.max(highest, message.seq),
@@ -896,17 +936,15 @@ function ChatScreenContent() {
     });
     if (!running) stickToBottom.current = true;
     try {
-      await authorized((serverUrl, token) =>
-        promptMobileSession(serverUrl, token, sessionId, {
-          requestId,
-          deviceId,
-          workspaceId,
-          text,
-          ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
-        }),
-      );
-      pickedAttachmentCache.release(stagedAttachments);
+      await authorized((serverUrl, token) => promptMobileSession(serverUrl, token, sessionId, {
+        requestId,
+        deviceId,
+        workspaceId,
+        text,
+        ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
+      }));
       promptAttempt.current = null;
+      pickedAttachmentCache.release(stagedAttachments);
       const queueItems = await refreshQueue().catch(() => null);
       if (queueItems?.some((item) => item.requestId === requestId)) {
         // The actual Host placement, not the click-time running snapshot, wins.
@@ -927,7 +965,9 @@ function ChatScreenContent() {
       // A definite refusal permits a corrected submission, while an unknown
       // result must retain the original requestId for this draft.
       if (cause instanceof MobileApiError && cause.status >= 400 && cause.status < 500
-        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code)) promptAttempt.current = null;
+        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code)) {
+        promptAttempt.current = null;
+      }
       setDraft(text);
       setAttachments(stagedAttachments);
       Alert.alert('发送失败', describeMobileApiError(cause));
@@ -944,20 +984,38 @@ function ChatScreenContent() {
         text: '停止',
         style: 'destructive',
         onPress: () => {
-          setCancelling(true);
+          const current = cancelContext.current;
+          if (!mountedRef.current || current.scope !== playbackScope || !current.running || !current.canCancel) return;
+          if (cancelAttempt.current?.scope === playbackScope) return;
+          const requestId = createRequestId('mcan');
+          cancelAttempt.current = { scope: playbackScope, requestId };
+          setCancellingScope(playbackScope);
           void authorized((serverUrl, token) =>
             cancelMobileSession(serverUrl, token, sessionId, {
-              requestId: createRequestId('mcan'),
+              requestId,
               deviceId,
               workspaceId,
             }),
           )
             .then(() => {
+              if (!mountedRef.current || cancelContext.current.scope !== playbackScope
+                || cancelAttempt.current?.requestId !== requestId) return;
               setPendingReply(null);
               return loadLatest('silent');
             })
-            .catch((cause: unknown) => Alert.alert('停止失败', describeMobileApiError(cause)))
-            .finally(() => setCancelling(false));
+            .catch((cause: unknown) => {
+              if (mountedRef.current && cancelContext.current.scope === playbackScope
+                && cancelAttempt.current?.requestId === requestId) {
+                Alert.alert('停止失败', describeMobileApiError(cause));
+              }
+            })
+            .finally(() => {
+              if (cancelAttempt.current?.requestId !== requestId) return;
+              cancelAttempt.current = null;
+              if (mountedRef.current) {
+                setCancellingScope((current) => current === playbackScope ? null : current);
+              }
+            });
         },
       },
     ]);
@@ -1153,10 +1211,13 @@ function ChatScreenContent() {
     stickToBottom.current = false;
     scrollRef.current?.scrollTo({ y: Math.max(0, offset - 8), animated: true });
   };
+  const legacyExpertWarning = legacyExpertPromptBlocker(expertState.expert, expertState.loaded);
   const voiceActive = voiceMode && (voicePreparing || voiceListening || voiceStopping);
   const queueInset = !voiceActive && queue.items.length > 0 ? queueHeight : 0;
   const showSend =
     !voiceMode && (inputFocused || draft.trim().length > 0 || attachments.length > 0 || sending || uploadingAttachments);
+  const cancelling = cancellingScope === playbackScope;
+  const showStop = canCancel && running;
   const voiceActiveText = voiceCancelArmed
     ? '松开取消'
     : voicePreparing
@@ -1183,24 +1244,7 @@ function ChatScreenContent() {
           onOpenDrawer={layout.isExpanded ? undefined : () => setDrawerOpen(true)}
           onCreate={() => openNewSession()}
           onRefresh={() => void loadLatest('refresh')}
-        >
-          {canCancel && transcript?.active ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={cancelling}
-              onPress={cancel}
-              style={({ pressed }) => [
-                styles.stop,
-                { borderColor: theme.danger, backgroundColor: theme.dangerSoft },
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.stopText, { color: theme.danger }]}>
-                {cancelling ? '停止中' : '停止'}
-              </Text>
-            </Pressable>
-          ) : null}
-        </SessionHeader>
+        />
       </View>
 
       {error ? (
@@ -1385,19 +1429,26 @@ function ChatScreenContent() {
         />
       ) : null}
 
-      {canPrompt ? (
-        <View
-          style={[
-            styles.composer,
-            {
-              backgroundColor: theme.background,
-              paddingBottom: 10,
-              alignSelf: layout.isExpanded ? 'center' : undefined,
-              width: layout.isExpanded ? '100%' : undefined,
-              maxWidth: layout.isExpanded ? layout.readingMaxWidth : undefined,
-            },
-          ]}
-        >
+      <View style={[
+        styles.composerDock,
+        {
+          backgroundColor: canPrompt ? theme.background : theme.surface,
+          alignSelf: canPrompt && layout.isExpanded ? 'center' : undefined,
+          width: canPrompt && layout.isExpanded ? '100%' : undefined,
+          maxWidth: canPrompt && layout.isExpanded ? layout.readingMaxWidth : undefined,
+        },
+      ]}>
+        {canPrompt ? (
+          <View
+            style={[
+              styles.composer,
+              styles.composerContent,
+              {
+                backgroundColor: theme.background,
+                paddingBottom: 10,
+              },
+            ]}
+          >
           {voiceActive ? (
             <View pointerEvents="none" style={styles.voiceActivePanel}>
               <View style={[styles.voiceGlow, styles.voiceGlowOuter, { backgroundColor: voiceCancelArmed ? theme.danger : theme.accent }]} />
@@ -1415,6 +1466,9 @@ function ChatScreenContent() {
                 ))}
               </View>
             </View>
+          ) : null}
+          {legacyExpertWarning ? (
+            <Text accessibilityRole="alert" style={[styles.attachmentFailure, { color: theme.warning }]}>{legacyExpertWarning}</Text>
           ) : null}
           {voiceActive ? null : (
             <AttachmentDraftBar
@@ -1543,6 +1597,7 @@ function ChatScreenContent() {
         <View
           style={[
             styles.readOnly,
+            styles.composerContent,
             {
               backgroundColor: theme.surface,
               borderColor: theme.border,
@@ -1551,7 +1606,9 @@ function ChatScreenContent() {
           ]}
         >
           <Text style={[styles.readOnlyText, { color: theme.textSecondary }]}>
-            当前授权只允许查看。若需要发送指令或停止执行，请让桌面在 DSH Connect 面板中补充对应动作。
+            {canCancel
+              ? '当前授权可停止执行，但不能发送指令。若需要发送指令，请让桌面在 DSH Connect 面板中补充对应动作。'
+              : '当前授权只允许查看。若需要发送指令或停止执行，请让桌面在 DSH Connect 面板中补充对应动作。'}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -1564,7 +1621,13 @@ function ChatScreenContent() {
             </Text>
           </Pressable>
         </View>
-      )}
+        )}
+        {showStop ? (
+          <View style={styles.stopExecutionAction}>
+            <StopExecutionButton Icon={ChatIcon} colors={theme} busy={cancelling} onPress={cancel} />
+          </View>
+        ) : null}
+      </View>
       {voiceActive || layout.isExpanded ? null : <TabBar active="sessions" onChange={changeTab} badge={pendingCount} />}
       <MoreOptionsSheet
         visible={moreOptionsOpen}
@@ -1749,17 +1812,6 @@ const styles = StyleSheet.create({
   page: {
     flex: 1,
   },
-  stop: {
-    borderWidth: 1,
-    borderRadius: 9,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-  },
-  stopText: {
-    fontSize: Typography.body,
-    lineHeight: 20,
-    fontWeight: '700',
-  },
   error: {
     marginHorizontal: 16,
     marginBottom: 6,
@@ -1909,6 +1961,18 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   attachmentFailure: { fontSize: Typography.caption, paddingHorizontal: 6, paddingBottom: 6 },
+  composerDock: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+  },
+  composerContent: {
+    flex: 1,
+    minWidth: 0,
+  },
+  stopExecutionAction: {
+    paddingRight: 12,
+    paddingBottom: 10,
+  },
   composer: {
     position: 'relative',
     paddingHorizontal: 12,

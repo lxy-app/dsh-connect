@@ -296,10 +296,18 @@
         "sourceIp": {"type": "string", "minLength": 1},
         "details": {
           "type": "object",
-          "description": "Optional access-policy audit snapshots. Policy mutations may include before and/or after; no credential material is present.",
+          "description": "Optional access-policy snapshots or expert lifecycle metadata. No credential material, manifest text, role text, prompt or review-reason prose is present.",
           "properties": {
             "before": {"$ref": "#/$defs/AccessPolicy"},
-            "after": {"$ref": "#/$defs/AccessPolicy"}
+            "after": {"$ref": "#/$defs/AccessPolicy"},
+            "releaseId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "version": {"type": "string", "minLength": 1, "maxLength": 128},
+            "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "submissionRequestId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "status": {"type": "string", "enum": ["submitted", "published", "rejected", "withdrawn"]},
+            "revision": {"type": "integer", "format": "int64", "minimum": 1},
+            "clearExpert": {"const": true, "description": "Explicit ordinary-assistant selection; emitted only when true. No prompt text is included."}
           },
           "additionalProperties": false
         }

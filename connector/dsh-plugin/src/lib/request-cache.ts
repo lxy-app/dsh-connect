@@ -64,8 +64,12 @@ export class RequestCache {
         ));
       }
       if (existing.promise) return existing.promise as Promise<T>;
-      if (existing.error !== undefined) return Promise.reject(existing.error);
-      return Promise.resolve(existing.value as T);
+      if (existing.error !== undefined) {
+        const recoverable = method === 'session.expert.prompt' && hasCode(existing.error, 'outcome_unknown');
+        if (!recoverable) return Promise.reject(existing.error);
+        // The Host log, not this process cache, arbitrates the original request on retry.
+        this.#entries.delete(requestId);
+      } else return Promise.resolve(existing.value as T);
     }
 
     const entry: RequestCacheEntry<T> = {
@@ -116,6 +120,10 @@ export class RequestCache {
       if (oldest) this.#entries.delete(oldest[0]);
     }
   }
+}
+
+function hasCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 }
 
 export function protocolError(code: string, message: string, retryable = false): ProtocolError {

@@ -128,6 +128,29 @@ export type MobileSessionPreset = {
   status: 'ready' | 'unknown';
 };
 
+export type ExpertRef = {
+  expertId: string;
+  version: string;
+  sha256: string;
+};
+
+export type SessionExpertRef = ExpertRef & {
+  effectiveFromTurn: number;
+  selectionSeq: number;
+};
+
+/** Host Session Log projection; clear flags explicitly mean ordinary assistant. */
+export type SessionExpert = {
+  sessionId: string;
+  workspaceId: string;
+  status: 'ready' | 'unknown';
+  current?: SessionExpertRef;
+  pending?: SessionExpertRef;
+  currentClear?: true;
+  pendingClear?: true;
+  error?: string;
+};
+
 /** Display-safe projection of one file a session declared for delivery. */
 export type MobileAttachment = {
   attachmentId: string;

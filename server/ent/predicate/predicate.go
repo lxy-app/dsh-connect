@@ -24,6 +24,12 @@ type AuditEntry func(*sql.Selector)
 // Device is the predicate function for device builders.
 type Device func(*sql.Selector)
 
+// Expert is the predicate function for expert builders.
+type Expert func(*sql.Selector)
+
+// ExpertRelease is the predicate function for expertrelease builders.
+type ExpertRelease func(*sql.Selector)
+
 // IdempotencyRecord is the predicate function for idempotencyrecord builders.
 type IdempotencyRecord func(*sql.Selector)
 

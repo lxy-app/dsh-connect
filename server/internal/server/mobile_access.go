@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -167,7 +168,8 @@ type connectorSessionSummary struct {
 }
 
 type connectorSessionList struct {
-	Sessions []connectorSessionSummary `json:"sessions"`
+	Sessions   []connectorSessionSummary `json:"sessions"`
+	NextCursor string                    `json:"nextCursor,omitempty"`
 }
 
 type workspaceAccess struct {
@@ -181,8 +183,9 @@ type mobileDeviceSessionResult struct {
 }
 
 // handleMobileSessionList aggregates session metadata from every desktop with
-// an effective user read policy. Sessions outside the user's authorized workspaces
-// are filtered locally even though the desktop only returns authorized ones.
+// an effective user read policy. The workspaceIds hint narrows the Connector
+// request, while Server still filters every returned session by this user's
+// effective read access (including responses from older Connectors).
 func (s *Server) handleMobileSessionList(w http.ResponseWriter, r *http.Request) {
 	actor, ok := mobileFromContext(r.Context())
 	if !ok {
@@ -249,7 +252,7 @@ func (s *Server) handleMobileSessionList(w http.ResponseWriter, r *http.Request)
 		go func() {
 			defer workers.Done()
 			for index := range jobs {
-				results[index] = s.listMobileDeviceSessions(r.Context(), ordered[index].deviceID, ordered[index].workspaces)
+				results[index] = s.listMobileDeviceSessions(r.Context(), actor.User.ID, ordered[index].deviceID, ordered[index].workspaces)
 			}
 		}()
 	}
@@ -284,7 +287,7 @@ feed:
 }
 
 // listMobileDeviceSessions returns only authorized sessions and never logs session data.
-func (s *Server) listMobileDeviceSessions(ctx context.Context, deviceID string, workspaces map[string]workspaceAccess) mobileDeviceSessionResult {
+func (s *Server) listMobileDeviceSessions(ctx context.Context, userID, deviceID string, workspaces map[string]workspaceAccess) mobileDeviceSessionResult {
 	var output mobileDeviceSessionResult
 	started := time.Now()
 	stage, code := "device.lookup", ""
@@ -305,8 +308,19 @@ func (s *Server) listMobileDeviceSessions(ctx context.Context, deviceID string, 
 	}
 	requestDigest := sha256.Sum256([]byte(requestID))
 	requestHash = hex.EncodeToString(requestDigest[:8])
+	// This is an optimization hint, not an authorization boundary: older
+	// Connectors may ignore it, so the response is filtered again below.
+	workspaceIDs := make([]string, 0, len(workspaces))
+	for workspaceID := range workspaces {
+		workspaceIDs = append(workspaceIDs, workspaceID)
+	}
+	sort.Strings(workspaceIDs)
 	stage = "connector.rpc"
-	result, commandError := s.router.Execute(ctx, protocol.MethodSessionList, deviceID, requestID, map[string]any{}, s.config.CommandTimeout)
+	listed, commandError := s.collectConnectorSessions(ctx, deviceID, requestID,
+		map[string]any{"workspaceIds": workspaceIDs},
+		func(checkCtx context.Context) *protocol.Error {
+			return s.recheckMobileSessionAccess(checkCtx, userID, deviceID, workspaces)
+		})
 	if ctx.Err() != nil {
 		code = "request_cancelled"
 		return output
@@ -319,13 +333,7 @@ func (s *Server) listMobileDeviceSessions(ctx context.Context, deviceID string, 
 		output.warning = &protocol.MobileAccessWarning{DeviceID: deviceID, DeviceName: device.Device.DeviceName, Code: commandError.Code, Message: commandError.Message}
 		return output
 	}
-	stage = "decode"
-	var listed connectorSessionList
-	if err := json.Unmarshal(result, &listed); err != nil {
-		code = protocol.CodeInternalError
-		output.warning = &protocol.MobileAccessWarning{DeviceID: deviceID, DeviceName: device.Device.DeviceName, Code: code, Message: "desktop returned an invalid session list"}
-		return output
-	}
+	stage = "filter"
 	for _, summary := range listed.Sessions {
 		workspace, allowed := workspaces[summary.WorkspaceID]
 		if !allowed {
@@ -351,6 +359,31 @@ func (s *Server) listMobileDeviceSessions(ctx context.Context, deviceID string, 
 	}
 	stage = "complete"
 	return output
+}
+
+// A multi-page read must not publish metadata under a policy that changed
+// between its first and last frame.
+func (s *Server) recheckMobileSessionAccess(ctx context.Context, userID, deviceID string, initial map[string]workspaceAccess) *protocol.Error {
+	accessible, err := s.mobileUserDesktops(ctx, userID)
+	if err != nil {
+		return errorPtr(protocol.NewError(protocol.CodeInternalError, "could not refresh user desktop access", true))
+	}
+	for _, desktop := range accessible {
+		if desktop.device.DeviceID != deviceID {
+			continue
+		}
+		current := make(map[string][]string, len(desktop.workspaces))
+		for _, workspace := range desktop.workspaces {
+			current[workspace.summary.ID] = workspace.scopes
+		}
+		for id, original := range initial {
+			if !hasScope(current[id], "read") || !slices.Equal(current[id], original.scopes) {
+				return errorPtr(protocol.NewError(protocol.CodeForbidden, "desktop access changed during Session list", false))
+			}
+		}
+		return nil
+	}
+	return errorPtr(protocol.NewError(protocol.CodeForbidden, "desktop access changed during Session list", false))
 }
 
 // handleMobileSessionCreate creates a session in a workspace allowed by the
@@ -834,6 +867,10 @@ func (s *Server) handleConnectorRequest(ctx context.Context, connection *connect
 		return s.connectorUpdateGrants(ctx, connection.deviceID, request.Params)
 	case protocol.ConnectorMethodInteractionAudience:
 		return s.connectorInteractionAudience(ctx, connection.deviceID, request.Params)
+	case protocol.ConnectorMethodExpertSubmissionCreate:
+		return s.connectorExpertSubmissionCreate(ctx, connection.deviceID, request.RequestID, request.Params)
+	case protocol.ConnectorMethodExpertCatalogList, protocol.ConnectorMethodExpertCatalogGet:
+		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "legacy expert catalog is retired", false))
 	default:
 		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "unsupported Connector request method", false))
 	}

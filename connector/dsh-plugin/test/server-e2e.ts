@@ -255,6 +255,19 @@ async function main(): Promise<void> {
     assert.ok(desktopAccess.availableScopes.includes('prompt'));
     assert.ok(desktopAccess.availableScopes.includes('approve'));
 
+    // Retired legacy Expert calls never fall back to ordinary session.prompt.
+    const priorOrdinaryPrompts = host.promptCalls;
+    await assert.rejects(mobileRequest(`/v1/mobile/devices/${deviceId}/experts?workspaceId=ws-1`, phone.accessToken),
+      /method_not_supported/);
+    const retiredBody = {
+      requestId: `mobile-expert-retired-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1',
+      expertSelection: { expertId: 'old-expert', version: '1', sha256: 'a'.repeat(64) }, text: 'do not send',
+    };
+    const retiredURL = `/v1/mobile/sessions/${existingSessionId}/expert/prompt`;
+    await assert.rejects(mobileRequest(retiredURL, phone.accessToken, { method: 'POST', body: retiredBody }),
+      /method_not_supported/);
+    assert.equal(host.promptCalls, priorOrdinaryPrompts, 'retired Expert cannot issue ordinary prompt');
+
     // An active, authorized phone is eligible even before its first poll. The
     // Host waterfall waits at Connector while either the local Owner panel or
     // the phone can decide this one shared request.
@@ -375,6 +388,28 @@ async function main(): Promise<void> {
     );
     assert.ok(mobileSessions.sessions.some((session) => session.sessionId === existingSessionId));
     assert.ok(mobileSessions.sessions.some((session) => session.sessionId === mobileCreated.sessionId));
+    const releaseBulk = host.addBulkSessions(560);
+    try {
+      const before = host.listCalls;
+      const bulkList = await mobileRequest<{ readonly sessions: readonly {
+        readonly sessionId: string; readonly title: string; readonly status: string; readonly updatedAt: string;
+      }[]; readonly warnings: readonly unknown[] }>('/v1/mobile/sessions', phone.accessToken);
+      assert.deepEqual(bulkList.warnings, []);
+      assert.equal(bulkList.sessions.length, mobileSessions.sessions.length + 560);
+      assert.equal(host.listCalls, before + 1, 'every Connector page must reuse one Host snapshot');
+      const bulk = bulkList.sessions.filter((item) => item.sessionId.startsWith('e2e-bulk-'));
+      assert.deepEqual(bulk.map((item) => item.sessionId), Array.from({ length: 560 }, (_, index) => `e2e-bulk-${index}`));
+      for (let index = 1; index < bulkList.sessions.length; index += 1) {
+        const previous = bulkList.sessions[index - 1];
+        const current = bulkList.sessions[index];
+        assert.ok(previous && current);
+        assert.ok(Date.parse(previous.updatedAt) >= Date.parse(current.updatedAt), 'all pages retain global activity order');
+      }
+      assert.ok(bulk.every((item) => item.title === item.sessionId && item.status === 'idle'));
+      assert.ok(Buffer.byteLength(JSON.stringify(bulkList.sessions)) > 64 * 1024, 'logical result must exceed one WSS frame');
+    } finally {
+      releaseBulk();
+    }
     const mobileTranscript = await mobileRequest<{
       readonly messages: readonly {
         readonly role: string;
@@ -668,6 +703,7 @@ async function main(): Promise<void> {
         'mobile workspace draft catalog + new Session model before first prompt + idempotent replay',
         'mobile model catalog + Session-only selection + model/selection event',
         'device token reconnect',
+        'retired mobile Expert list and dedicated prompt reject without ordinary prompt fallback',
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
@@ -799,6 +835,8 @@ async function waitForServer(): Promise<{ readonly code: string }> {
 interface HostFixture {
   createCalls: number;
   readonly createPresets: (string | undefined)[];
+  listCalls: number;
+  addBulkSessions(count: number): () => void;
   promptCalls: number;
   attachmentReads: number;
   modelSelectCalls: number;
@@ -879,6 +917,15 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
   const host: HostFixture = {
     createCalls: 0,
     createPresets: [],
+    listCalls: 0,
+    addBulkSessions(count) {
+      const workspace = workspaces[0];
+      assert.ok(workspace);
+      const ids = workspace.sessionIds as string[];
+      const start = ids.length;
+      ids.push(...Array.from({ length: count }, (_, index) => `e2e-bulk-${index}`));
+      return () => { ids.splice(start, count); };
+    },
     promptCalls: 0,
     attachmentReads: 0,
     modelSelectCalls: 0,
@@ -969,9 +1016,10 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
       },
       sessionController: {
         async list() {
+          host.listCalls++;
           return {
-            items: workspaces.flatMap((workspace) => workspace.sessionIds.map((sessionId) => ({
-              sessionId, updatedAt: Date.now(), running: false, blank: false, agentAvailable: true,
+            items: workspaces.flatMap((workspace) => workspace.sessionIds.map((sessionId, index) => ({
+              sessionId, updatedAt: Date.now() - index * 1_000, running: false, blank: false, agentAvailable: true,
               projections: { kind: 'sequenced', asOfSeq: 1, values: { title: sessionId } },
             }))),
           };
