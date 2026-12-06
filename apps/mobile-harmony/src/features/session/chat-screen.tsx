@@ -2,7 +2,7 @@ import { requestRecordingPermissionsAsync, setAudioModeAsync } from 'expo-audio'
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from '@/shims/expo-speech-recognition';
 import { HARMONY_AUDIO_STREAM_UNAVAILABLE, useAudioStream } from '@/shims/expo-audio-stream';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -28,6 +28,7 @@ import { useSessionQueue } from '@shared/hooks/use-session-queue';
 import type { QueueAction } from '@shared/lib/session-queue';
 import { SessionInteractionLayer } from '@shared/components/session-interaction-layer';
 import { ReplyPlaybackBar } from '@shared/components/reply-playback-bar';
+import { StopExecutionButton } from '@shared/components/stop-execution-button';
 import { useMessageFeedback } from '@shared/hooks/use-message-feedback';
 import type { MessageFeedbackClient, MessageFeedbackDraft } from '@shared/lib/message-feedback';
 import { ModelSheet } from '@/features/session/model-sheet';
@@ -228,7 +229,9 @@ function ChatScreenContent() {
   const queueActionAttempt = useRef<{ itemId: string; action: QueueAction; requestId: string } | null>(null);
   const submittingPrompt = useRef(false);
   const [sending, setSending] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const [cancellingScope, setCancellingScope] = useState<string | null>(null);
+  const cancelAttempt = useRef<{ scope: string; requestId: string } | null>(null);
+  const mountedRef = useRef(false);
   const [optimistic, setOptimistic] = useState<MobileMessage | null>(null);
   const [pendingReply, setPendingReply] = useState<
     { since: number; afterSeq: number; text: string; userObserved?: boolean } | null
@@ -451,6 +454,16 @@ function ChatScreenContent() {
     });
   };
   const canCancel = scopes.includes('cancel');
+  const cancelContext = useRef({ scope: playbackScope, running, canCancel });
+  useLayoutEffect(() => {
+    cancelContext.current = { scope: playbackScope, running, canCancel };
+  }, [canCancel, playbackScope, running]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const openModelSheet = useCallback(() => {
     setModelSheetOpen(true);
     void refreshModel();
@@ -971,20 +984,38 @@ function ChatScreenContent() {
         text: '停止',
         style: 'destructive',
         onPress: () => {
-          setCancelling(true);
+          const current = cancelContext.current;
+          if (!mountedRef.current || current.scope !== playbackScope || !current.running || !current.canCancel) return;
+          if (cancelAttempt.current?.scope === playbackScope) return;
+          const requestId = createRequestId('mcan');
+          cancelAttempt.current = { scope: playbackScope, requestId };
+          setCancellingScope(playbackScope);
           void authorized((serverUrl, token) =>
             cancelMobileSession(serverUrl, token, sessionId, {
-              requestId: createRequestId('mcan'),
+              requestId,
               deviceId,
               workspaceId,
             }),
           )
             .then(() => {
+              if (!mountedRef.current || cancelContext.current.scope !== playbackScope
+                || cancelAttempt.current?.requestId !== requestId) return;
               setPendingReply(null);
               return loadLatest('silent');
             })
-            .catch((cause: unknown) => Alert.alert('停止失败', describeMobileApiError(cause)))
-            .finally(() => setCancelling(false));
+            .catch((cause: unknown) => {
+              if (mountedRef.current && cancelContext.current.scope === playbackScope
+                && cancelAttempt.current?.requestId === requestId) {
+                Alert.alert('停止失败', describeMobileApiError(cause));
+              }
+            })
+            .finally(() => {
+              if (cancelAttempt.current?.requestId !== requestId) return;
+              cancelAttempt.current = null;
+              if (mountedRef.current) {
+                setCancellingScope((current) => current === playbackScope ? null : current);
+              }
+            });
         },
       },
     ]);
@@ -1185,6 +1216,8 @@ function ChatScreenContent() {
   const queueInset = !voiceActive && queue.items.length > 0 ? queueHeight : 0;
   const showSend =
     !voiceMode && (inputFocused || draft.trim().length > 0 || attachments.length > 0 || sending || uploadingAttachments);
+  const cancelling = cancellingScope === playbackScope;
+  const showStop = canCancel && running;
   const voiceActiveText = voiceCancelArmed
     ? '松开取消'
     : voicePreparing
@@ -1211,24 +1244,7 @@ function ChatScreenContent() {
           onOpenDrawer={layout.isExpanded ? undefined : () => setDrawerOpen(true)}
           onCreate={() => openNewSession()}
           onRefresh={() => void loadLatest('refresh')}
-        >
-          {canCancel && transcript?.active ? (
-            <Pressable
-              accessibilityRole="button"
-              disabled={cancelling}
-              onPress={cancel}
-              style={({ pressed }) => [
-                styles.stop,
-                { borderColor: theme.danger, backgroundColor: theme.dangerSoft },
-                pressed && styles.pressed,
-              ]}
-            >
-              <Text style={[styles.stopText, { color: theme.danger }]}>
-                {cancelling ? '停止中' : '停止'}
-              </Text>
-            </Pressable>
-          ) : null}
-        </SessionHeader>
+        />
       </View>
 
       {error ? (
@@ -1413,19 +1429,26 @@ function ChatScreenContent() {
         />
       ) : null}
 
-      {canPrompt ? (
-        <View
-          style={[
-            styles.composer,
-            {
-              backgroundColor: theme.background,
-              paddingBottom: 10,
-              alignSelf: layout.isExpanded ? 'center' : undefined,
-              width: layout.isExpanded ? '100%' : undefined,
-              maxWidth: layout.isExpanded ? layout.readingMaxWidth : undefined,
-            },
-          ]}
-        >
+      <View style={[
+        styles.composerDock,
+        {
+          backgroundColor: canPrompt ? theme.background : theme.surface,
+          alignSelf: canPrompt && layout.isExpanded ? 'center' : undefined,
+          width: canPrompt && layout.isExpanded ? '100%' : undefined,
+          maxWidth: canPrompt && layout.isExpanded ? layout.readingMaxWidth : undefined,
+        },
+      ]}>
+        {canPrompt ? (
+          <View
+            style={[
+              styles.composer,
+              styles.composerContent,
+              {
+                backgroundColor: theme.background,
+                paddingBottom: 10,
+              },
+            ]}
+          >
           {voiceActive ? (
             <View pointerEvents="none" style={styles.voiceActivePanel}>
               <View style={[styles.voiceGlow, styles.voiceGlowOuter, { backgroundColor: voiceCancelArmed ? theme.danger : theme.accent }]} />
@@ -1574,6 +1597,7 @@ function ChatScreenContent() {
         <View
           style={[
             styles.readOnly,
+            styles.composerContent,
             {
               backgroundColor: theme.surface,
               borderColor: theme.border,
@@ -1582,7 +1606,9 @@ function ChatScreenContent() {
           ]}
         >
           <Text style={[styles.readOnlyText, { color: theme.textSecondary }]}>
-            当前授权只允许查看。若需要发送指令或停止执行，请让桌面在 DSH Connect 面板中补充对应动作。
+            {canCancel
+              ? '当前授权可停止执行，但不能发送指令。若需要发送指令，请让桌面在 DSH Connect 面板中补充对应动作。'
+              : '当前授权只允许查看。若需要发送指令或停止执行，请让桌面在 DSH Connect 面板中补充对应动作。'}
           </Text>
           <Pressable
             accessibilityRole="button"
@@ -1595,7 +1621,13 @@ function ChatScreenContent() {
             </Text>
           </Pressable>
         </View>
-      )}
+        )}
+        {showStop ? (
+          <View style={styles.stopExecutionAction}>
+            <StopExecutionButton Icon={ChatIcon} colors={theme} busy={cancelling} onPress={cancel} />
+          </View>
+        ) : null}
+      </View>
       {voiceActive || layout.isExpanded ? null : <TabBar active="sessions" onChange={changeTab} badge={pendingCount} />}
       <MoreOptionsSheet
         visible={moreOptionsOpen}
@@ -1780,17 +1812,6 @@ const styles = StyleSheet.create({
   page: {
     flex: 1,
   },
-  stop: {
-    borderWidth: 1,
-    borderRadius: 9,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-  },
-  stopText: {
-    fontSize: Typography.body,
-    lineHeight: 20,
-    fontWeight: '700',
-  },
   error: {
     marginHorizontal: 16,
     marginBottom: 6,
@@ -1940,6 +1961,18 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   attachmentFailure: { fontSize: Typography.caption, paddingHorizontal: 6, paddingBottom: 6 },
+  composerDock: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+  },
+  composerContent: {
+    flex: 1,
+    minWidth: 0,
+  },
+  stopExecutionAction: {
+    paddingRight: 12,
+    paddingBottom: 10,
+  },
   composer: {
     position: 'relative',
     paddingHorizontal: 12,
