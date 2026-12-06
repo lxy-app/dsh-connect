@@ -39,7 +39,7 @@ const colors = {
   surface: '#fff', surfaceMuted: '#eee', border: '#ddd', text: '#111', textSecondary: '#777',
   accent: '#248', accentSoft: '#def', onAccent: '#fff', success: '#080',
 };
-const Icon = ({ name }: { name: string }) => React.createElement('span', { 'data-reply-icon': name });
+const Icon = ({ name, size }: { name: string; size?: number }) => React.createElement('span', { 'data-reply-icon': name, 'data-reply-icon-size': size });
 const noopAsync = async () => undefined;
 
 function renderAction(overrides: Record<string, unknown> = {}): string {
@@ -60,6 +60,13 @@ test('reply action order is copy, positive, negative, read with time on the righ
   assert.ok(html.indexOf('暂停朗读') < html.indexOf('用时 3 秒'));
   for (const visibleLabel of ['>朗读<', '>暂停<', '>继续<']) assert.equal(html.includes(visibleLabel), false);
   assert.match(html, /aria-label="暂停朗读"/);
+});
+
+test('default reply glyphs share the same optical height', () => {
+  const html = renderAction();
+  const icons = [...html.matchAll(/data-reply-icon="([^"]+)" data-reply-icon-size="([^"]+)"/g)]
+    .map((match) => [match[1], match[2]]);
+  assert.deepEqual(icons, [['copy', '20'], ['thumbUp', '20'], ['thumbDown', '20'], ['read', '20']]);
 });
 
 test('feedback can be hidden independently and copy/read remain available without prompt scope', () => {
