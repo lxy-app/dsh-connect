@@ -27,6 +27,13 @@ interface PendingDesktopInteraction {
   readonly expiresAt: string;
 }
 
+interface LocalAssetInventory {
+  readonly workspaceId: string;
+  readonly items: readonly { readonly kind: 'skill' | 'mcp'; readonly name: string;
+    readonly source: string; readonly scope: string; readonly state: string; readonly detail?: string }[];
+  readonly discovery: { readonly skills: string; readonly mcp: string };
+  readonly truncated: boolean;
+}
 interface RpcSuccess<T = unknown> {
   readonly ok: true;
   readonly value: T;
@@ -473,7 +480,12 @@ window.__ModuleLoader__.load({
         decisionUnconfirmed: '提交结果待确认，请核对状态，不要重复批准。',
         pendingArrived: '本会话有 {count} 条待处理请求，请查看输入框上方的审批卡。',
         experts: '专家', myExperts: '我的专家', expertLibrary: '专家库', expertConnection: '连接与授权',
-        assetInventory: '专家管理',
+        assetInventory: 'AI 资产', assetInventoryTab: '本机资源盘点', creationPanelTab: '专家管理', assetInventoryIntro: '本设备 Skill/MCP 只读盘点；旧专家不纳入此资产盘点，原数据仍保留。不上传、不发布、不下载安装，也不改变会话权限。Skill 仅覆盖当前工作区的全局层；MCP 仅覆盖全局管理器，不能据此认定当前会话可调用。',
+        assetWorkspace: '查看工作区', assetStart: '开始盘点', assetRefresh: '重新盘点', assetRetryWorkspaces: '重试读取工作区', assetEmpty: '本次盘点没有发现条目；不代表该设备未安装资产。',
+        assetFilterEmpty: '此筛选下没有发现条目。', assetWorkspaceLoading: '正在读取工作区…',
+        assetDiscoveryComplete: '全局层已读取', assetDiscoveryIncomplete: '全局层读取未完成', assetDiscoveryUnavailable: '暂无法读取', assetDiscoveryGlobal: '仅全局管理器',
+        assetPartial: '盘点范围有限：Skill {skills}，MCP {mcp}。状态是本机观察，不是工具授权。', assetTruncated: '条目超过 200 项，只显示前 200 项；筛选为空也可能是被截断。',
+        assetNone: '先选择一个工作区以盘点本机资产。', assetLoading: '正在盘点本机资产…',
         creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertEmpty: '还没有可用的本机专家；请先到 AI 资产创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到 AI 资产核对。', newExpertOnlyBlank: '可保留已有纯文本；有附件、引用或其他命令时请先移除，再选择专家。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertInserted: '已插入本条专家指令；请核对后使用原生发送。它不持续切换会话身份。', newExpertRisk: '仅对当前消息生效；插件完全缺席时 / 指令可能按普通文本发送。若发送已被接受后才发现专家失效，模型请求虽会拒绝，原草稿仍可能丢失。', creationIntro: '输入专家需求，交由当前 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
         creationDescription: '专家需求描述', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
         creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。', creationModel: '本次生成模型：{model}', creationModelUnavailable: '无法读取当前 DSH 模型，暂不能生成。', creationDiscard: '将覆盖当前未保存的专家预览，继续吗？', creationStatusPending: '无法确认生成进度；原请求仍保留，请稍后重试查询，勿新建任务。', creationCheckAgain: '重新查询生成结果', creationAbandon: '停止跟踪原请求（任务可能继续运行）', creationAbandonConfirm: '原生成任务可能仍在模型侧执行并产生费用。停止跟踪后若重新生成，可能再次计费。确定吗？',
@@ -527,7 +539,12 @@ window.__ModuleLoader__.load({
         decisionUnconfirmed: 'Result unconfirmed. Verify its state; do not approve again.',
         pendingArrived: '{count} pending requests in this session. Review the card above the composer.',
         experts: 'Experts', myExperts: 'My experts', expertLibrary: 'Expert library', expertConnection: 'Connection & grants',
-        assetInventory: 'Expert management',
+        assetInventory: 'AI assets', assetInventoryTab: 'Local resource inventory', creationPanelTab: 'Expert management', assetInventoryIntro: 'Read-only Skill/MCP inventory on this device. Existing experts are excluded; their data remains intact. Nothing is uploaded, published, downloaded or installed, and session permissions are unchanged. Skills cover only the global layer for this workspace; MCP covers only the global manager, not current-session access.',
+        assetWorkspace: 'Workspace', assetStart: 'Start inventory', assetRefresh: 'Refresh inventory', assetRetryWorkspaces: 'Retry workspace list', assetEmpty: 'No entries discovered in this view; this does not prove that no assets are installed.',
+        assetFilterEmpty: 'No entries discovered for this filter.', assetWorkspaceLoading: 'Loading workspaces…',
+        assetDiscoveryComplete: 'global layer read', assetDiscoveryIncomplete: 'global layer incomplete', assetDiscoveryUnavailable: 'unavailable', assetDiscoveryGlobal: 'global manager only',
+        assetPartial: 'Limited discovery: skills {skills}, MCP {mcp}. Local status does not grant tool access.', assetTruncated: 'Showing only the first 200 entries; a filter may appear empty because of truncation.',
+        assetNone: 'Select a workspace to inspect assets on this device.', assetLoading: 'Inspecting local assets…',
         creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertEmpty: 'No local expert is ready; create one in AI assets first.', newExpertUnavailable: '{count} local expert entries are unavailable; check AI assets.', newExpertOnlyBlank: 'Plain text stays in the draft. Remove attachments, references or another command before choosing an expert.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertInserted: 'Inserted a one-message expert command. Review it and use native Send. This does not switch the session role.', newExpertRisk: 'Applies only to this message. With the plugin entirely absent, an unavailable / command may be sent as ordinary text. If withdrawal is detected only after Host admission, the model request is denied but the draft may already be cleared.', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the configured model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
         creationDescription: 'Expert description', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
         creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.', creationModel: 'Model for this request: {model}', creationModelUnavailable: 'Cannot read the current DSH model; generation is unavailable.', creationDiscard: 'Replace your unsaved expert preview?', creationStatusPending: 'Generation status is unconfirmed. Keep the original request and query again; do not start a new one.', creationCheckAgain: 'Check generation again', creationAbandon: 'Stop tracking original request (it may keep running)', creationAbandonConfirm: 'The original generation may still run and incur charges. A new generation may charge again. Stop tracking?',
@@ -582,8 +599,9 @@ window.__ModuleLoader__.load({
       .dsc-session-dock *{box-sizing:border-box}.dsc-session-dock button,.dsc-session-dock input{font:inherit}.dsc-session-dock .dsc-pending-item:first-of-type{border-top:0}.dsc-session-dock .dsc-pending-reason{margin:0}.dsc-session-dock .dsc-input{height:auto;min-height:38px}.dsc-session-dock .dsc-pending-question{min-width:0;overflow-wrap:anywhere}.dsc-session-dock .dsc-pending-question legend{font-weight:650;max-width:100%}.dsc-session-dock .dsc-pending-actions{flex-wrap:wrap}
       .dsc-session-dock-heading{font-size:14px;font-weight:680}.dsc-session-dock-alert{color:var(--dsw-alias-state-warn-primary);font-size:12px}.dsc-session-dock-result{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
       .dsc-panel-tabs{display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--dsw-alias-border-l1);overflow-x:auto}.dsc-panel-tab{border:0;border-bottom:2px solid transparent;padding:9px 13px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font-weight:650;white-space:nowrap}.dsc-panel-tab.on{border-color:var(--dsc-brand);color:var(--dsc-brand)}
+      .dsc-asset-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:16px 0}.dsc-asset-controls select{max-width:100%;padding:7px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-asset-controls button:focus-visible,.dsc-panel-tab:focus-visible,.dsc-asset-controls select:focus-visible{outline:2px solid var(--dsc-brand);outline-offset:2px}
       .dsc-expert-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.dsc-expert-wide{grid-column:1/-1}.dsc-textarea{width:100%;min-height:74px;resize:vertical;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
-      .dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-meta{min-width:0}.dsc-expert-name{font-weight:680}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
+      .dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-meta{min-width:0}.dsc-expert-name{font-weight:680;overflow-wrap:anywhere}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
       .dsc-expert-picker{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:min(100%,520px);font:11px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-expert-picker select,.dsc-expert-picker button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:4px 7px}.dsc-expert-picker small{font-size:10px;overflow-wrap:anywhere}.dsc-expert-picker textarea{width:100%;min-height:44px;resize:vertical;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
       .dsc-generated-quick-pick{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;max-width:min(100%,480px);font:12px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-generated-quick-pick button,.dsc-generated-quick-pick select{font:inherit;min-height:32px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:5px 9px}.dsc-generated-quick-pick small{font-size:11px;overflow-wrap:anywhere}.dsc-generated-quick-pick button:focus-visible,.dsc-generated-quick-pick select:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:52px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
@@ -991,8 +1009,68 @@ window.__ModuleLoader__.load({
             h(Button, { disabled: busy, onClick: () => void editExisting(item.name) }, t('creationEdit')))));
     }
 
+    function AssetInventoryPanel({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
+      const [workspaces, setWorkspaces] = useState<readonly WorkspaceInfo[]>([]);
+      const [workspaceLoading, setWorkspaceLoading] = useState(true);
+      const [workspaceRevision, setWorkspaceRevision] = useState(0);
+      const [workspaceId, setWorkspaceId] = useState('');
+      const [inventory, setInventory] = useState<LocalAssetInventory | null>(null);
+      const [filter, setFilter] = useState<'all' | 'skill' | 'mcp'>('all');
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState('');
+      const revision = useRef(0);
+      useEffect(() => () => { revision.current += 1; }, []);
+      useEffect(() => {
+        let active = true;
+        setWorkspaceLoading(true);
+        setError('');
+        void call<WorkspaceInfo[]>(ctx, 'workspace.list').then((items) => {
+          if (active) { setWorkspaces(items); setWorkspaceId((current) => current || items[0]?.id || ''); setWorkspaceLoading(false); }
+        }).catch((reason: unknown) => { if (active) { setError(describeError(reason)); setWorkspaceLoading(false); } });
+        return () => { active = false; };
+      }, [ctx, workspaceRevision]);
+      const refresh = async (): Promise<void> => {
+        const current = ++revision.current;
+        setLoading(true); setError(''); setInventory(null);
+        try {
+          const result = await call<LocalAssetInventory>(ctx, 'asset.local.list', { workspaceId });
+          if (current === revision.current) setInventory(result);
+        } catch (reason) { if (current === revision.current) setError(describeError(reason)); }
+        finally { if (current === revision.current) setLoading(false); }
+      };
+      return h('section', { className: 'dsc-card' },
+        h('h2', { className: 'dsc-heading' }, t('assetInventory')),
+        h('p', { className: 'dsc-copy' }, t('assetInventoryIntro')),
+        h('div', { className: 'dsc-asset-controls' }, h('label', { htmlFor: 'dsc-asset-workspace' }, t('assetWorkspace')),
+          h('select', { id: 'dsc-asset-workspace', value: workspaceId, onChange: (event: ReactTypes.ChangeEvent<HTMLSelectElement>) => {
+            revision.current += 1; setLoading(false); setError(''); setWorkspaceId(event.target.value); setInventory(null);
+          } }, workspaces.map((item) => h('option', { key: item.id, value: item.id }, item.title))),
+          h(Button, { disabled: !workspaceId || loading || workspaceLoading, onClick: () => void refresh() }, t(inventory ? 'assetRefresh' : 'assetStart')),
+          !workspaceId && !workspaceLoading && error && h(Button, { onClick: () => setWorkspaceRevision((value) => value + 1) }, t('assetRetryWorkspaces'))),
+        error && h('p', { className: 'dsc-error', role: 'alert' }, error),
+        loading && h('p', { className: 'dsc-copy', role: 'status' }, t('assetLoading')),
+        workspaceLoading && h('p', { className: 'dsc-copy', role: 'status' }, t('assetWorkspaceLoading')),
+        !workspaceLoading && !workspaceId && !error && h('p', { className: 'dsc-copy' }, t('assetNone')),
+        inventory && h(React.Fragment, null,
+          h('p', { className: 'dsc-copy', role: 'status' }, t('assetPartial')
+            .replace('{skills}', t(inventory.discovery.skills === 'complete-global-only' ? 'assetDiscoveryComplete'
+              : inventory.discovery.skills === 'incomplete-global-only' ? 'assetDiscoveryIncomplete' : 'assetDiscoveryUnavailable'))
+            .replace('{mcp}', t(inventory.discovery.mcp === 'global-only' ? 'assetDiscoveryGlobal' : 'assetDiscoveryUnavailable'))),
+          inventory.truncated && h('p', { className: 'dsc-copy' }, t('assetTruncated')),
+          h('div', { className: 'dsc-actions' }, (['all', 'skill', 'mcp'] as const).map((kind) =>
+            h(Button, { key: kind, 'aria-pressed': filter === kind, onClick: () => setFilter(kind) }, kind === 'all' ? t('assetInventory') : kind))),
+          !inventory.items.length && h('p', { className: 'dsc-copy' }, t('assetEmpty')),
+          inventory.items.length > 0 && !inventory.items.some((item) => filter === 'all' || filter === item.kind)
+            && h('p', { className: 'dsc-copy' }, t('assetFilterEmpty')),
+          inventory.items.filter((item) => filter === 'all' || filter === item.kind).map((item, index) =>
+            h('div', { className: 'dsc-expert-row', key: `${item.kind}:${item.name}:${index}` },
+              h('div', { className: 'dsc-expert-meta' }, h('div', { className: 'dsc-expert-name' }, item.name),
+                h('div', { className: 'dsc-expert-copy' }, `${item.kind} · ${item.source} · ${item.scope} · ${item.state}${item.detail ? ` · ${item.detail}` : ''}`))))));
+    }
+
     function Connector({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
       const [panelSection, setPanelSection] = useState<'connection' | 'assets'>('connection');
+      const [assetView, setAssetView] = useState<'creation' | 'inventory'>('creation');
       const [status, setStatus] = useState<ConnectorStatus | null>(null);
       const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
       const [pendingInteractions, setPendingInteractions] = useState<readonly PendingDesktopInteraction[]>([]);
@@ -1396,10 +1474,14 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'dsc-root', 'data-theme': hostIsDark() ? 'dark' : 'light' }, h('main', { className: 'dsc-wrap' },
         h('header', { className: 'dsc-brand' }, h('div', { className: 'dsc-logo' }, h(Icon)), h('div', null, h('div', { className: 'dsc-title' }, t('title')), h('div', { className: 'dsc-sub' }, t('subtitle')))),
-        h('div', { className: 'dsc-panel-tabs', role: 'tablist' },
-          h('button', { type: 'button', role: 'tab', className: `dsc-panel-tab ${panelSection === 'connection' ? 'on' : ''}`, onClick: () => setPanelSection('connection') }, t('expertConnection')),
-          h('button', { type: 'button', role: 'tab', className: `dsc-panel-tab ${panelSection === 'assets' ? 'on' : ''}`, onClick: () => setPanelSection('assets') }, t('assetInventory'))),
-        panelSection === 'assets' ? h(ExpertCreationManager, { ctx, t })
+        h('div', { className: 'dsc-panel-tabs', role: 'group', 'aria-label': t('assetInventory') },
+          h('button', { type: 'button', 'aria-pressed': panelSection === 'connection', className: `dsc-panel-tab ${panelSection === 'connection' ? 'on' : ''}`, onClick: () => setPanelSection('connection') }, t('expertConnection')),
+          h('button', { type: 'button', 'aria-pressed': panelSection === 'assets', className: `dsc-panel-tab ${panelSection === 'assets' ? 'on' : ''}`, onClick: () => setPanelSection('assets') }, t('assetInventory'))),
+        panelSection === 'assets' ? h(React.Fragment, null,
+          h('div', { className: 'dsc-panel-tabs' },
+            h(Button, { 'aria-pressed': assetView === 'creation', onClick: () => setAssetView('creation') }, t('creationPanelTab')),
+            h(Button, { 'aria-pressed': assetView === 'inventory', onClick: () => setAssetView('inventory') }, t('assetInventoryTab'))),
+          assetView === 'creation' ? h(ExpertCreationManager, { ctx, t }) : h(AssetInventoryPanel, { ctx, t }))
           : h(React.Fragment, null,
         error && !status?.challenge && h('div', { className: 'dsc-error', role: 'alert' }, error),
         notice && h('div', { className: 'dsc-notice', role: 'status' }, notice),

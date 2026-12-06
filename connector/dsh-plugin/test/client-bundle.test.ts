@@ -37,7 +37,7 @@ test('AI expert creation previews editable files and never uses legacy installat
     readFile(new URL('../../src/client.ts', import.meta.url), 'utf8'),
     readFile(new URL('../../src/index.ts', import.meta.url), 'utf8'),
   ]);
-  const manager = client.split('function ExpertCreationManager(')[1]?.split('function Connector(')[0];
+  const manager = client.split('function ExpertCreationManager(')[1]?.split('function AssetInventoryPanel(')[0];
   assert.ok(manager);
   for (const method of ['expert.creation.start', 'expert.creation.status', 'expert.creation.save', 'expert.creation.list',
     'expert.creation.get', 'expert.creation.update']) {
@@ -66,6 +66,28 @@ test('legacy expert Host command is absent while new generated Skill remains reg
   assert.match(host, /GeneratedExpertSkillProvider/);
   assert.match(client, /dsh-connect-generated-expert-ref/);
   assert.match(client, /isRetiredNamespace/);
+});
+
+test('AI asset inventory stays in a separate read-only Owner panel', async () => {
+  const [client, host] = await Promise.all([
+    readFile(new URL('../../dist/client.js', import.meta.url), 'utf8'),
+    readFile(new URL('../../dist/index.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(client, /asset\.local\.list/);
+  assert.match(client, /旧专家不纳入此资产盘点，原数据仍保留/);
+  assert.doesNotMatch(client, /onClick: \(\) => setPanelSection\('experts'\)/);
+  assert.match(client, /panelSection === 'assets'/);
+  assert.match(client, /assetFilterEmpty/);
+  assert.match(client, /assetWorkspaceLoading/);
+  assert.match(client, /assetRetryWorkspaces/);
+  assert.match(client, /assetStart/);
+  assert.match(client, /role: 'group', 'aria-label': t\('assetInventory'\)/);
+  assert.match(client, /assetDiscoveryIncomplete/);
+  assert.match(client, /不上传、不发布、不下载安装/);
+  assert.doesNotMatch(client, /\['all', 'expert', 'skill', 'mcp'\]/);
+  assert.doesNotMatch(client, /asset\.release\.publish|asset\.release\.download/);
+  assert.match(host, /case 'asset\.local\.list'/);
+  assert.match(host, /peer\.principal\.kind !== 'owner'/);
 });
 
 test('Client bundle is a classic script accepted by the DSH module loader', async () => {

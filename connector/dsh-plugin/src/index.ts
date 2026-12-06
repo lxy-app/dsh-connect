@@ -18,6 +18,7 @@ import { ConnectorRuntime } from './lib/runtime.js';
 import { normalizeServerUrl, normalizeSettings } from './lib/settings.js';
 import { ExpertRuntime } from './lib/experts/runtime.js';
 import { expertLocalRpc } from './lib/experts/local-rpc.js';
+import { listLocalAssets } from './lib/asset-inventory.js';
 import { ExpertCreationFiles } from './lib/expert-creation-files.js';
 import { ExpertGenerationJobs, type GenerationServices } from './lib/expert-generation-jobs.js';
 import { GeneratedExpertSkillProvider, type GeneratedExpertSkillControl } from './lib/generated-expert-skill-provider.js';
@@ -397,6 +398,13 @@ export function apply(ctx: HostContext): void {
           }
           case 'expert.creation.list':
             creationPayload(payload ?? {}, []); return success(await creationFiles.inventory());
+          case 'asset.local.list': {
+            if (typeof payload !== 'object' || payload === null || Array.isArray(payload)
+              || Object.keys(payload).length !== 1 || typeof (payload as { workspaceId?: unknown }).workspaceId !== 'string') {
+              throw protocolError('invalid_request', 'A workspaceId is required');
+            }
+            return success(await listLocalAssets(ctx, (payload as { workspaceId: string }).workspaceId, _signal));
+          }
           case 'expert.draft.list':
           case 'expert.session.get':
           case 'expert.session.reconcile':
