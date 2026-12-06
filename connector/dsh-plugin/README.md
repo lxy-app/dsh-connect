@@ -2,7 +2,9 @@
 
 这是实际的 DeepSeek Harness 桌面 Connector，不是根目录的交互原型。
 
-当前版本锁定 **DSH `0.2.2-rc.5`**（对应插件 `0.2.0`）。`engines.dsh` 是精确版本：插件版本与 DSH 版本不匹配时，DSH 的兼容性预检会在启动时直接禁用该 bundle，侧边栏不会出现 Connector 面板，必须先安装匹配的插件版本。Host API 属于版本敏感接口，升级 DSH 后必须重新核对方法签名和事件 DTO。0.2.2-rc.1 适配建立的基础保持不变：历史读取使用 `SessionController.events()`，按 `approval/request` / `user-questions/request` 的 `agent.id` 解析会话，审批的本地化 `displayReason` 在 Connector 内投影为协议 v1 的有界文本；模型选择使用公开的 `resolveAgent + llm + agent.model.select` 会话级路径，不依赖上游尚未提供的 `persistDefault` 参数。0.2.2-rc.5 的 `events()` 支持省略 `throughSeq` 并在响应中返回精确 `cursor`；交互与模型选择仍沿用上述路径，`selectModel` 仍会无条件写回桌面默认模型，因此不切换到该接口。该历史契约在 rc.3 发布包中已经存在，本次同步修正 Connector 本地 DTO 与水位逻辑；rc.3→rc.5 升级指南不要求其他 Host 调用迁移。
+当前兼容 **DSH `^0.2.1`**（对应插件 `0.2.1`）。DSH 只按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围覆盖 0.2.1 及之后发布的全部 0.2.x 版本，已验证至 `0.2.3-alpha.4`；按 SemVer，低于 0.2.1 的 0.2.1 预发布版（如 `0.2.1-rc.5`）和 0.3.0 及以后都不满足该范围。范围外会在启动时直接禁用该 bundle，侧边栏不会出现 Connector 面板，必须先安装匹配的插件版本。Host API 属于版本敏感接口，升入未验证的版本（如 0.3）后必须重新核对方法签名和事件 DTO，不能只放宽版本范围。`@deepseek-ai/dsh-*` Host 包由 DSH 运行时提供，且 npm 上只有预发布版，因此不写入 `peerDependencies`：这类 SemVer 范围无法被 npm 解析，会破坏源码构建的 `npm ci`。`@deepseek-ai/dsh-api-session-controller@0.2.3-alpha.4` 只作为 `devDependencies`，供编译期 Host DTO 合约测试使用。0.2.2-rc.1 适配建立的基础保持不变：历史读取使用 `SessionController.events()`，按 `approval/request` / `user-questions/request` 的 `agent.id` 解析会话，审批的本地化 `displayReason` 在 Connector 内投影为协议 v1 的有界文本；模型选择使用公开的 `resolveAgent + llm + agent.model.select` 会话级路径，不依赖上游尚未提供的 `persistDefault` 参数。0.2.2-rc.5 的 `events()` 支持省略 `throughSeq` 并在响应中返回精确 `cursor`；交互与模型选择仍沿用上述路径，`selectModel` 仍会无条件写回桌面默认模型，因此不切换到该接口。该历史契约在 rc.3 发布包中已经存在，本次同步修正 Connector 本地 DTO 与水位逻辑；rc.3→rc.5 升级指南不要求其他 Host 调用迁移。
+
+从 `0.2.3` 起，Host 先按路由的 `auth: 'required'` 完成准入，再把已认证 Peer 传给路由 handler。Connector 的 `/dsh-connect` RPC 因此直接使用该 Peer；若在插件作用域内再次调用 `connection.admit()`，Cordis 会因该作用域未注入 `connection.authentication` 而抛错，Host 只回空体 HTTP 400（面板显示 `transport failure for /dsh-connect/status.get: HTTP 400`）。旧版 0.2.x 不向 handler 传 Peer，仍走本地准入回退，两代 Host 共用同一路由实现。
 
 ## 已实现
 
@@ -80,7 +82,7 @@ APP='/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
 CLI='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
 
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop add \
-  '/absolute/path/to/lxyapp-dsh-connect-0.2.0.tgz'
+  '/absolute/path/to/lxyapp-dsh-connect-0.2.1.tgz'
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop why \
   '@lxyapp/dsh-connect'
 ```
@@ -135,7 +137,7 @@ npm --prefix connector/dsh-plugin run debug -- cancel --device dev_xxx --session
 
 `accepted` 仅表示 DSH 准入，完成必须等待对应 turn 的持久 `turn/end`。重复逻辑请求应复用相同 `--request-id`。
 
-DSH `0.2.2-rc.5` 的 Host follow 不接受 resume cursor。外部 cursor 只记录客户端已确认水位，Connector 始终获取最新 opening snapshot（`recovery:'latest_snapshot'`），再按 `(sessionId,seq)` 去重或用 page 修复空洞；不会伪称 Host 从旧 cursor 回放。
+Connector 不依赖 Host 的 resume cursor：从 `0.2.2-rc.5` 起 Host follow 不接受 resume cursor。外部 cursor 只记录客户端已确认水位，Connector 始终获取最新 opening snapshot（`recovery:'latest_snapshot'`），再按 `(sessionId,seq)` 去重或用 page 修复空洞；不会伪称 Host 从旧 cursor 回放。
 
 ## 测试
 
@@ -144,7 +146,7 @@ npm test
 npm run test:e2e
 ```
 
-- `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试。
+- `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试；其中 Host DTO 合约测试按 `devDependencies` 里的 `@deepseek-ai/dsh-api-session-controller@0.2.3-alpha.4` 类型编译。
 - `npm run test:e2e`：执行类型检查后，构建并启动真实 Go Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server 和状态。
 
 E2E 是协议与跨语言集成验证，**不是实际 DSH 生命周期或真实 Agent 执行验收**。实际 DSH smoke path 应为：

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Logger, UnknownRecord } from './types.js';
 
-/** The DSH 0.2.2-rc.5 Host surface consumed by this connector. */
+/** The DSH Host surface consumed by this connector (baseline 0.2.2-rc.5, declared range ^0.2.1). */
 export interface SessionAddress {
   readonly kind: 'session';
   readonly sessionId: string;
@@ -145,7 +145,7 @@ export type HostMessageFeedbackResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: HostMessageFeedbackFailure };
 
-/** Optional DSH 0.2.2-rc.5 Cordis service resolved with ctx.get(). */
+/** Optional DSH Cordis service resolved with ctx.get() (0.2.2-rc.5 baseline, declared range ^0.2.1). */
 export interface HostMessageFeedbackService {
   list(request: { readonly sessionId: string }): Promise<HostMessageFeedbackResult<{ readonly items: readonly HostMessageFeedbackItem[] }>>;
   put(request: {
@@ -307,7 +307,12 @@ export type PeerAdmission = { readonly peer: Peer } | { readonly rejection: 401 
 export interface WebRoute {
   readonly kind: 'exact' | 'prefix';
   readonly path: string;
-  handler(req: IncomingMessage, res: ServerResponse): void | Promise<void>;
+  /**
+   * `peer` is the identity the Host's own route admission produced. DSH 0.2.3
+   * passes it to the handler; earlier 0.2.x releases call the handler with two
+   * arguments, so callers must keep their own admission fallback.
+   */
+  handler(req: IncomingMessage, res: ServerResponse, peer?: Peer): void | Promise<void>;
 }
 
 export interface HostConnection {
