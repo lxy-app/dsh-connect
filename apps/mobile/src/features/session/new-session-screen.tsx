@@ -1,9 +1,10 @@
 import { File } from 'expo-file-system';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -26,6 +27,7 @@ import { useVoiceTranscription } from '@/features/session/use-voice-transcriptio
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { pickAttachments, type AttachmentSource } from '@/lib/attachment-picker';
+import { newSessionPromptScrollOffset } from '@/lib/new-session-keyboard-scroll';
 import { shouldCancelVoiceGesture } from '@/lib/voice-gesture';
 import {
   createMobileSession,
@@ -97,12 +99,40 @@ export function NewSessionScreen() {
   const [created, setCreated] = useState<MobileSessionCreateResult | null>(null);
   const attemptRef = useRef<CreateAttempt | null>(null);
   const creatingRef = useRef(false);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
+  const promptFocusedRef = useRef(false);
+  const promptLayoutRef = useRef({ y: 0, height: 0 });
+  const scrollMetricsRef = useRef({ contentHeight: 0, offsetY: 0, viewportHeight: 0 });
   const onVoiceTranscript = useCallback((text: string) => {
     setPrompt((current) => appendNewSessionTranscript(current, text));
     setPromptError(null);
   }, []);
   const voice = useVoiceTranscription(onVoiceTranscript);
   const { voiceTouchStartY: voiceTouchStartYRef, voiceCancelArmedRef } = voice;
+
+  const revealPrompt = useCallback((preferBottom = false) => {
+    if (Platform.OS !== 'ios' || !promptFocusedRef.current || !Keyboard.isVisible()) return;
+    const { contentHeight, offsetY, viewportHeight } = scrollMetricsRef.current;
+    const { y: promptTop, height: promptHeight } = promptLayoutRef.current;
+    const targetOffset = newSessionPromptScrollOffset({
+      promptTop,
+      promptHeight,
+      viewportHeight,
+      contentHeight,
+      offsetY,
+      preferBottom,
+    });
+    // KeyboardAvoidingView keeps the footer above the keyboard. Reveal the prompt
+    // inside the remaining ScrollView viewport without adding a second keyboard inset.
+    if (targetOffset === null || Math.abs(targetOffset - offsetY) < 1) return;
+    scrollRef.current?.scrollTo({ y: targetOffset, animated: true });
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const subscription = Keyboard.addListener('keyboardDidShow', () => revealPrompt());
+    return () => subscription.remove();
+  }, [revealPrompt]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -411,8 +441,21 @@ export function NewSessionScreen() {
       ) : (
         <>
           <ScrollView
+            ref={scrollRef}
             contentContainerStyle={styles.content}
             keyboardShouldPersistTaps="handled"
+            onContentSizeChange={(_, height) => {
+              scrollMetricsRef.current.contentHeight = height;
+              revealPrompt(true);
+            }}
+            onLayout={(event) => {
+              scrollMetricsRef.current.viewportHeight = event.nativeEvent.layout.height;
+              revealPrompt();
+            }}
+            onScroll={(event) => {
+              scrollMetricsRef.current.offsetY = event.nativeEvent.contentOffset.y;
+            }}
+            scrollEventThrottle={16}
             showsVerticalScrollIndicator={false}
           >
             {error ? (
@@ -504,7 +547,16 @@ export function NewSessionScreen() {
               <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>首条指令</Text>
               <Text style={[styles.characterCount, { color: theme.textSecondary }]}>{prompt.length} / 500</Text>
             </View>
-            <View style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: promptError ? theme.danger : theme.border }]}>
+            <View
+              onLayout={(event) => {
+                promptLayoutRef.current = {
+                  y: event.nativeEvent.layout.y,
+                  height: event.nativeEvent.layout.height,
+                };
+                revealPrompt();
+              }}
+              style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: promptError ? theme.danger : theme.border }]}
+            >
               {voice.voiceActive ? (
                 <View pointerEvents="none" style={styles.voiceActivePanel}>
                   <View style={[styles.voiceGlow, styles.voiceGlowOuter, { backgroundColor: voice.voiceCancelArmed ? theme.danger : theme.accent }]} />
@@ -585,6 +637,13 @@ export function NewSessionScreen() {
                     editable={!locked}
                     maxLength={500}
                     multiline
+                    onBlur={() => {
+                      promptFocusedRef.current = false;
+                    }}
+                    onFocus={() => {
+                      promptFocusedRef.current = true;
+                      revealPrompt();
+                    }}
                     onChangeText={(value) => {
                       setPrompt(value);
                       setPromptError(null);
