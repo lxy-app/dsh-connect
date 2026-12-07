@@ -7,7 +7,7 @@ export type ReplyActionIconName = 'copy' | 'check' | 'thumbUp' | 'thumbDown' | '
 export type ReplyActionIcon = ComponentType<{ name: ReplyActionIconName; color: string; size?: number }>;
 export type ReplyVoiceAction = 'start' | 'cancel' | 'pause' | 'resume' | 'stop';
 
-const REPLY_ACTION_ICON_SIZE = 20;
+const REPLY_ACTION_ICON_SIZE = 16;
 
 type Colors = {
   textSecondary: string;
