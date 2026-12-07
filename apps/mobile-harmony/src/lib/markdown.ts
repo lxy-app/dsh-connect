@@ -61,6 +61,12 @@ export function parseInline(source: string): MarkdownInline[] {
   return parseInlineNodes(source, 0);
 }
 
+/** Flattens inline Markdown into the visible text used by table layout estimates. */
+export function markdownInlineToPlainText(source: string): string {
+  if (!source) return '';
+  return inlineToPlainText(parseInline(source));
+}
+
 /** Flattens Markdown into readable plain text (used for collapsed previews). */
 export function markdownToPlainText(source: string): string {
   if (!source) return '';
