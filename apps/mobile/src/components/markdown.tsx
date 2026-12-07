@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { AttachmentImage } from '@/components/attachment-image';
 import { Typography, type AppTheme } from '@/constants/theme';
@@ -7,8 +7,13 @@ import { useAppTheme } from '@/hooks/use-app-theme';
 import { attachmentIdFromHref, type AttachmentImageAuth } from '@/lib/attachment-loading';
 import type { MobileAttachment } from '@shared/types/mobile';
 import {
+  MARKDOWN_TABLE_CELL_HORIZONTAL_PADDING,
+  resolveMarkdownTableLayout,
+} from '@shared/lib/markdown-table-layout';
+import {
   parseInline,
   parseMarkdown,
+  markdownInlineToPlainText,
   type MarkdownBlock,
   type MarkdownInline,
   type MarkdownListItem,
@@ -259,42 +264,75 @@ function renderTable(
   key: string,
   context: RenderContext,
 ): ReactNode {
-  const columns = block.header.length;
+  return <MarkdownTable key={key} block={block} context={context} />;
+}
+
+function MarkdownTable({
+  block,
+  context,
+}: {
+  block: Extract<MarkdownBlock, { type: 'table' }>;
+  context: RenderContext;
+}): ReactNode {
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const rows = useMemo(
+    () => [block.header, ...block.rows].map((row) => row.map(markdownInlineToPlainText)),
+    [block],
+  );
+  const layout = useMemo(
+    () => resolveMarkdownTableLayout(rows, viewportWidth, Typography.body),
+    [rows, viewportWidth],
+  );
+
   return (
-    <View key={key} style={[styles.table, { borderColor: context.theme.border }]}>
-      <View style={[styles.tableRow, { backgroundColor: context.theme.surfaceMuted }]}>
-        {block.header.map((cell, index) =>
-          renderTableCell(
-            cell,
-            `${key}-head-${index}`,
-            context,
-            block.align[index],
-            true,
-            index === columns - 1,
-          ),
-        )}
-      </View>
-      {block.rows.map((row, rowIndex) => (
-        <View
-          key={`${key}-row-${rowIndex}`}
-          style={[
-            styles.tableRow,
-            { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: context.theme.border },
-          ]}
-        >
-          {row.map((cell, cellIndex) =>
+    <ScrollView
+      horizontal
+      alwaysBounceHorizontal={false}
+      directionalLockEnabled
+      nestedScrollEnabled
+      keyboardShouldPersistTaps="handled"
+      scrollEnabled={layout.overflows}
+      showsHorizontalScrollIndicator={layout.overflows}
+      onLayout={(event) => setViewportWidth(event.nativeEvent.layout.width)}
+      style={[styles.table, { borderColor: context.theme.border }]}
+    >
+      <View style={{ width: layout.contentWidth }}>
+        <View style={[styles.tableRow, { backgroundColor: context.theme.surfaceMuted }]}>
+          {block.header.map((cell, index) =>
             renderTableCell(
               cell,
-              `${key}-cell-${rowIndex}-${cellIndex}`,
+              `head-${index}`,
               context,
-              block.align[cellIndex],
-              false,
-              cellIndex === columns - 1,
+              block.align[index],
+              layout.columnWidths[index] ?? 0,
+              true,
+              index === block.header.length - 1,
             ),
           )}
         </View>
-      ))}
-    </View>
+        {block.rows.map((row, rowIndex) => (
+          <View
+            key={`row-${rowIndex}`}
+            style={[
+              styles.tableRow,
+              { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: context.theme.border },
+            ]}
+          >
+            {row.map((cell, cellIndex) =>
+              renderTableCell(
+                cell,
+                `cell-${rowIndex}-${cellIndex}`,
+                context,
+                block.align[cellIndex],
+                layout.columnWidths[cellIndex] ?? 0,
+                false,
+                cellIndex === block.header.length - 1,
+              ),
+            )}
+          </View>
+        ))}
+      </View>
+    </ScrollView>
   );
 }
 
@@ -303,6 +341,7 @@ function renderTableCell(
   key: string,
   context: RenderContext,
   align: MarkdownTableAlign | undefined,
+  width: number,
   header: boolean,
   last: boolean,
 ): ReactNode {
@@ -311,6 +350,8 @@ function renderTableCell(
       key={key}
       style={[
         styles.tableCell,
+        { width },
+        header && styles.tableHeaderCell,
         !last && {
           borderRightWidth: StyleSheet.hairlineWidth,
           borderRightColor: context.theme.border,
@@ -528,6 +569,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   table: {
+    alignSelf: 'stretch',
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: 10,
     overflow: 'hidden',
@@ -537,9 +579,13 @@ const styles = StyleSheet.create({
     alignItems: 'stretch',
   },
   tableCell: {
-    flex: 1,
-    paddingHorizontal: 7,
-    paddingVertical: 6,
+    paddingHorizontal: MARKDOWN_TABLE_CELL_HORIZONTAL_PADDING,
+    paddingVertical: 10,
+  },
+  tableHeaderCell: {
+    minHeight: 48,
+    justifyContent: 'center',
+    paddingVertical: 12,
   },
   tableCellText: {
     fontSize: Typography.body,
