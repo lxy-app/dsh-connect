@@ -22,13 +22,7 @@ runInNewContext(outputText, {
 const React = load('react') as typeof import('react');
 const { renderToStaticMarkup } = load('react-dom/server') as { renderToStaticMarkup: (element: unknown) => string };
 const { StyleSheet } = load('react-native-web');
-const Icon: ComponentProps<typeof Button>['Icon'] = ({ name, color, size }) => React.createElement('span', {
-  'data-stop-icon': name,
-  'data-color': color,
-  'data-size': size,
-});
 const defaults: ComponentProps<typeof Button> = {
-  Icon,
   colors: { accent: '#F4F6F8', onAccent: '#171A1F' },
   busy: false,
   onPress() {},
@@ -38,12 +32,10 @@ function render(overrides: Partial<ComponentProps<typeof Button>> = {}): string 
   return renderToStaticMarkup(React.createElement(component.StopExecutionButton, { ...defaults, ...overrides }));
 }
 
-test('stop execution is a neutral solid action with a 44 by 44 target and clear accessibility copy', () => {
+test('stop execution has a 44 by 44 target and a solid 14 by 14 square that contrasts in both color schemes', () => {
   const html = render();
   assert.match(html, /role="button"/);
   assert.match(html, /aria-label="停止当前执行"/);
-  assert.match(html, /data-stop-icon="stop"/);
-  assert.match(html, /data-color="#171A1F"/);
   assert.doesNotMatch(html, />停止</);
 
   const element = component.StopExecutionButton(defaults);
@@ -57,6 +49,18 @@ test('stop execution is a neutral solid action with a 44 by 44 target and clear 
   assert.equal(style.borderWidth, undefined);
   assert.equal(style.borderColor, undefined);
   assert.equal(style.backgroundColor, defaults.colors.accent);
+  const squareStyle = StyleSheet.flatten(element.props.children.props.style);
+  assert.equal(squareStyle.width, 14);
+  assert.equal(squareStyle.height, 14);
+  assert.equal(squareStyle.borderRadius, 2);
+  assert.equal(squareStyle.backgroundColor, defaults.colors.onAccent);
+
+  const lightColors = { accent: '#232529', onAccent: '#FFFFFF' };
+  const lightElement = component.StopExecutionButton({ ...defaults, colors: lightColors });
+  const lightStyle = StyleSheet.flatten(lightElement.props.style({ pressed: false }));
+  const lightSquareStyle = StyleSheet.flatten(lightElement.props.children.props.style);
+  assert.equal(lightStyle.backgroundColor, lightColors.accent);
+  assert.equal(lightSquareStyle.backgroundColor, lightColors.onAccent);
 });
 
 test('a pending cancellation exposes busy and disabled state while retaining its accessible name', () => {
@@ -64,7 +68,6 @@ test('a pending cancellation exposes busy and disabled state while retaining its
   assert.match(html, /aria-label="正在停止当前执行"/);
   assert.match(html, /aria-disabled="true"/);
   assert.match(html, /正在停止当前执行/);
-  assert.doesNotMatch(html, /data-stop-icon="stop"/);
 
   const element = component.StopExecutionButton({ ...defaults, busy: true });
   assert.equal(element.props.disabled, true);

@@ -1219,7 +1219,7 @@ function ChatScreenContent() {
   const cancelling = cancellingScope === playbackScope;
   const showStop = canCancel && running;
   const stopExecutionAction = showStop ? (
-    <StopExecutionButton Icon={ChatIcon} colors={theme} busy={cancelling} onPress={cancel} />
+    <StopExecutionButton colors={theme} busy={cancelling} onPress={cancel} />
   ) : null;
   const voiceActiveText = voiceCancelArmed
     ? '松开取消'
