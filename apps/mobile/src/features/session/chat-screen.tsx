@@ -20,6 +20,7 @@ import { File } from 'expo-file-system';
 
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
 import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
+import { UserMessageText } from '@shared/components/user-message-text';
 import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
 import { useSessionQueue } from '@shared/hooks/use-session-queue';
 import type { QueueAction } from '@shared/lib/session-queue';
@@ -1732,10 +1733,12 @@ function MessageRow({
           }}
         >
           {user ? (
-            <Text style={[styles.bubbleText, { color: theme.onBubbleUser }]} selectable>
-              {message.text}
-              {streaming ? ' ▍' : ''}
-            </Text>
+            <UserMessageText
+              message={message}
+              color={theme.onBubbleUser}
+              style={styles.bubbleText}
+              streaming={streaming}
+            />
           ) : (
             <MarkdownText
               streaming={streaming}

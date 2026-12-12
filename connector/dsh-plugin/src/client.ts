@@ -111,6 +111,7 @@ interface CandidateDraftSnapshot {
   readonly quotes?: readonly unknown[]; readonly command?: { readonly token: string };
 }
 interface ClientContext {
+  get?(name: string): unknown;
   readonly conversation: { readonly input: { for(scope: unknown): { state: { getSnapshot(): CandidateInput };
     focus(): void; readonly draftSnapshot?: CandidateDraftSnapshot;
     /** Host-owned composer toast (SessionInput.notify); every supported Host exposes it. */
@@ -142,8 +143,35 @@ interface ClientModule {
 
 interface ModuleDefinition {
   readonly id: string;
-  factory(require: (id: 'react') => ReactApi): ClientModule;
+  factory(require: (id: string) => unknown): ClientModule;
 }
+
+interface GeneratedExpertUserTextNode {
+  readonly data: { readonly name: string; readonly revision: string };
+}
+
+interface GeneratedExpertUserTextRule {
+  readonly id: 'dshConnectExpert';
+  readonly order: 10;
+  match(text: string, from: number): {
+    readonly id: 'dshConnectExpert'; readonly start: number; readonly end: number;
+    readonly data: { readonly name: string; readonly revision: string };
+  } | undefined;
+}
+
+interface UiConversationCapability {
+  readonly userText?: {
+    register(rule: GeneratedExpertUserTextRule): Disposable;
+  };
+}
+
+type ReferenceChipComponent = ReactTypes.ComponentType<{
+  readonly appearance: 'session'; readonly label: string; readonly title?: string;
+}>;
+
+type GeneratedExpertPresentationState =
+  | { readonly status: 'loading' | 'unavailable' }
+  | { readonly status: 'ready' | 'updated'; readonly displayName: string };
 
 declare global {
   interface Window {
@@ -156,7 +184,14 @@ declare global {
 window.__ModuleLoader__.load({
   id: '@lxyapp/dsh-connect',
   factory(require) {
-    const React = require('react');
+    const React = require('react') as ReactApi;
+    // This optional module is already supplied by DSH's conversation UI. Never
+    // make it a hard package dependency: old Hosts must retain the whole Client.
+    const ReferenceChip = ((): ReferenceChipComponent | undefined => {
+      try {
+        return (require('@deepseek-ai/dsh-client-ui-primitives') as { ReferenceChip?: ReferenceChipComponent }).ReferenceChip;
+      } catch { return undefined; }
+    })();
     const h = React.createElement;
     const { useCallback, useEffect, useRef, useState } = React;
     const NS = 'dsh-connect';
@@ -206,6 +241,18 @@ window.__ModuleLoader__.load({
     const GENERATED_EXPERT_SOURCE = 'dsh-connect-generated-expert-ref';
     const GENERATED_EXPERT_SENTINEL = '/dshc-expert-invalid';
     const generatedExpertRef = (name: string, revision: string): string => `${name}@${revision}`;
+    const generatedExpertUserTextRule: GeneratedExpertUserTextRule = {
+      id: 'dshConnectExpert', order: 10,
+      match(text, from) {
+        if (from !== 0) return undefined;
+        const match = /^\/dshc-expert-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-([a-f0-9]{12})(?=\s|$)/.exec(text);
+        if (!match || match[1]!.length > 64) return undefined;
+        return {
+          id: 'dshConnectExpert', start: 0, end: match[0].length,
+          data: { name: match[1]!, revision: match[2]! },
+        };
+      },
+    };
     function generatedExpertReferenceSource(ctx: ClientContext, t: Translate): ExpertReferenceSource {
       return { name: GENERATED_EXPERT_SOURCE, trigger: '@',
         async candidates() { return []; }, onPick() { return undefined; },
@@ -224,7 +271,9 @@ window.__ModuleLoader__.load({
               throw new Error(code === 'expert_changed' ? t('newExpertSendChanged') : t('newExpertSendUnavailable'));
             }
             if (signal.aborted) throw new Error(t('newExpertSendAborted'));
-            return `/dshc-expert-${name}-${revision.slice(0, 12)}`;
+            // Keep a whitespace boundary even if the editable space after the chip was deleted.
+            // DSH recognizes user-invocable Skills only as whitespace-bounded `/name` tokens.
+            return `/dshc-expert-${name}-${revision.slice(0, 12)} `;
           },
         },
       };
@@ -543,6 +592,67 @@ window.__ModuleLoader__.load({
         h('button', { type: 'button', className: 'dsc-button', disabled: dismissing, onClick: () => void dismiss() }, t('expertRejectedDismiss')));
     }
 
+    interface ExpertPresentationCacheEntry {
+      state: GeneratedExpertPresentationState;
+      readonly listeners: Set<(state: GeneratedExpertPresentationState) => void>;
+      pending?: Promise<void>;
+      timer?: ReturnType<typeof setInterval>;
+      updatedAt: number;
+    }
+
+    /** One in-flight read and one refresh timer per token, shared by every visible message. */
+    function expertPresentationSubscriptions(ctx: ClientContext) {
+      const entries = new Map<string, ExpertPresentationCacheEntry>();
+      const publish = (entry: ExpertPresentationCacheEntry, state: GeneratedExpertPresentationState): void => {
+        entry.state = state; entry.updatedAt = Date.now();
+        for (const listener of entry.listeners) listener(state);
+      };
+      const refresh = (entry: ExpertPresentationCacheEntry, name: string, revision: string): Promise<void> => {
+        if (entry.pending) return entry.pending;
+        const pending = call<GeneratedExpertPresentationState>(ctx, 'expert.presentation.get', { name, revision })
+          .then((result) => {
+            if ((result.status === 'ready' || result.status === 'updated')
+              && typeof result.displayName === 'string' && result.displayName.trim()) {
+              publish(entry, { status: result.status, displayName: result.displayName });
+            } else publish(entry, { status: 'unavailable' });
+          })
+          .catch(() => publish(entry, { status: 'unavailable' }))
+          .finally(() => { if (entry.pending === pending) entry.pending = undefined; });
+        entry.pending = pending;
+        return pending;
+      };
+      return (name: string, revision: string, listener: (state: GeneratedExpertPresentationState) => void): Disposable => {
+        const key = `${name}@${revision}`;
+        let entry = entries.get(key);
+        if (!entry) {
+          entry = { state: { status: 'loading' }, listeners: new Set(), updatedAt: 0 };
+          entries.set(key, entry);
+          while (entries.size > 256) {
+            const oldest = entries.keys().next().value;
+            if (oldest === undefined) break;
+            const candidate = entries.get(oldest);
+            if (candidate?.listeners.size) break;
+            if (candidate?.timer) clearInterval(candidate.timer);
+            entries.delete(oldest);
+          }
+        }
+        const current = entry;
+        current.listeners.add(listener);
+        if (Date.now() - current.updatedAt > 30_000) listener({ status: 'loading' });
+        else listener(current.state);
+        if (!current.timer) {
+          void refresh(current, name, revision);
+          current.timer = setInterval(() => { void refresh(current, name, revision); }, 15_000);
+        }
+        return () => {
+          current.listeners.delete(listener);
+          if (!current.listeners.size && current.timer) {
+            clearInterval(current.timer); current.timer = undefined;
+          }
+        };
+      };
+    }
+
     const DICTS: Record<'zh' | 'en', Record<string, string>> = {
       zh: {
         appName: 'DSH Connect', title: '桌面 Connector', subtitle: '将此 DSH 桌面安全接入远程控制',
@@ -594,7 +704,7 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: '全局层已读取', assetDiscoveryIncomplete: '全局层读取未完成', assetDiscoveryUnavailable: '暂无法读取', assetDiscoveryGlobal: '仅全局管理器',
         assetPartial: '盘点范围有限：Skill {skills}，MCP {mcp}。状态是本机观察，不是工具授权。', assetTruncated: '条目超过 200 项，只显示前 200 项；筛选为空也可能是被截断。',
         assetNone: '先选择一个工作区以盘点本机资产。', assetLoading: '正在盘点本机资产…',
-        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertBlocked_busy: '正在发送或执行命令，完成后可选择专家；草稿和附件保持不变。', newExpertBlocked_reference: '草稿含 @ 引用（文件、文件夹或会话），暂不能与专家同用；请先移除引用，附件和文本保留。', newExpertBlocked_command: '草稿以其他 / 命令开头，暂不能与专家同用；请先移除该命令，附件和文本保留。', newExpertBlocked_quote: '草稿含引用文本（Quote），暂不能与专家同用；请先移除引用文本，附件和文本保留。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertSendAborted: '发送已取消；草稿和附件已保留。', newExpertSendInvalid: '专家引用无效，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendChanged: '专家版本已变化或已被删除，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendUnavailable: '当前无法确认专家可用，未发送；草稿和附件已保留。请稍后重试或重新选择专家。', newExpertRisk: '仅对当前消息生效。发送前会再次核对专家版本，核对失败时保留草稿和附件，不会发送。若消息已被接受后专家才失效或无法注入，模型请求会被拒绝：消息和附件留在会话记录中但不会执行，也不会按普通助手发送。插件完全缺席时 / 指令仍可能按普通文本发送。', expertRejectedTitle: '上一条专家消息没有被执行', expertRejectedBody: '消息文本和附件仍保留在会话记录中，但模型没有运行，也不会按普通助手发送。请核对专家后重新选择并发送。', expertRejected_legacy: '旧专家指令已退役。', expertRejected_malformed: '消息中的专家指令格式无效。', expertRejected_ambiguous: '同一条消息里出现了多个专家指令。', expertRejected_unavailable: '专家已失效、版本已变化，或被同名条目覆盖。', 'expertRejected_not-injected': '当前会话没有加载专家指令的注入能力。', expertRejectedDismiss: '知道了', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
+        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertPlaceholder: '专家', newExpertUpdated: ' · 已更新', newExpertUnreadable: '无法读取该专家', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertBlocked_busy: '正在发送或执行命令，完成后可选择专家；草稿和附件保持不变。', newExpertBlocked_reference: '草稿含 @ 引用（文件、文件夹或会话），暂不能与专家同用；请先移除引用，附件和文本保留。', newExpertBlocked_command: '草稿以其他 / 命令开头，暂不能与专家同用；请先移除该命令，附件和文本保留。', newExpertBlocked_quote: '草稿含引用文本（Quote），暂不能与专家同用；请先移除引用文本，附件和文本保留。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertSendAborted: '发送已取消；草稿和附件已保留。', newExpertSendInvalid: '专家引用无效，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendChanged: '专家版本已变化或已被删除，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendUnavailable: '当前无法确认专家可用，未发送；草稿和附件已保留。请稍后重试或重新选择专家。', newExpertRisk: '仅对当前消息生效。发送前会再次核对专家版本，核对失败时保留草稿和附件，不会发送。若消息已被接受后专家才失效或无法注入，模型请求会被拒绝：消息和附件留在会话记录中但不会执行，也不会按普通助手发送。插件完全缺席时 / 指令仍可能按普通文本发送。', expertRejectedTitle: '上一条专家消息没有被执行', expertRejectedBody: '消息文本和附件仍保留在会话记录中，但模型没有运行，也不会按普通助手发送。请核对专家后重新选择并发送。', expertRejected_legacy: '旧专家指令已退役。', expertRejected_malformed: '消息中的专家指令格式无效。', expertRejected_ambiguous: '同一条消息里出现了多个专家指令。', expertRejected_unavailable: '专家已失效、版本已变化，或被同名条目覆盖。', 'expertRejected_not-injected': '当前会话没有加载专家指令的注入能力。', expertRejectedDismiss: '知道了', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
         creationDescription: '专家需求描述', creationDescriptionTooLarge: '需求描述超过 4096 字节，请精简后再生成；当前内容仍保留。', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
         creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。',
         creationModel: '生成模型', creationModelLoading: '正在读取可用模型…', creationModelRetry: '重试读取模型', creationModelUnavailable: '无法读取当前 DSH 可用模型，暂不能生成。请检查模型配置后点击“重试读取模型”，当前描述会保留。', creationModelEmpty: '当前 DSH 没有可用于生成的模型。请先配置并启用模型，再点击“重试读取模型”；当前描述会保留。', creationModelSelected: '本次请求使用：{model}', creationModelOptionUnavailable: '当前不可用', creationModelPartial: '部分模型提供方读取失败：{providers}。当前仅列出已成功读取的模型。',
@@ -664,7 +774,7 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: 'global layer read', assetDiscoveryIncomplete: 'global layer incomplete', assetDiscoveryUnavailable: 'unavailable', assetDiscoveryGlobal: 'global manager only',
         assetPartial: 'Limited discovery: skills {skills}, MCP {mcp}. Local status does not grant tool access.', assetTruncated: 'Showing only the first 200 entries; a filter may appear empty because of truncation.',
         assetNone: 'Select a workspace to inspect assets on this device.', assetLoading: 'Inspecting local assets…',
-        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertBlocked_busy: 'A send or command is in progress. Choose an expert after it finishes; the draft and attachments stay.', newExpertBlocked_reference: 'The draft has an @ reference (file, folder or session), which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_command: 'The draft starts with another / command, which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_quote: 'The draft has quoted text (Quote), which cannot be combined with an expert yet. Remove the quote first; attachments and text stay.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertSendAborted: 'Send cancelled; your draft and attachments are kept.', newExpertSendInvalid: 'The expert reference is invalid and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendChanged: 'The expert revision changed or was deleted and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendUnavailable: 'The expert could not be confirmed available and nothing was sent; your draft and attachments are kept. Try again later or choose an expert again.', newExpertRisk: 'Applies only to this message. The expert revision is checked again before sending; a failed check keeps the draft and attachments and sends nothing. If the expert becomes unavailable or cannot be injected only after the message was accepted, the model request is denied: the message and attachments stay in the session history without running, and they are not sent as the ordinary assistant. With the plugin entirely absent, an unavailable / command may still be sent as ordinary text.', expertRejectedTitle: 'The previous expert message was not executed', expertRejectedBody: 'Its text and attachments remain in the session history, but the model did not run and it was not sent as the ordinary assistant. Check the expert, choose again, and send.', expertRejected_legacy: 'The retired expert command was used.', expertRejected_malformed: 'The expert command in the message is malformed.', expertRejected_ambiguous: 'The message carries more than one expert command.', expertRejected_unavailable: 'The expert is no longer available, its revision changed, or another entry shadows it.', 'expertRejected_not-injected': 'This session cannot inject expert instructions.', expertRejectedDismiss: 'Dismiss', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
+        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertPlaceholder: 'Expert', newExpertUpdated: ' · Updated', newExpertUnreadable: 'Expert unavailable', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertBlocked_busy: 'A send or command is in progress. Choose an expert after it finishes; the draft and attachments stay.', newExpertBlocked_reference: 'The draft has an @ reference (file, folder or session), which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_command: 'The draft starts with another / command, which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_quote: 'The draft has quoted text (Quote), which cannot be combined with an expert yet. Remove the quote first; attachments and text stay.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertSendAborted: 'Send cancelled; your draft and attachments are kept.', newExpertSendInvalid: 'The expert reference is invalid and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendChanged: 'The expert revision changed or was deleted and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendUnavailable: 'The expert could not be confirmed available and nothing was sent; your draft and attachments are kept. Try again later or choose an expert again.', newExpertRisk: 'Applies only to this message. The expert revision is checked again before sending; a failed check keeps the draft and attachments and sends nothing. If the expert becomes unavailable or cannot be injected only after the message was accepted, the model request is denied: the message and attachments stay in the session history without running, and they are not sent as the ordinary assistant. With the plugin entirely absent, an unavailable / command may still be sent as ordinary text.', expertRejectedTitle: 'The previous expert message was not executed', expertRejectedBody: 'Its text and attachments remain in the session history, but the model did not run and it was not sent as the ordinary assistant. Check the expert, choose again, and send.', expertRejected_legacy: 'The retired expert command was used.', expertRejected_malformed: 'The expert command in the message is malformed.', expertRejected_ambiguous: 'The message carries more than one expert command.', expertRejected_unavailable: 'The expert is no longer available, its revision changed, or another entry shadows it.', 'expertRejected_not-injected': 'This session cannot inject expert instructions.', expertRejectedDismiss: 'Dismiss', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
         creationDescription: 'Expert description', creationDescriptionTooLarge: 'The description exceeds 4096 bytes. Shorten it before generating; your current text is preserved.', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
         creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.',
         creationModel: 'Generation model', creationModelLoading: 'Loading available models…', creationModelRetry: 'Retry model list', creationModelUnavailable: 'Cannot read the available DSH models. Check the model configuration, then retry the model list. Your description is preserved.', creationModelEmpty: 'This DSH has no models available for generation. Configure and enable a model, then retry the model list. Your description is preserved.', creationModelSelected: 'This request will use: {model}', creationModelOptionUnavailable: 'unavailable', creationModelPartial: 'Some model providers could not be read: {providers}. Only successfully loaded models are listed.',
@@ -734,6 +844,7 @@ window.__ModuleLoader__.load({
       .dsc-expert-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.dsc-expert-wide{grid-column:1/-1}.dsc-textarea{width:100%;min-height:74px;resize:vertical;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
       .dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-row>.dsc-button{flex:0 0 auto;min-width:104px;white-space:nowrap}.dsc-expert-meta{flex:1;min-width:0}.dsc-expert-name{font-weight:680;overflow-wrap:anywhere}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
       .dsc-expert-picker{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:min(100%,520px);font:11px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-expert-picker select,.dsc-expert-picker button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:4px 7px}.dsc-expert-picker small{font-size:10px;overflow-wrap:anywhere}.dsc-expert-picker textarea{width:100%;min-height:44px;resize:vertical;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+      .dsc-generated-expert-reference{position:relative;display:inline-flex;align-items:center;gap:4px;max-width:100%}.dsc-generated-expert-visual,.dsc-generated-expert-state{user-select:none}.dsc-generated-expert-state{font-size:.85em;opacity:.72}.dsc-generated-expert-copy-source{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;user-select:text}
       .dsc-generated-quick-pick{display:inline-flex;flex:none;align-items:center;gap:7px;flex-wrap:nowrap;font:13px/1.4 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-generated-quick-pick button,.dsc-generated-quick-pick select{font:inherit;font-weight:500;min-height:28px;white-space:nowrap;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:3px 10px}.dsc-generated-quick-pick button:focus-visible,.dsc-generated-quick-pick select:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:52px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-expert-recovery{width:min(100%,920px);max-height:min(40vh,420px);overflow:auto;overscroll-behavior:contain;margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-recovery-item{min-width:0;border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0}.dsc-expert-recovery-item p{margin:5px 0}.dsc-expert-recovery textarea{display:block;width:100%;min-height:70px;resize:vertical;margin-top:8px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}.dsc-expert-recovery button{padding:5px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-expert-recovery button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
@@ -1701,6 +1812,34 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(NS);
         ctx.effect(() => ctx.inputTriggers.registerSource(sourceFor(t)));
         ctx.effect(() => ctx.inputTriggers.registerSource(generatedExpertReferenceSource(ctx, t)));
+        const uiConversation = ctx.get?.('uiConversation') as UiConversationCapability | undefined;
+        if (uiConversation?.userText && ReferenceChip) {
+          const subscribePresentation = expertPresentationSubscriptions(ctx);
+          function GeneratedExpertUserTextReference({ node, raw }: { readonly node: GeneratedExpertUserTextNode; readonly raw: string }): ReactTypes.ReactElement {
+            const [presentation, setPresentation] = useState<GeneratedExpertPresentationState>({ status: 'loading' });
+            useEffect(() => subscribePresentation(node.data.name, node.data.revision, setPresentation),
+              [node.data.name, node.data.revision]);
+            const unavailable = presentation.status === 'unavailable';
+            const displayName = 'displayName' in presentation ? presentation.displayName : '';
+            const label = presentation.status === 'loading' ? t('newExpertPlaceholder')
+              : unavailable ? raw
+                : t('newExpertSelected').replace('{name}', displayName)
+                  + (presentation.status === 'updated' ? t('newExpertUpdated') : '');
+            const title = unavailable ? `${t('newExpertUnreadable')}\n${raw}` : raw;
+            return h('span', { className: 'dsc-generated-expert-reference' },
+              h('span', { className: 'dsc-generated-expert-visual' },
+                h(ReferenceChip!, { appearance: 'session', label, title }),
+                unavailable && h('span', { className: 'dsc-generated-expert-state' }, t('newExpertUnreadable'))),
+              // Selection/copy exposes the Session Log spelling, never the friendly label.
+              h('span', { className: 'dsc-generated-expert-copy-source', 'aria-hidden': true }, raw));
+          }
+          try {
+            ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
+              name: 'conversation.user.text.node', key: 'dshConnectExpert', priority: 100, locale: NS,
+            }, GeneratedExpertUserTextReference));
+            ctx.effect(() => uiConversation.userText!.register(generatedExpertUserTextRule));
+          } catch { /* Optional presentation capability: old Hosts keep native text rendering. */ }
+        }
         const style = document.createElement('style');
         style.textContent = CSS;
         document.head.appendChild(style);

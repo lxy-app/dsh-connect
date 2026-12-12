@@ -37,6 +37,7 @@ import type {
 
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
 import { readSessionExpert } from '@shared/lib/expert-wire';
+import { readMobileExpertDisplay } from '@shared/lib/expert-message';
 import {
   normalizeMessageFeedbackNote,
   readMobileMessageFeedback,
@@ -1099,6 +1100,7 @@ function parseTranscript(value: unknown): MobileTranscript {
 function parseMessage(value: unknown): MobileMessage {
   if (!isRecord(value)) throw invalidResponse();
   const role = requiredString(value.role);
+  const expert = readMobileExpertDisplay(value.expert);
   return {
     id: requiredString(value.id),
     ...(value.idPersistent === true ? { idPersistent: true as const } : {}),
@@ -1113,6 +1115,7 @@ function parseMessage(value: unknown): MobileMessage {
     ...(typeof value.durationMs === 'number' && Number.isFinite(value.durationMs) ? { durationMs: value.durationMs } : {}),
     ...(typeof value.turn === 'number' && Number.isSafeInteger(value.turn) ? { turn: value.turn } : {}),
     ...(value.attachments !== undefined ? { attachments: parseAttachments(value.attachments) } : {}),
+    ...(expert ? { expert } : {}),
     ...(value.delivery === true ? { delivery: true } : {}),
     occurredAt: requiredDate(value.occurredAt),
   };

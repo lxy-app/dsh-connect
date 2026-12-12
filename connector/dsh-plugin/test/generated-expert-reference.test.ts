@@ -43,11 +43,11 @@ async function referenceSource(check: (name: string, revision: string) => { ok: 
 const digest = 'a'.repeat(64);
 const ref = `quality-mentor@${digest}`;
 
-test('short generated expert reference serializes to one exact revision-bound slash token', async () => {
+test('short generated expert reference serializes to one exact revision-bound slash token and separator', async () => {
   const source = await referenceSource(() => ({ ok: true }));
   assert.equal(source.codec.clipboardText(ref), '/dshc-expert-invalid');
   assert.equal(await source.codec.serialize(ref, new AbortController().signal),
-    '/dshc-expert-quality-mentor-aaaaaaaaaaaa');
+    '/dshc-expert-quality-mentor-aaaaaaaaaaaa ');
 });
 
 test('the pre-send gate is asked for the exact name and full revision', async () => {

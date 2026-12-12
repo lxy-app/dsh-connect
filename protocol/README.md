@@ -93,6 +93,12 @@ REST 请求 DTO 与 command params 均禁止未定义字段，Server 对未知 J
 
 `MobileMessage.delivery` 标记 Server/Connector 合成的"本轮交付"N 个文件"消息：当某个 turn 有交付但没有任何 assistant 文本时使用，避免图片无处挂载。附件 id 形如 `att_` + base64url(sha256(sessionId\0source\0seq\0index))[:24]，确定性且不含路径。
 
+## 专家引用展示投影 v1
+
+`MobileMessage.expert` 是可选、只读的展示字段：`{command,displayName?,status}`，其中 `status` 为 `ready | updated | unavailable`。Connector 仅对用户消息开头的完整 `/dshc-expert-<name>-<12hex>` 指令生成本机显示投影；`MobileMessage.text` 始终保留原始指令和正文，Session Log、模型输入、发送准入、精确修订守卫及幂等语义均不改变。`updated` 表示当前显示名对应较新修订，不声称恢复发送时的名称或版本；`unavailable` 不携带名称并回退原文。
+
+旧 Server 会在 DTO 归一化时丢弃该可选字段，旧 App 会忽略它，二者都回退现有原文展示。新 Server 会剔除 command 与原文不一致、状态或显示名非法的投影，而不让整个 transcript 失败；App 不得从指令名推断或猜测专家名称，也不得据此新增移动端专家发送能力。
+
 ## 手机用户登录 v1
 
 手机登录与桌面 Connector 配对完全独立，流程为：

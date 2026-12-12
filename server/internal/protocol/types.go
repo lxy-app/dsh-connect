@@ -410,6 +410,14 @@ type MobileAttachment struct {
 	Preview string `json:"preview,omitempty"`
 }
 
+// MobileExpertDisplay is optional Connector-owned presentation metadata. Text
+// remains the authoritative raw message, including the original command.
+type MobileExpertDisplay struct {
+	Command     string `json:"command"`
+	DisplayName string `json:"displayName,omitempty"`
+	Status      string `json:"status"` // ready | updated | unavailable
+}
+
 type MobileMessage struct {
 	ID string `json:"id"`
 	// IDPersistent is true only when ID is a real persisted Host message.id.
@@ -427,8 +435,9 @@ type MobileMessage struct {
 	Status     string `json:"status,omitempty"`
 	DurationMS int64  `json:"durationMs,omitempty"`
 	// Turn is the DSH turn ordinal so the App can fold one turn into one card.
-	Turn        int                `json:"turn,omitempty"`
-	Attachments []MobileAttachment `json:"attachments,omitempty"`
+	Turn        int                  `json:"turn,omitempty"`
+	Attachments []MobileAttachment   `json:"attachments,omitempty"`
+	Expert      *MobileExpertDisplay `json:"expert,omitempty"`
 	// Delivery marks a synthesized message that only carries a turn's
 	// delivered files, so the App can render it as a delivery card.
 	Delivery   bool      `json:"delivery,omitempty"`
