@@ -8,10 +8,13 @@ const output = `\`\`\`json\n${pluginJson}\n\`\`\`\n\n\`\`\`markdown\n# Role\nRes
 
 function fixture(answer = output, reason = 'completed') {
   let creates = 0; let disposed = 0; let toolGuard = false;
+  const selections: { provider: string; model: string; reasoningEffort?: string }[] = [];
   const jobs = new ExpertGenerationJobs({
     defaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
     agents: { async create(options) {
       creates += 1;
+      selections.push({ provider: options.agentOptions.provider, model: options.agentOptions.model,
+        ...(options.agentOptions.reasoningEffort === undefined ? {} : { reasoningEffort: options.agentOptions.reasoningEffort }) });
       options.setup({ tools: { guard: () => { toolGuard = true; return () => {}; } } });
       return { agent: {
         followup(message) {
@@ -24,7 +27,7 @@ function fixture(answer = output, reason = 'completed') {
       }, async dispose() { disposed += 1; } };
     } },
   });
-  return { jobs, get creates() { return creates; }, get disposed() { return disposed; }, get toolGuard() { return toolGuard; } };
+  return { jobs, selections, get creates() { return creates; }, get disposed() { return disposed; }, get toolGuard() { return toolGuard; } };
 }
 
 async function settled(jobs: ExpertGenerationJobs, jobId: string) {
@@ -47,8 +50,12 @@ test('AI generation creates one tool-guarded Agent and returns only a reviewed c
   assert.equal(result.pluginJson, pluginJson);
   assert.equal(result.agentMd, '# Role\nRespect the owner.');
   assert.equal(f.disposed, 1);
-  assert.throws(() => f.jobs.start('owner', 'request-other', 'Description', { provider: 'different', model: 'test-model' }));
-  assert.equal(f.creates, 1);
+  const selected = { provider: 'different', model: 'other-model', reasoningEffort: 'high' };
+  const other = f.jobs.start('owner', 'request-other', 'Description', selected);
+  assert.deepEqual(f.jobs.start('owner', 'request-other', 'Description', selected), other);
+  assert.equal((await settled(f.jobs, other.jobId)).status, 'done');
+  assert.equal(f.creates, 2);
+  assert.deepEqual(f.selections, [{ provider: 'test', model: 'test-model' }, selected]);
   assert.throws(() => f.jobs.start('owner', 'request-123', 'Changed instructions'));
   assert.throws(() => f.jobs.status('other-owner', jobId));
 });
@@ -76,4 +83,59 @@ test('incomplete or failed Agent output never becomes a candidate', async () => 
     assert.equal(result.pluginJson, undefined);
   }
   assert.throws(() => parseGeneration(`\`\`\`json\n${pluginJson}\n\`\`\``));
+});
+
+test('generation reports safe internal diagnostics without leaking provider error text', async () => {
+  const invalid = fixture('no code fences');
+  const invalidJob = invalid.jobs.start('owner', 'request-safe', 'Description');
+  const invalidResult = await settled(invalid.jobs, invalidJob.jobId);
+  assert.equal(invalidResult.errorCode, 'invalid_response');
+  assert.equal(invalidResult.errorMessage, 'Expert generation is incomplete');
+
+  const invalidDraft = fixture(output.replace('quality-mentor', 'INVALID'));
+  const invalidDraftJob = invalidDraft.jobs.start('owner', 'request-draft', 'Description');
+  const invalidDraftResult = await settled(invalidDraft.jobs, invalidDraftJob.jobId);
+  assert.equal(invalidDraftResult.errorCode, 'invalid_draft');
+  assert.match(invalidDraftResult.errorMessage ?? '', /safe single-agent name/);
+
+  const jobs = new ExpertGenerationJobs({
+    defaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+    agents: { async create() { throw Object.assign(new Error('provider rejected api_key=do-not-forward'), { code: 'invalid_request' }); } },
+  });
+  const failed = jobs.start('owner', 'request-secret', 'Description');
+  const result = await settled(jobs, failed.jobId);
+  assert.equal(result.errorCode, 'invalid_request');
+  assert.equal(result.errorMessage, undefined);
+  assert.equal(JSON.stringify(result).includes('do-not-forward'), false);
+
+  const unavailable = new ExpertGenerationJobs({
+    defaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+    agents: { async create() { throw Object.assign(new Error('socket ended with api_key=do-not-forward'), { code: 'ECONNRESET' }); } },
+  });
+  const unavailableJob = unavailable.start('owner', 'request-service', 'Description');
+  const unavailableResult = await settled(unavailable, unavailableJob.jobId);
+  assert.equal(unavailableResult.errorCode, 'generation_failed');
+  assert.equal(unavailableResult.errorMessage, undefined);
+  assert.equal(JSON.stringify(unavailableResult).includes('do-not-forward'), false);
+});
+
+test('generation timeout cancels and disposes the selected model Agent', async () => {
+  let cancelled = 0; let disposed = 0;
+  const jobs = new ExpertGenerationJobs({
+    defaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+    agents: { async create() {
+      return { agent: {
+        followup() {}, whenIdle: () => new Promise<void>(() => {}), cancel() { cancelled += 1; },
+        session: { snapshotEvents: () => [] },
+      }, async dispose() { disposed += 1; } };
+    } },
+  }, 5);
+  const { jobId } = jobs.start('owner', 'request-timeout', 'Description');
+  await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  const result = jobs.status('owner', jobId);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.errorCode, 'timeout');
+  assert.equal(result.errorMessage, 'Expert generation stopped before completion');
+  assert.equal(cancelled, 1);
+  assert.equal(disposed, 1);
 });

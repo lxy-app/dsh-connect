@@ -12,7 +12,7 @@ import { errorCode, errorMessage } from './types.js';
 import { FileStateStore } from './lib/file-state-store.js';
 import { registerConnectorRpc } from './lib/host-rpc.js';
 import type { StartPairingInput } from './lib/pairing.js';
-import { protocolError } from './lib/request-cache.js';
+import { ProtocolError, protocolError } from './lib/request-cache.js';
 import type { InteractionRespondParams } from './lib/interaction-bridge.js';
 import { ConnectorRuntime } from './lib/runtime.js';
 import { normalizeServerUrl, normalizeSettings } from './lib/settings.js';
@@ -124,6 +124,26 @@ function creationPayload(input: unknown, keys: readonly string[]): Record<string
     throw protocolError('invalid_request', 'Unexpected AI expert request fields');
   }
   return input as Record<string, unknown>;
+}
+
+const CREATION_RPC_ERROR_CODES = new Set([
+  'invalid_request', 'model_unavailable', 'method_not_supported', 'payload_too_large',
+  'request_in_flight', 'idempotency_conflict', 'not_found', 'outcome_unknown',
+]);
+
+function creationRpcFailure(error: unknown): { code: string; message: string } {
+  if (error instanceof ProtocolError && CREATION_RPC_ERROR_CODES.has(error.code)) {
+    return { code: error.code, message: error.message };
+  }
+  return { code: 'generation_failed', message: 'Expert creation request failed' };
+}
+
+async function readCreationModelCatalog(ctx: HostContext) {
+  try {
+    return await ctx.sessionController.modelCatalog();
+  } catch {
+    throw protocolError('model_unavailable', 'Available DSH models could not be read');
+  }
 }
 
 /** Host entry. Pairing/authorization are explicit calls from the desktop RPC panel. */
@@ -358,20 +378,31 @@ export function apply(ctx: HostContext): void {
           case 'interaction.takeover': return localInteractionRpc(endpoint, payload, peer, runtime);
           case 'expert.creation.model': {
             creationPayload(payload ?? {}, []);
-            const defaultModel: unknown = ctx.get?.('agentDefaultModel');
-            if (!defaultModel || typeof (defaultModel as { currentSelection?: unknown }).currentSelection !== 'function') {
-              throw protocolError('method_not_supported', 'Default model service unavailable');
-            }
-            const choice = (defaultModel as GenerationServices['defaultModel']).currentSelection();
-            return success({ provider: choice.provider, model: choice.model });
+            const catalog = await readCreationModelCatalog(ctx);
+            const options = catalog.groups.flatMap((group) => group.models.map((model) => ({
+              provider: group.id, providerName: group.name, model: model.id, modelName: model.name, available: true,
+            })));
+            const defaultAvailable = options.some((option) => option.provider === catalog.default.provider
+              && option.model === catalog.default.model);
+            return success({
+              default: catalog.default,
+              options: defaultAvailable ? options : [{ provider: catalog.default.provider, providerName: catalog.default.provider,
+                model: catalog.default.model, modelName: catalog.default.model, available: false }, ...options],
+              unavailableProviders: catalog.failures.map(({ id, name }) => ({ id, name })),
+            });
           }
           case 'expert.creation.start': {
             const input = creationPayload(payload, ['requestId', 'description', 'provider', 'model']);
             if (typeof input.provider !== 'string' || typeof input.model !== 'string') {
               throw protocolError('invalid_request', 'Explicit model selection required');
             }
-            return success(getCreationJobs().start('owner', input.requestId as string, input.description as string,
-              { provider: input.provider, model: input.model }));
+            const catalog = await readCreationModelCatalog(ctx);
+            const available = catalog.groups.some((group) => group.id === input.provider
+              && group.models.some((model) => model.id === input.model));
+            if (!available) throw protocolError('model_unavailable', 'Selected model is no longer available');
+            const selection = catalog.default.provider === input.provider && catalog.default.model === input.model
+              ? catalog.default : { provider: input.provider, model: input.model };
+            return success(getCreationJobs().start('owner', input.requestId as string, input.description as string, selection));
           }
           case 'expert.creation.status': {
             const input = creationPayload(payload, ['jobId']);
@@ -425,6 +456,11 @@ export function apply(ctx: HostContext): void {
           default: return failure('gateway/bad-request', `Unknown Connector endpoint: ${endpoint}`);
         }
       } catch (error) {
+        if (endpoint === 'expert.creation.model' || endpoint === 'expert.creation.start' || endpoint === 'expert.creation.status') {
+          const safe = creationRpcFailure(error);
+          logger.warn?.(`DSH Connect RPC ${endpoint} failed code=${safe.code}`);
+          return failure(safe.code, safe.message);
+        }
         logger.warn?.(`DSH Connect RPC ${endpoint} failed code=${errorCode(error, 'gateway/internal')}: ${errorMessage(error, String(error))}`);
         return failure(errorCode(error, 'gateway/internal'), errorMessage(error, String(error)));
       }

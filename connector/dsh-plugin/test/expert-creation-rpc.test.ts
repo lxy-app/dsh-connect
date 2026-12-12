@@ -11,24 +11,31 @@ import type { HostContext, SessionController, SessionFollowFrame, WebRoute } fro
 const metadata = JSON.stringify({ name: 'quality-mentor', expertType: 'agent', displayName: '质量导师',
   description: '审阅方案', profession: '质量顾问' });
 
-function controller(): SessionController {
+function controller(catalogFailure: () => unknown = () => undefined, defaultAvailable: () => boolean = () => true): SessionController {
   return { async list() { return { items: [] }; }, async create() { return { sessionId: 'unused' }; },
     async events() { return { cursor: 0, records: [], hasMore: false }; },
-    async prompt() { return { accepted: true }; }, async modelCatalog() { return { default: { provider: 'test', model: 'test' },
-      routableProviders: [], groups: [], failures: [] }; }, async projections() { return null; },
+    async prompt() { return { accepted: true }; }, async modelCatalog() {
+      const failure = catalogFailure();
+      if (failure) throw failure;
+      return { default: { provider: 'test', model: 'test-model', reasoningEffort: 'high' },
+        routableProviders: ['test'], groups: [{ id: 'test', name: 'Test provider', models: [
+          ...(defaultAvailable() ? [{ id: 'test-model', name: 'Test model' }] : []),
+          { id: 'other-model', name: 'Other model' },
+        ] }], failures: [{ id: 'broken', name: 'Broken provider', message: 'secret provider detail' }] };
+    }, async projections() { return null; },
     async resolveAgent() { return { error: { code: 'session/not-found', message: 'not found' } }; },
     cancel() { return { accepted: true }; }, async *follow(): AsyncGenerator<SessionFollowFrame, void, unknown> {},
   };
 }
 
-async function invoke(route: WebRoute, endpoint: string, payload: unknown, principal: 'owner' | 'remote'): Promise<{ ok: boolean; value?: unknown; error?: { code: string } }> {
+async function invoke(route: WebRoute, endpoint: string, payload: unknown, principal: 'owner' | 'remote'): Promise<{ ok: boolean; value?: unknown; error?: { code: string; message: string } }> {
   const req = Object.assign(Readable.from([JSON.stringify({ type: 'client-request', rpcId: 'rpc-one', method: endpoint, payload })]),
     { method: 'POST', url: `/dsh-connect/${endpoint}`, headers: { 'content-type': 'application/json' }, aborted: false,
       principal }) as unknown as IncomingMessage;
   let body = '';
   const res = { writeHead() {}, end(value?: string) { body = value ?? ''; } } as unknown as ServerResponse;
   await route.handler(req, res);
-  return (JSON.parse(body) as { result: { ok: boolean; value?: unknown; error?: { code: string } } }).result;
+  return (JSON.parse(body) as { result: { ok: boolean; value?: unknown; error?: { code: string; message: string } } }).result;
 }
 
 test('new AI expert RPC is Owner-only, strict and isolated from legacy installation', async (t) => {
@@ -44,16 +51,96 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
   process.env.DSH_HOME = root;
   process.env.DSH_CONNECT_STATE_FILE = join(root, 'connector.json');
   let route: WebRoute | undefined;
+  let catalogFailure: unknown;
+  let defaultAvailable = true;
+  const warnings: string[] = [];
+  const selections: { provider: string; model: string; reasoningEffort?: string }[] = [];
   const ctx: HostContext = {
-    sessionController: controller(),
+    sessionController: controller(() => catalogFailure, () => defaultAvailable),
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
     workspaceRegistry: { list: () => [] },
     connection: { admit(req) { return { peer: { principal: { kind: (req as unknown as { principal: string }).principal } } }; } },
     webServer: { register(value) { route = value; return () => {}; } },
-    provide() {}, effect() {}, logger: { warn() {} },
+    get(name) {
+      if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'test', model: 'test-model', reasoningEffort: 'high' }) };
+      if (name !== 'agents') return undefined;
+      return { async create(options: { agentOptions: { provider: string; model: string; reasoningEffort?: string };
+        setup: (context: { tools: { guard(block: () => string): () => void } }) => void }) {
+        selections.push({ provider: options.agentOptions.provider, model: options.agentOptions.model,
+          ...(options.agentOptions.reasoningEffort === undefined ? {} : { reasoningEffort: options.agentOptions.reasoningEffort }) });
+        options.setup({ tools: { guard: () => () => {} } });
+        return { agent: { followup() {}, async whenIdle() {}, cancel() {}, session: { snapshotEvents: () => [
+          { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: `\`\`\`json\n${metadata}\n\`\`\`\n\`\`\`markdown\n# Role\n\`\`\`` }] } } },
+          { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+        ] } }, async dispose() {} };
+      } };
+    },
+    provide() {}, effect() {}, logger: { warn(message) { warnings.push(String(message)); } },
   };
   apply(ctx);
   assert.ok(route);
+  const modelCatalog = await invoke(route, 'expert.creation.model', {}, 'owner');
+  assert.equal(modelCatalog.ok, true);
+  assert.deepEqual(modelCatalog.value, {
+    default: { provider: 'test', model: 'test-model', reasoningEffort: 'high' },
+    options: [
+      { provider: 'test', providerName: 'Test provider', model: 'test-model', modelName: 'Test model', available: true },
+      { provider: 'test', providerName: 'Test provider', model: 'other-model', modelName: 'Other model', available: true },
+    ],
+    unavailableProviders: [{ id: 'broken', name: 'Broken provider' }],
+  });
+  assert.equal(JSON.stringify(modelCatalog).includes('secret provider detail'), false);
+  defaultAvailable = false;
+  const fallbackCatalog = await invoke(route, 'expert.creation.model', {}, 'owner');
+  assert.deepEqual((fallbackCatalog.value as { options: unknown[] }).options[0], {
+    provider: 'test', providerName: 'test', model: 'test-model', modelName: 'test-model', available: false,
+  });
+  defaultAvailable = true;
+
+  catalogFailure = Object.assign(new Error('model catalog exposed api_key=do-not-forward'), { code: 'invalid_request' });
+  const failedCatalog = await invoke(route, 'expert.creation.model', {}, 'owner');
+  assert.equal(failedCatalog.ok, false);
+  assert.equal(failedCatalog.error?.code, 'model_unavailable');
+  const failedStart = await invoke(route, 'expert.creation.start', {
+    requestId: 'request-catalog', description: 'Design a quality mentor', provider: 'test', model: 'test-model',
+  }, 'owner');
+  assert.equal(failedStart.ok, false);
+  assert.equal(failedStart.error?.code, 'model_unavailable');
+  assert.equal(JSON.stringify([failedCatalog, failedStart, warnings]).includes('do-not-forward'), false);
+  catalogFailure = undefined;
+
+  const invalidDescription = await invoke(route, 'expert.creation.start', {
+    requestId: 'request-invalid', description: '', provider: 'test', model: 'test-model',
+  }, 'owner');
+  assert.equal(invalidDescription.ok, false);
+  assert.equal(invalidDescription.error?.code, 'invalid_request');
+  const unavailable = await invoke(route, 'expert.creation.start', {
+    requestId: 'request-123', description: 'Design a quality mentor', provider: 'test', model: 'missing-model',
+  }, 'owner');
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.error?.code, 'model_unavailable');
+  for (const [requestId, provider, model] of [
+    ['request-other', 'test', 'other-model'], ['request-default', 'test', 'test-model'],
+  ] as const) {
+    const started = await invoke(route, 'expert.creation.start', {
+      requestId, description: 'Design a quality mentor', provider, model,
+    }, 'owner');
+    assert.equal(started.ok, true);
+    const jobId = (started.value as { jobId: string }).jobId;
+    let done = false;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const status = await invoke(route, 'expert.creation.status', { jobId }, 'owner');
+      if ((status.value as { status: string }).status !== 'running') {
+        assert.equal((status.value as { status: string }).status, 'done');
+        done = true;
+        break;
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    assert.equal(done, true, 'generation RPC must settle');
+  }
+  assert.deepEqual(selections, [{ provider: 'test', model: 'other-model' },
+    { provider: 'test', model: 'test-model', reasoningEffort: 'high' }]);
   const payload = { pluginJson: metadata, agentMd: '# Role' };
   const rejected = await invoke(route, 'expert.creation.save', payload, 'remote');
   assert.equal(rejected.ok, false);
