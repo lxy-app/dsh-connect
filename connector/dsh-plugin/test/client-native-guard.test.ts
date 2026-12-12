@@ -33,13 +33,13 @@ async function renderWarning(projection: unknown): Promise<{ warning: Element[];
     } } },
     locale: { register: () => () => {}, bind: () => (key: string) => key },
     slots: { inject: (_key: string, callback: () => void) => callback(),
-      register: (options: { name: string }, component: (props: Record<string, unknown>) => unknown) => {
-        slots.set(options.name, component); return () => {};
+      register: (options: { name: string; id?: string }, component: (props: Record<string, unknown>) => unknown) => {
+        slots.set(options.id ?? options.name, component); return () => {};
       } },
     effect: (register: () => void | (() => void)) => { register(); },
   };
   definition.factory(() => react).apply(context);
-  const component = slots.get('conversation.input.left'); assert.ok(component);
+  const component = slots.get('dsh-connect-expert-warning'); assert.ok(component);
   nodes(component({ sessionId: 's1' }));
   await new Promise<void>((resolve) => setImmediate(resolve));
   return { warning: nodes(component({ sessionId: 's1' })), calls };
@@ -48,11 +48,11 @@ async function renderWarning(projection: unknown): Promise<{ warning: Element[];
 const expert = { expertId: 'pm', version: '1', sha256: 'a'.repeat(64) };
 test('Existing desktop expert session displays historical status without a second send control', async () => {
   const { warning, calls } = await renderWarning({ sessionId: 's1', workspaceId: 'ws1', status: 'ready', current: expert });
-  assert.equal(warning.length, 1);
-  assert.equal(warning[0]?.type, 'span');
-  assert.equal(warning[0]?.props.role, 'status');
+  assert.deepEqual(warning.map((node) => node.type), ['div', 'div']);
+  assert.equal(warning[0]?.props.className, 'dsc-session-dock-axis');
+  assert.equal(warning[1]?.props.role, 'status');
   assert.equal(warning.some((node) => typeof node.props.onClick === 'function'), false);
-  assert.ok(warning[0]?.props.children?.some((child) => typeof child === 'string' && child.includes('pm@1')));
+  assert.ok(warning[1]?.props.children?.some((child) => typeof child === 'string' && child.includes('pm@1')));
   assert.ok(calls.length > 0);
   assert.ok(calls.every((name) => name === 'expert.session.get'));
 });
@@ -63,10 +63,10 @@ test('Ordinary and explicitly cleared sessions show no status; unknown, pending 
   const standard = await renderWarning({ sessionId: 's1', workspaceId: 'ws1', status: 'ready', currentClear: true });
   assert.deepEqual(standard.warning, []);
   const pendingClear = await renderWarning({ sessionId: 's1', workspaceId: 'ws1', status: 'ready', pendingClear: true });
-  assert.equal(pendingClear.warning[0]?.props.role, 'status');
+  assert.equal(pendingClear.warning[1]?.props.role, 'status');
   const unknown = await renderWarning({ sessionId: 's1', workspaceId: 'ws1', status: 'unknown' });
-  assert.equal(unknown.warning[0]?.props.role, 'status');
+  assert.equal(unknown.warning[1]?.props.role, 'status');
   const failed = await renderWarning(null);
-  assert.equal(failed.warning[0]?.props.role, 'status');
-  assert.ok(failed.warning[0]?.props.children?.some((child) => typeof child === 'string' && child.includes('expertStatusUnavailable')));
+  assert.equal(failed.warning[1]?.props.role, 'status');
+  assert.ok(failed.warning[1]?.props.children?.some((child) => typeof child === 'string' && child.includes('expertStatusUnavailable')));
 });

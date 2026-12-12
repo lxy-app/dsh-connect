@@ -28,6 +28,11 @@ test('generated expert dialog inserts a short semantic chip with revision-bound 
   assert.doesNotMatch(chooser, /inputActions\.insertText\(|h\('select'/);
   assert.doesNotMatch(chooser, /inputActions\.submit\(|expert\.session\.prompt|onClick: .*send/);
   assert.match(client, /id: 'dsh-connect-generated-expert-picker'/);
+  // The picker renders no inline hint: long copy inside the tool row reflowed the composer.
+  assert.doesNotMatch(chooser, /h\('small'/);
+  assert.match(chooser, /\.notify\?\.\('error', message\)/);
+  assert.match(client, /\.dsc-generated-quick-pick\{[^}]*flex-wrap:nowrap/);
+  assert.doesNotMatch(client, /\.dsc-generated-quick-pick small/);
   assert.match(host, /GeneratedExpertSkillProvider/);
   assert.match(host, /generatedExpertPromptVerdict/);
 });
@@ -329,7 +334,7 @@ test('Session dock registers a list entry and filters one Host session before re
 test('retired Expert menu UI preserves frozen backups and blocks legacy commands', async () => {
   const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
   assert.match(source, /name: 'conversation\.input\.dock', id: 'dsh-connect-expert-recovery'/);
-  assert.match(source, /name: 'conversation\.input\.left', id: 'dsh-connect-expert-warning'/);
+  assert.match(source, /name: 'conversation\.input\.dock', id: 'dsh-connect-expert-warning'/);
   assert.match(source, /inputTriggers\.registerSource\(sourceFor\(t\)\)/);
   assert.match(source, /token === '\/expert'/);
   assert.match(source, /旧专家指令已退役/);
