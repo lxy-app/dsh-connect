@@ -29,7 +29,40 @@ test('generated expert dialog inserts a short semantic chip with revision-bound 
   assert.doesNotMatch(chooser, /inputActions\.submit\(|expert\.session\.prompt|onClick: .*send/);
   assert.match(client, /id: 'dsh-connect-generated-expert-picker'/);
   assert.match(host, /GeneratedExpertSkillProvider/);
-  assert.match(host, /generatedExpertPromptAllowed/);
+  assert.match(host, /generatedExpertPromptVerdict/);
+});
+
+test('generated expert selection admits attachments, keeps its own pre-send gate, and explains what still blocks', async () => {
+  const [client, host] = await Promise.all([
+    readFile(new URL('../../src/client.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../../src/index.ts', import.meta.url), 'utf8'),
+  ]);
+  const chooser = client.split('function GeneratedExpertQuickPick(')[1]?.split('function ExpertRecovery(')[0];
+  const notice = client.split('function ExpertInvocationNotice(')[1]?.split('const DICTS')[0];
+  assert.ok(chooser && notice);
+  // Attachments are never a blocker; references, another command, quotes and a busy composer are.
+  const blocker = client.split('function draftBlocker(')[1]?.split('/** A one-message insertion control')[0];
+  assert.ok(blocker);
+  assert.match(chooser, /draftBlocker\(live\.state, live\.semantic\)/);
+  assert.doesNotMatch(blocker, /attachmentIds/);
+  for (const reason of ['busy', 'reference', 'command', 'quote']) assert.match(blocker, new RegExp(`'${reason}'`));
+  for (const key of ['newExpertBlocked_busy', 'newExpertBlocked_reference', 'newExpertBlocked_command', 'newExpertBlocked_quote',
+    'newExpertSendChanged', 'newExpertSendUnavailable', 'expertRejectedTitle', 'expertRejected_not-injected']) {
+    assert.ok(client.includes(key), `missing copy: ${key}`);
+  }
+  assert.doesNotMatch(client, /newExpertOnlyBlank/);
+  // The codec asks the Host for a pre-send verdict and never sends on its own.
+  assert.match(client, /await call\(ctx, 'expert\.invocation\.check', \{ name, revision \}\)/);
+  assert.doesNotMatch(client, /expert\.session\.prompt/);
+  assert.match(host, /case 'expert\.invocation\.check'/);
+  assert.match(host, /case 'expert\.invocation\.status'/);
+  assert.match(host, /case 'expert\.invocation\.dismiss'/);
+  assert.match(notice, /expert\.invocation\.status/);
+  assert.match(notice, /expert\.invocation\.dismiss/);
+  assert.match(client, /id: 'dsh-connect-expert-rejected'/);
+  // The model-boundary guard is registered whenever the plugin can listen, ahead of DSH skill injection.
+  assert.match(host, /\{ prepend: true \}/);
+  assert.match(host, /generatedExpertSkillName\(name, revision\)/);
 });
 
 test('AI expert creation previews editable files and never uses legacy installation', async () => {

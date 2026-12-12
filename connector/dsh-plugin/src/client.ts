@@ -204,18 +204,24 @@ window.__ModuleLoader__.load({
     const GENERATED_EXPERT_SOURCE = 'dsh-connect-generated-expert-ref';
     const GENERATED_EXPERT_SENTINEL = '/dshc-expert-invalid';
     const generatedExpertRef = (name: string, revision: string): string => `${name}@${revision}`;
-    function generatedExpertReferenceSource(ctx: ClientContext): ExpertReferenceSource {
+    function generatedExpertReferenceSource(ctx: ClientContext, t: Translate): ExpertReferenceSource {
       return { name: GENERATED_EXPERT_SOURCE, trigger: '@',
         async candidates() { return []; }, onPick() { return undefined; },
         codec: {
           clipboardText() { return GENERATED_EXPERT_SENTINEL; },
           async serialize(ref, signal) {
-            if (signal.aborted) throw new Error('Expert reference serialization cancelled');
+            if (signal.aborted) throw new Error(t('newExpertSendAborted'));
             const match = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)@([a-f0-9]{64})$/.exec(ref);
-            if (!match || match[1]!.length > 64) throw new Error('Invalid expert reference');
+            if (!match || match[1]!.length > 64) throw new Error(t('newExpertSendInvalid'));
             const name = match[1]!; const revision = match[2]!;
-            const detail = await call<{ revision: string }>(ctx, 'expert.creation.get', { name });
-            if (signal.aborted || detail.revision !== revision) throw new Error('Expert version has changed; draft retained');
+            // Pre-send gate: the exact revision must still exist and this Host must be able to run it.
+            // Every failure keeps the draft and its attachments; nothing is sent as the ordinary assistant.
+            try { await call(ctx, 'expert.invocation.check', { name, revision }); }
+            catch (reason) {
+              const code = typeof reason === 'object' && reason !== null && 'code' in reason ? String(reason.code) : '';
+              throw new Error(code === 'expert_changed' ? t('newExpertSendChanged') : t('newExpertSendUnavailable'));
+            }
+            if (signal.aborted) throw new Error(t('newExpertSendAborted'));
             return `/dshc-expert-${name}-${revision.slice(0, 12)}`;
           },
         },
@@ -275,6 +281,27 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /** Why a draft cannot take an expert chip; attachments never block. */
+    type DraftBlocker = 'busy' | 'reference' | 'command' | 'quote';
+
+    /** The one expert chip leading the draft, or null when the draft does not start with exactly ours. */
+    function leadingExpertChip(state: CandidateInput): CandidateOccurrence | null {
+      const chip = state.occurrences.length === 1 ? state.occurrences[0] : undefined;
+      return chip?.source === GENERATED_EXPERT_SOURCE && chip.offset === 0 && state.draft.startsWith(GENERATED_EXPERT_SENTINEL)
+        ? chip : null;
+    }
+
+    /** Attachments ride along untouched; references, another command, and quotes still block with their own hint. */
+    function draftBlocker(state: CandidateInput, semantic: CandidateDraftSnapshot | undefined): DraftBlocker | null {
+      if (semantic?.command) return 'command';
+      if (state.phase !== 'plain') return 'busy';
+      if (semantic?.quotes?.length) return 'quote';
+      const chip = leadingExpertChip(state);
+      if (state.occurrences.length > (chip === null ? 0 : 1)) return 'reference';
+      if (chip === null && state.draft.trimStart().startsWith('/')) return 'command';
+      return null;
+    }
+
     /** A one-message insertion control, not a persistent session role switch. */
     function GeneratedExpertQuickPick({ ctx, t, sessionId, useInput, inputActions }: ConnectorProps & {
       readonly sessionId: string;
@@ -296,12 +323,18 @@ window.__ModuleLoader__.load({
       const searchRef = useRef<HTMLInputElement | null>(null);
       const insertion = useRef<{ start: number; end: number; draftRev: number } | null>(null);
       const focusComposerOnClose = useRef(false);
-      const existingChip = input.occurrences.length === 1 && input.occurrences[0]?.source === GENERATED_EXPERT_SOURCE
-        && input.occurrences[0]?.offset === 0 && input.draft.startsWith(GENERATED_EXPERT_SENTINEL)
-        ? input.occurrences[0] : null;
-      const eligible = input.phase === 'plain' && input.attachmentIds.length === 0
-        && (input.occurrences.length === 0 || existingChip !== null)
-        && (existingChip !== null || !input.draft.trimStart().startsWith('/'));
+      const existingChip = leadingExpertChip(input);
+      /** The live composer truth; the rendered snapshot can be older than the editor or the attachment rail. */
+      const readLive = (): { scope: { bail(scope: unknown, event: string, request: unknown): boolean | undefined };
+        state: CandidateInput; semantic: CandidateDraftSnapshot | undefined } | null => {
+        try {
+          const scope = ctx.sessions.scope(sessionId);
+          if (!scope || ctx.sessions.sessionOf(scope)?.sessionId !== sessionId) return null;
+          const shell = ctx.conversation.input.for(scope);
+          return { scope, state: shell.state.getSnapshot(), semantic: shell.draftSnapshot };
+        } catch { return null; }
+      };
+      const blockerMessage = (blocker: DraftBlocker): string => t(`newExpertBlocked_${blocker}`);
       const requireFreshSession = async (): Promise<void> => {
         const state = await call<SessionExpertGetResult>(ctx, 'expert.session.get', { sessionId });
         if (state.status !== 'ready' || state.current || state.pending || state.pendingClear
@@ -310,12 +343,15 @@ window.__ModuleLoader__.load({
         }
       };
       const load = async (): Promise<void> => {
-        if (!eligible) { setError(t('newExpertOnlyBlank')); return; }
+        const live = readLive();
+        if (!live) { setError(t('newExpertChanged')); return; }
+        const blocker = draftBlocker(live.state, live.semantic);
+        if (blocker) { setError(blockerMessage(blocker)); return; }
         try { await requireFreshSession(); }
         catch { setError(t('newExpertOldSession')); return; }
         const captured = inputActions.captureInsertion();
-        if (captured.draftRev !== input.draftRev) { setError(t('newExpertChanged')); return; }
-        insertion.current = { start: 0, end: existingChip ? 1 : 0, draftRev: captured.draftRev };
+        if (captured.draftRev !== live.state.draftRev) { setError(t('newExpertChanged')); return; }
+        insertion.current = { start: 0, end: leadingExpertChip(live.state) === null ? 0 : 1, draftRev: captured.draftRev };
         setError(''); setNotice(''); setQuery(''); setSelected(''); setLoadFailed(false); setOpen(true); setBusy(true);
         focusComposerOnClose.current = false;
         try { dialogRef.current?.showModal(); searchRef.current?.focus(); }
@@ -330,7 +366,6 @@ window.__ModuleLoader__.load({
       };
       const choose = async (name: string): Promise<void> => {
         if (!name || busy || !dialogRef.current?.open) return;
-        if (!eligible) { setError(t('newExpertOnlyBlank')); return; }
         setBusy(true); setError('');
         try {
           await requireFreshSession();
@@ -339,27 +374,21 @@ window.__ModuleLoader__.load({
           if (!/^[a-f0-9]{64}$/.test(detail.revision) || !/^[a-z][a-z0-9-]{0,63}$/.test(name)) {
             throw new Error(t('newExpertChanged'));
           }
-          if (!dialogRef.current?.open || !insertion.current) throw new Error(t('newExpertChanged'));
-          const scope = ctx.sessions.scope(sessionId);
-          if (!scope || ctx.sessions.sessionOf(scope)?.sessionId !== sessionId) throw new Error(t('newExpertChanged'));
-          const shell = ctx.conversation.input.for(scope);
-          const live = shell.state.getSnapshot();
-          const semantic = shell.draftSnapshot;
-          if (live.phase !== 'plain' || live.attachmentIds.length || live.occurrences.length > 1
-            || (live.occurrences.length === 1 && (live.occurrences[0]?.source !== GENERATED_EXPERT_SOURCE
-              || live.occurrences[0]?.offset !== 0 || !live.draft.startsWith(GENERATED_EXPERT_SENTINEL)))
-            || (live.occurrences.length === 0 && live.draft.trimStart().startsWith('/'))
-            || semantic?.quotes?.length || semantic?.command) {
-            throw new Error(t('newExpertOnlyBlank'));
-          }
+          if (!dialogRef.current?.open) throw new Error(t('newExpertChanged'));
+          const live = readLive();
+          if (!live) throw new Error(t('newExpertChanged'));
+          const blocker = draftBlocker(live.state, live.semantic);
+          if (blocker) throw new Error(blockerMessage(blocker));
           const span = insertion.current;
-          if (!span || span.start !== 0 || span.end !== live.occurrences.length || span.draftRev !== live.draftRev) {
-            throw new Error(t('newExpertOnlyBlank'));
+          if (!span || span.start !== 0 || span.end !== (leadingExpertChip(live.state) === null ? 0 : 1)
+            || span.draftRev !== live.state.draftRev) {
+            throw new Error(t('newExpertChanged'));
           }
+          // Only the leading text span is replaced; the attachment rail is never read or rewritten here.
           const reference: ExpertReferenceInsert = { source: GENERATED_EXPERT_SOURCE,
             ref: generatedExpertRef(name, detail.revision), label: t('newExpertSelected').replace('{name}', items.find((item) => item.name === name)?.displayName ?? name),
             appearance: 'session', clipboardText: GENERATED_EXPERT_SENTINEL };
-          if (!scope.bail(scope, 'slash/input-insert-reference', { reference, span })) throw new Error(t('newExpertChanged'));
+          if (!live.scope.bail(live.scope, 'slash/input-insert-reference', { reference, span })) throw new Error(t('newExpertChanged'));
           inputActions.persistDraft();
           insertion.current = null;
           focusComposerOnClose.current = true;
@@ -370,14 +399,12 @@ window.__ModuleLoader__.load({
       };
       const closeDialog = (): void => { insertion.current = null; dialogRef.current?.close(); };
       const removeExpert = (): void => {
-        const scope = ctx.sessions.scope(sessionId);
-        if (!scope || ctx.sessions.sessionOf(scope)?.sessionId !== sessionId) { setError(t('newExpertChanged')); return; }
-        const live = ctx.conversation.input.for(scope).state.getSnapshot();
-        if (live.phase !== 'plain' || live.attachmentIds.length || live.occurrences.length !== 1
-          || live.occurrences[0]?.source !== GENERATED_EXPERT_SOURCE || live.occurrences[0]?.offset !== 0
-          || !live.draft.startsWith(`${GENERATED_EXPERT_SENTINEL} `)) { setError(t('newExpertChanged')); return; }
-        const span = { start: 0, end: 2, draftRev: live.draftRev };
-        if (!scope.bail(scope, 'slash/input-insert-text', { text: '', span })) { setError(t('newExpertChanged')); return; }
+        const live = readLive();
+        if (!live) { setError(t('newExpertChanged')); return; }
+        if (live.state.phase !== 'plain' || leadingExpertChip(live.state) === null
+          || !live.state.draft.startsWith(`${GENERATED_EXPERT_SENTINEL} `)) { setError(t('newExpertChanged')); return; }
+        const span = { start: 0, end: 2, draftRev: live.state.draftRev };
+        if (!live.scope.bail(live.scope, 'slash/input-insert-text', { text: '', span })) { setError(t('newExpertChanged')); return; }
         inputActions.persistDraft(); setError(''); setNotice(''); focusComposerOnClose.current = true; closeDialog();
       };
       const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -465,6 +492,49 @@ window.__ModuleLoader__.load({
         error && h('p', { role: 'alert' }, error));
     }
 
+    /** Refusal reasons this build can explain; any other reason reads as an unavailable expert. */
+    const KNOWN_REJECTIONS: readonly string[] = ['legacy', 'malformed', 'ambiguous', 'unavailable', 'not-injected'];
+
+    /** Explains a model-boundary refusal of an expert message the Host had already accepted. */
+    function ExpertInvocationNotice({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
+      const [rejection, setRejection] = useState<{ sessionId: string; reason: string; at: number } | null>(null);
+      const [dismissed, setDismissed] = useState<{ sessionId: string; at: number } | null>(null);
+      const [dismissing, setDismissing] = useState(false);
+      useEffect(() => {
+        let active = true;
+        let polling = false;
+        const load = async (): Promise<void> => {
+          if (polling) return;
+          polling = true;
+          try {
+            const result = await call<{ rejected: { reason: string; at: number } | null }>(ctx, 'expert.invocation.status', { sessionId });
+            if (active) setRejection(result.rejected === null ? null : { sessionId, ...result.rejected });
+          } catch { /* An unreadable status never invents a refusal; the last answer stands. */ }
+          finally { polling = false; }
+        };
+        void load();
+        const poll = setInterval(() => void load(), 3_000);
+        return () => { active = false; clearInterval(poll); };
+      }, [ctx, sessionId]);
+      const current = rejection?.sessionId === sessionId ? rejection : null;
+      if (current === null || (dismissed?.sessionId === sessionId && dismissed.at === current.at)) return null;
+      const reasonKey = `expertRejected_${current.reason}`;
+      const reason = KNOWN_REJECTIONS.includes(current.reason) ? t(reasonKey) : t('expertRejected_unavailable');
+      const dismiss = async (): Promise<void> => {
+        if (dismissing) return;
+        setDismissing(true);
+        try { await call(ctx, 'expert.invocation.dismiss', { sessionId }); }
+        catch { /* The record stays on the Host; this notice still honours the dismissal. */ }
+        finally { setDismissing(false); }
+        setDismissed({ sessionId, at: current.at });
+      };
+      return h('div', { className: 'dsc-expert-rejected', role: 'alert' },
+        h('div', { className: 'dsc-expert-rejected-copy' },
+          h('strong', null, t('expertRejectedTitle')),
+          h('p', null, reason, ' ', t('expertRejectedBody'))),
+        h('button', { type: 'button', className: 'dsc-button', disabled: dismissing, onClick: () => void dismiss() }, t('expertRejectedDismiss')));
+    }
+
     const DICTS: Record<'zh' | 'en', Record<string, string>> = {
       zh: {
         appName: 'DSH Connect', title: '桌面 Connector', subtitle: '将此 DSH 桌面安全接入远程控制',
@@ -516,7 +586,7 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: '全局层已读取', assetDiscoveryIncomplete: '全局层读取未完成', assetDiscoveryUnavailable: '暂无法读取', assetDiscoveryGlobal: '仅全局管理器',
         assetPartial: '盘点范围有限：Skill {skills}，MCP {mcp}。状态是本机观察，不是工具授权。', assetTruncated: '条目超过 200 项，只显示前 200 项；筛选为空也可能是被截断。',
         assetNone: '先选择一个工作区以盘点本机资产。', assetLoading: '正在盘点本机资产…',
-        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertOnlyBlank: '可保留已有纯文本；有附件、引用或其他命令时请先移除，再选择专家。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertInserted: '已插入本条专家指令；请核对后使用原生发送。它不持续切换会话身份。', newExpertRisk: '仅对当前消息生效；插件完全缺席时 / 指令可能按普通文本发送。若发送已被接受后才发现专家失效，模型请求虽会拒绝，原草稿仍可能丢失。', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
+        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertBlocked_busy: '当前正在发送或执行命令，请等待完成后再选择专家。草稿和附件保持不变。', newExpertBlocked_reference: '草稿里有 @ 引用（文件、文件夹或会话），暂不支持与专家同用；请先移除引用，再选择专家。附件和纯文本会保留。', newExpertBlocked_command: '草稿以其他 / 命令开头，暂不支持与专家同用；请先移除该命令，再选择专家。附件和纯文本会保留。', newExpertBlocked_quote: '草稿里有引用文本（Quote），暂不支持与专家同用；请先移除引用文本，再选择专家。附件和纯文本会保留。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertInserted: '已插入本条专家指令；请核对后使用原生发送，文本和附件会原样一并发送。它不持续切换会话身份。', newExpertSendAborted: '发送已取消；草稿和附件已保留。', newExpertSendInvalid: '专家引用无效，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendChanged: '专家版本已变化或已被删除，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendUnavailable: '当前无法确认专家可用，未发送；草稿和附件已保留。请稍后重试或重新选择专家。', newExpertRisk: '仅对当前消息生效。发送前会再次核对专家版本，核对失败时保留草稿和附件，不会发送。若消息已被接受后专家才失效或无法注入，模型请求会被拒绝：消息和附件留在会话记录中但不会执行，也不会按普通助手发送。插件完全缺席时 / 指令仍可能按普通文本发送。', expertRejectedTitle: '上一条专家消息没有被执行', expertRejectedBody: '消息文本和附件仍保留在会话记录中，但模型没有运行，也不会按普通助手发送。请核对专家后重新选择并发送。', expertRejected_legacy: '旧专家指令已退役。', expertRejected_malformed: '消息中的专家指令格式无效。', expertRejected_ambiguous: '同一条消息里出现了多个专家指令。', expertRejected_unavailable: '专家已失效、版本已变化，或被同名条目覆盖。', 'expertRejected_not-injected': '当前会话没有加载专家指令的注入能力。', expertRejectedDismiss: '知道了', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
         creationDescription: '专家需求描述', creationDescriptionTooLarge: '需求描述超过 4096 字节，请精简后再生成；当前内容仍保留。', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
         creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。',
         creationModel: '生成模型', creationModelLoading: '正在读取可用模型…', creationModelRetry: '重试读取模型', creationModelUnavailable: '无法读取当前 DSH 可用模型，暂不能生成。请检查模型配置后点击“重试读取模型”，当前描述会保留。', creationModelEmpty: '当前 DSH 没有可用于生成的模型。请先配置并启用模型，再点击“重试读取模型”；当前描述会保留。', creationModelSelected: '本次请求使用：{model}', creationModelOptionUnavailable: '当前不可用', creationModelPartial: '部分模型提供方读取失败：{providers}。当前仅列出已成功读取的模型。',
@@ -586,7 +656,7 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: 'global layer read', assetDiscoveryIncomplete: 'global layer incomplete', assetDiscoveryUnavailable: 'unavailable', assetDiscoveryGlobal: 'global manager only',
         assetPartial: 'Limited discovery: skills {skills}, MCP {mcp}. Local status does not grant tool access.', assetTruncated: 'Showing only the first 200 entries; a filter may appear empty because of truncation.',
         assetNone: 'Select a workspace to inspect assets on this device.', assetLoading: 'Inspecting local assets…',
-        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertOnlyBlank: 'Plain text stays in the draft. Remove attachments, references or another command before choosing an expert.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertInserted: 'Inserted a one-message expert command. Review it and use native Send. This does not switch the session role.', newExpertRisk: 'Applies only to this message. With the plugin entirely absent, an unavailable / command may be sent as ordinary text. If withdrawal is detected only after Host admission, the model request is denied but the draft may already be cleared.', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
+        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertBlocked_busy: 'A send or command is in progress. Wait for it to finish before choosing an expert; the draft and attachments stay unchanged.', newExpertBlocked_reference: 'The draft has an @ reference (file, folder or session), which cannot be combined with an expert yet. Remove the reference first; attachments and plain text stay.', newExpertBlocked_command: 'The draft starts with another / command, which cannot be combined with an expert yet. Remove that command first; attachments and plain text stay.', newExpertBlocked_quote: 'The draft has quoted text (Quote), which cannot be combined with an expert yet. Remove the quote first; attachments and plain text stay.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertInserted: 'Inserted a one-message expert command. Review it and use native Send; the text and attachments are sent unchanged together. This does not switch the session role.', newExpertSendAborted: 'Send cancelled; your draft and attachments are kept.', newExpertSendInvalid: 'The expert reference is invalid and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendChanged: 'The expert revision changed or was deleted and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendUnavailable: 'The expert could not be confirmed available and nothing was sent; your draft and attachments are kept. Try again later or choose an expert again.', newExpertRisk: 'Applies only to this message. The expert revision is checked again before sending; a failed check keeps the draft and attachments and sends nothing. If the expert becomes unavailable or cannot be injected only after the message was accepted, the model request is denied: the message and attachments stay in the session history without running, and they are not sent as the ordinary assistant. With the plugin entirely absent, an unavailable / command may still be sent as ordinary text.', expertRejectedTitle: 'The previous expert message was not executed', expertRejectedBody: 'Its text and attachments remain in the session history, but the model did not run and it was not sent as the ordinary assistant. Check the expert, choose again, and send.', expertRejected_legacy: 'The retired expert command was used.', expertRejected_malformed: 'The expert command in the message is malformed.', expertRejected_ambiguous: 'The message carries more than one expert command.', expertRejected_unavailable: 'The expert is no longer available, its revision changed, or another entry shadows it.', 'expertRejected_not-injected': 'This session cannot inject expert instructions.', expertRejectedDismiss: 'Dismiss', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
         creationDescription: 'Expert description', creationDescriptionTooLarge: 'The description exceeds 4096 bytes. Shorten it before generating; your current text is preserved.', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
         creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.',
         creationModel: 'Generation model', creationModelLoading: 'Loading available models…', creationModelRetry: 'Retry model list', creationModelUnavailable: 'Cannot read the available DSH models. Check the model configuration, then retry the model list. Your description is preserved.', creationModelEmpty: 'This DSH has no models available for generation. Configure and enable a model, then retry the model list. Your description is preserved.', creationModelSelected: 'This request will use: {model}', creationModelOptionUnavailable: 'unavailable', creationModelPartial: 'Some model providers could not be read: {providers}. Only successfully loaded models are listed.',
@@ -659,7 +729,8 @@ window.__ModuleLoader__.load({
       .dsc-generated-quick-pick{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;max-width:min(100%,480px);font:12px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-generated-quick-pick button,.dsc-generated-quick-pick select{font:inherit;min-height:32px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:5px 9px}.dsc-generated-quick-pick small{font-size:11px;overflow-wrap:anywhere}.dsc-generated-quick-pick button:focus-visible,.dsc-generated-quick-pick select:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:52px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-expert-recovery{width:min(100%,920px);max-height:min(40vh,420px);overflow:auto;overscroll-behavior:contain;margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-recovery-item{min-width:0;border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0}.dsc-expert-recovery-item p{margin:5px 0}.dsc-expert-recovery textarea{display:block;width:100%;min-height:70px;resize:vertical;margin-top:8px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}.dsc-expert-recovery button{padding:5px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-expert-recovery button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
-       .dsc-expert-error{display:inline-block;max-width:min(420px,55vw);overflow-wrap:anywhere;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:1.4}
+       .dsc-expert-rejected{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:min(100%,920px);margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-rejected-copy{min-width:0}.dsc-expert-rejected-copy p{margin:5px 0 0}.dsc-expert-rejected .dsc-button{flex:0 0 auto;white-space:nowrap}
+        .dsc-expert-error{display:inline-block;max-width:min(420px,55vw);overflow-wrap:anywhere;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:1.4}
       @media(max-width:600px){.dsc-expert-grid{grid-template-columns:1fr}.dsc-expert-wide{grid-column:auto}.dsc-expert-row{flex-direction:column}.dsc-expert-row>.dsc-expert-meta{width:100%}.dsc-expert-row>.dsc-button{align-self:flex-end}}
       .dsc-foot{text-align:center;color:var(--dsw-alias-label-secondary);font-size:11px;margin-top:18px}.dsc-empty{color:var(--dsw-alias-label-secondary);padding:14px 0}
       @media(max-width:600px){.dsc-wrap{padding:22px 14px}.dsc-card{padding:17px}.dsc-scopes{grid-template-columns:1fr}.dsc-row{flex-direction:column;gap:3px}.dsc-value{text-align:left}}
@@ -1619,7 +1690,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, 'en', DICTS.en));
         const t = ctx.locale.bind(NS);
         ctx.effect(() => ctx.inputTriggers.registerSource(sourceFor(t)));
-        ctx.effect(() => ctx.inputTriggers.registerSource(generatedExpertReferenceSource(ctx)));
+        ctx.effect(() => ctx.inputTriggers.registerSource(generatedExpertReferenceSource(ctx, t)));
         const style = document.createElement('style');
         style.textContent = CSS;
         document.head.appendChild(style);
@@ -1646,6 +1717,12 @@ window.__ModuleLoader__.load({
         function ExpertRecoveryRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
           return h(ExpertRecovery, { key: sessionId, ctx, t, sessionId });
         }
+        function ExpertRejectedRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
+          return h(ExpertInvocationNotice, { key: sessionId, ctx, t, sessionId });
+        }
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: 'dsh-connect-expert-rejected', order: 3, locale: NS,
+        }, ExpertRejectedRoot));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'dsh-connect-expert-recovery', order: 4, locale: NS,
         }, ExpertRecoveryRoot));
