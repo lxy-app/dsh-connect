@@ -318,7 +318,10 @@ func TestUserPolicyControlsSessionsWorkspacesAndPrompt(t *testing.T) {
 	go func() {
 		commandErr <- answerCommand(connector.connection, protocol.MethodSessionTranscript, map[string]any{
 			"messages": []map[string]any{
-				{"id": "msg-1", "seq": 1, "role": "user", "text": "hello", "occurredAt": "2026-10-31T12:00:01Z"},
+				{"id": "msg-1", "seq": 1, "role": "user", "text": "/dshc-expert-quality-mentor-aaaaaaaaaaaa hello", "occurredAt": "2026-10-31T12:00:01Z",
+					"expert": map[string]any{"command": "/dshc-expert-quality-mentor-aaaaaaaaaaaa", "displayName": "质量导师", "status": "ready"}},
+				{"id": "msg-2", "seq": 2, "role": "user", "text": "ordinary", "occurredAt": "2026-10-31T12:00:02Z",
+					"expert": map[string]any{"command": "/dshc-expert-quality-mentor-aaaaaaaaaaaa", "displayName": "错误名称", "status": "ready"}},
 			},
 			"hasMore": false, "active": true, "turnEndSeq": 1,
 		})
@@ -332,8 +335,15 @@ func TestUserPolicyControlsSessionsWorkspacesAndPrompt(t *testing.T) {
 	}
 	var transcript protocol.MobileTranscriptResponse
 	decodeTestJSON(t, body, &transcript)
-	if len(transcript.Messages) != 1 || !transcript.Active || transcript.SessionID != "sess-1" || transcript.TurnEndSeq != 1 {
+	if len(transcript.Messages) != 2 || !transcript.Active || transcript.SessionID != "sess-1" || transcript.TurnEndSeq != 1 {
 		t.Fatalf("unexpected transcript: %+v", transcript)
+	}
+	if transcript.Messages[0].Text != "/dshc-expert-quality-mentor-aaaaaaaaaaaa hello" ||
+		transcript.Messages[0].Expert == nil || transcript.Messages[0].Expert.DisplayName != "质量导师" {
+		t.Fatalf("valid expert display was not relayed without changing text: %+v", transcript.Messages[0])
+	}
+	if transcript.Messages[1].Expert != nil || transcript.Messages[1].Text != "ordinary" {
+		t.Fatalf("invalid expert display must fall back to raw text: %+v", transcript.Messages[1])
 	}
 	status, body = testRequest(t, http.MethodGet, environment.http.URL+"/v1/mobile/sessions/sess-2/messages?deviceId="+connector.deviceID+"&workspaceId=ws-2", phone.AccessToken, nil)
 	assertErrorResponse(t, status, body, http.StatusForbidden, protocol.CodeForbidden)

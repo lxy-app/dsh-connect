@@ -9,7 +9,8 @@ interface RefSource { readonly name: string; readonly codec: {
   serialize(ref: string, signal: AbortSignal): Promise<string>;
 } }
 
-async function referenceSource(revision: string): Promise<RefSource> {
+/** `check` answers the pre-send gate exactly as the Host RPC would. */
+async function referenceSource(check: (name: string, revision: string) => { ok: true } | { ok: false; code: string }): Promise<RefSource> {
   const source = ts.transpileModule(await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8'),
     { compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext } }).outputText
     .replace(/^export\s*\{\s*\};?\s*$/m, '');
@@ -24,9 +25,11 @@ async function referenceSource(revision: string): Promise<RefSource> {
       } },
       locale: { register: () => () => {}, bind: () => (key: string) => key, subscribe: () => () => {} },
       slots: { inject: () => {} },
-      connection: { rpc: { call: async (_channel: string, endpoint: string) => {
-        assert.equal(endpoint, 'expert.creation.get');
-        return { ok: true, value: { revision } };
+      connection: { rpc: { call: async (_channel: string, endpoint: string, payload: unknown) => {
+        assert.equal(endpoint, 'expert.invocation.check');
+        const { name, revision } = payload as { name: string; revision: string };
+        const result = check(name, revision);
+        return result.ok ? { ok: true, value: { revision } } : { ok: false, error: { code: result.code, message: 'refused' } };
       } } },
     });
   } };
@@ -40,17 +43,29 @@ async function referenceSource(revision: string): Promise<RefSource> {
 const digest = 'a'.repeat(64);
 const ref = `quality-mentor@${digest}`;
 
-test('short generated expert reference serializes to one exact revision-bound slash token', async () => {
-  const source = await referenceSource(digest);
+test('short generated expert reference serializes to one exact revision-bound slash token and separator', async () => {
+  const source = await referenceSource(() => ({ ok: true }));
   assert.equal(source.codec.clipboardText(ref), '/dshc-expert-invalid');
   assert.equal(await source.codec.serialize(ref, new AbortController().signal),
-    '/dshc-expert-quality-mentor-aaaaaaaaaaaa');
+    '/dshc-expert-quality-mentor-aaaaaaaaaaaa ');
 });
 
-test('edited, malformed or aborted generated expert chip refuses serialization', async () => {
-  const source = await referenceSource('b'.repeat(64));
-  await assert.rejects(() => source.codec.serialize(ref, new AbortController().signal));
-  await assert.rejects(() => source.codec.serialize('../escape@' + digest, new AbortController().signal));
+test('the pre-send gate is asked for the exact name and full revision', async () => {
+  const asked: string[] = [];
+  const source = await referenceSource((name, revision) => { asked.push(`${name}@${revision}`); return { ok: true }; });
+  await source.codec.serialize(ref, new AbortController().signal);
+  assert.deepEqual(asked, [ref]);
+});
+
+test('changed, unavailable, malformed or aborted generated expert chips refuse serialization with their own reason', async () => {
+  const changed = await referenceSource(() => ({ ok: false, code: 'expert_changed' }));
+  await assert.rejects(() => changed.codec.serialize(ref, new AbortController().signal), /newExpertSendChanged/);
+  const unavailable = await referenceSource(() => ({ ok: false, code: 'expert_unavailable' }));
+  await assert.rejects(() => unavailable.codec.serialize(ref, new AbortController().signal), /newExpertSendUnavailable/);
+  const unreachable = await referenceSource(() => ({ ok: false, code: 'gateway/internal' }));
+  await assert.rejects(() => unreachable.codec.serialize(ref, new AbortController().signal), /newExpertSendUnavailable/);
+  const source = await referenceSource(() => ({ ok: true }));
+  await assert.rejects(() => source.codec.serialize('../escape@' + digest, new AbortController().signal), /newExpertSendInvalid/);
   const abort = new AbortController(); abort.abort();
-  await assert.rejects(() => source.codec.serialize(ref, abort.signal));
+  await assert.rejects(() => source.codec.serialize(ref, abort.signal), /newExpertSendAborted/);
 });

@@ -7,6 +7,8 @@ export type ReplyActionIconName = 'copy' | 'check' | 'thumbUp' | 'thumbDown' | '
 export type ReplyActionIcon = ComponentType<{ name: ReplyActionIconName; color: string; size?: number }>;
 export type ReplyVoiceAction = 'start' | 'cancel' | 'pause' | 'resume' | 'stop';
 
+const REPLY_ACTION_ICON_SIZE = 16;
+
 type Colors = {
   textSecondary: string;
   accent: string;
@@ -101,7 +103,7 @@ export function ReplyActionBar({
         disabled={copying}
         onPress={() => { void copyReply(); }}
       >
-        <Icon name={copied ? 'check' : 'copy'} color={copied ? colors.success : colors.textSecondary} size={18} />
+        <Icon name={copied ? 'check' : 'copy'} color={copied ? colors.success : colors.textSecondary} size={REPLY_ACTION_ICON_SIZE} />
       </Action>
       {feedbackVisible ? (
         <>
@@ -114,7 +116,7 @@ export function ReplyActionBar({
             colors={colors}
             onPress={() => onFeedback('positive')}
           >
-            <Icon name="thumbUp" color={feedback?.rating === 'positive' ? colors.accent : colors.textSecondary} size={18} />
+            <Icon name="thumbUp" color={feedback?.rating === 'positive' ? colors.accent : colors.textSecondary} size={REPLY_ACTION_ICON_SIZE} />
           </Action>
           <Action
             label={feedback?.rating === 'negative' ? '撤销点踩' : '点踩回复'}
@@ -125,7 +127,7 @@ export function ReplyActionBar({
             colors={colors}
             onPress={() => onFeedback('negative')}
           >
-            <Icon name="thumbDown" color={feedback?.rating === 'negative' ? colors.accent : colors.textSecondary} size={18} />
+            <Icon name="thumbDown" color={feedback?.rating === 'negative' ? colors.accent : colors.textSecondary} size={REPLY_ACTION_ICON_SIZE} />
           </Action>
         </>
       ) : null}
@@ -147,7 +149,7 @@ export function ReplyActionBar({
         ) : voiceAction === 'stop' ? (
           <Icon name="stop" color={colors.accent} size={16} />
         ) : (
-          <Icon name="read" color={colors.textSecondary} size={17} />
+          <Icon name="read" color={colors.textSecondary} size={REPLY_ACTION_ICON_SIZE} />
         )}
       </Action>
       <Text style={[styles.elapsed, { color: colors.textSecondary }]}>{elapsed}</Text>

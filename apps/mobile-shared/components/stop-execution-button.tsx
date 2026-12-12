@@ -1,11 +1,7 @@
-import type { ComponentType } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
-type StopIcon = ComponentType<{ name: 'stop'; color: string; size?: number }>;
-
-export function StopExecutionButton({ Icon, colors, busy, onPress }: {
-  Icon: StopIcon;
-  colors: { danger: string; dangerSoft: string };
+export function StopExecutionButton({ colors, busy, onPress }: {
+  colors: { accent: string; onAccent: string };
   busy: boolean;
   onPress: () => void;
 }) {
@@ -19,11 +15,15 @@ export function StopExecutionButton({ Icon, colors, busy, onPress }: {
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        { borderColor: colors.danger, backgroundColor: colors.dangerSoft },
+        { backgroundColor: colors.accent },
         pressed && styles.pressed,
       ]}
     >
-      {busy ? <ActivityIndicator color={colors.danger} size="small" /> : <Icon name="stop" color={colors.danger} size={18} />}
+      {busy ? (
+        <ActivityIndicator color={colors.onAccent} size="small" />
+      ) : (
+        <View style={[styles.stopSquare, { backgroundColor: colors.onAccent }]} />
+      )}
     </Pressable>
   );
 }
@@ -33,10 +33,14 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     flexShrink: 0,
-    borderWidth: 1,
     borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  stopSquare: {
+    width: 14,
+    height: 14,
+    borderRadius: 2,
   },
   pressed: {
     opacity: 0.6,

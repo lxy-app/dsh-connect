@@ -1,10 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { parseCreatedExpert } from './expert-creation-files.js';
-import { protocolError } from './request-cache.js';
+import { ProtocolError, protocolError } from './request-cache.js';
 
 const MAX_DESCRIPTION = 4096;
 const MAX_OUTPUT = 128 * 1024;
 const JOB_TTL_MS = 30 * 60_000;
+const GENERATION_ERROR_CODES = new Set([
+  'invalid_request', 'invalid_draft', 'invalid_response', 'model_unavailable', 'payload_too_large',
+  'timeout', 'cancelled', 'outcome_unknown', 'method_not_supported',
+]);
 
 interface ModelChoice { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
 interface GenerationEvent { readonly type: string; readonly data: unknown }
@@ -28,6 +32,8 @@ export interface GenerationStatus {
   readonly pluginJson?: string;
   readonly agentMd?: string;
   readonly errorCode?: string;
+  /** Safe diagnostic produced by this module; provider errors are never forwarded verbatim. */
+  readonly errorMessage?: string;
 }
 interface Job { readonly requestHash: string; readonly owner: string; readonly createdAt: number; status: GenerationStatus }
 
@@ -37,7 +43,14 @@ export function parseGeneration(text: string): { pluginJson: string; agentMd: st
   const md = /```(?:md|markdown)\s*\n([\s\S]*?)\n```/i.exec(text);
   if (!json?.[1] || !md?.[1]) throw protocolError('invalid_response', 'Expert generation is incomplete');
   const pluginJson = json[1].trim(); const agentMd = md[1].trim();
-  parseCreatedExpert(pluginJson, agentMd);
+  try {
+    parseCreatedExpert(pluginJson, agentMd);
+  } catch (error) {
+    if (error instanceof ProtocolError && error.code === 'invalid_request') {
+      throw protocolError('invalid_draft', error.message);
+    }
+    throw error;
+  }
   return { pluginJson, agentMd };
 }
 
@@ -59,17 +72,14 @@ export class ExpertGenerationJobs {
     }
   }
 
-  start(owner: string, requestId: string, description: string, expected?: { provider: string; model: string }): { jobId: string } {
+  start(owner: string, requestId: string, description: string, selection?: ModelChoice): { jobId: string } {
     if (this.#disposed) throw protocolError('method_not_supported', 'Expert generation is unavailable');
     if (!/^[-_a-zA-Z0-9]{8,128}$/.test(requestId) || typeof description !== 'string'
       || !description.trim() || Buffer.byteLength(description, 'utf8') > MAX_DESCRIPTION) {
       throw protocolError('invalid_request', 'Valid requestId and description required');
     }
-    const model = this.services.defaultModel.currentSelection();
+    const model = selection ?? this.services.defaultModel.currentSelection();
     if (!model?.provider || !model.model) throw protocolError('model_unavailable', 'No configured model for expert generation');
-    if (expected && (expected.provider !== model.provider || expected.model !== model.model)) {
-      throw protocolError('conflict', 'Configured model changed since preview');
-    }
     // Do not retain the user description in the status map or logs.
     const fingerprint = createHash('sha256').update(JSON.stringify([description, model.provider, model.model, model.reasoningEffort])).digest('hex');
     const jobId = `expert-generation-${requestId}`;
@@ -139,7 +149,10 @@ export class ExpertGenerationJobs {
       if (this.#disposed) throw protocolError('cancelled', 'Expert generation was stopped');
       job.status = { status: 'done', ...candidate };
     } catch (error) {
-      job.status = { status: 'failed', errorCode: isRecord(error) && typeof error.code === 'string' ? error.code : 'generation_failed' };
+      const candidate = isRecord(error) && typeof error.code === 'string' ? error.code : '';
+      const errorCode = GENERATION_ERROR_CODES.has(candidate) ? candidate : 'generation_failed';
+      job.status = { status: 'failed', errorCode,
+        ...(error instanceof ProtocolError && error.code === errorCode ? { errorMessage: error.message } : {}) };
     } finally {
       clearTimeout(timer); this.#controllers.delete(jobId); this.#active.delete(jobId);
       await handle?.dispose().catch(() => undefined);

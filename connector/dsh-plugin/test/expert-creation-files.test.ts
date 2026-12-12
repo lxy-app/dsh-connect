@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -40,6 +40,25 @@ test('Owner-confirmed creation writes isolated JSON and Markdown without overwri
   assert.deepEqual(await files.create(metadata, '# Role\nRespect the owner.'), saved);
   await assert.rejects(() => files.create(metadata, '# changed'));
   assert.equal(await readFile(join(expert, 'agents', 'agent.md'), 'utf8'), '# Role\nRespect the owner.');
+});
+
+test('display metadata lookup never needs to read the expert role body', async (t) => {
+  const root = await directory(t);
+  const files = new ExpertCreationFiles(join(root, 'new-experts'));
+  await files.create(metadata, '# Private role body');
+  const detail = await files.detail('quality-mentor');
+  assert.deepEqual(await files.presentation('quality-mentor'), {
+    displayName: '质量导师', revision: detail.revision,
+  });
+  const rolePath = join(root, 'new-experts', 'quality-mentor', 'agents', 'agent.md');
+  await chmod(rolePath, 0);
+  assert.deepEqual(await files.presentation('quality-mentor'), {
+    displayName: '质量导师', revision: detail.revision,
+  });
+  await chmod(rolePath, 0o600);
+  await rm(rolePath);
+  await assert.rejects(() => files.presentation('quality-mentor'));
+  await assert.rejects(() => files.read('quality-mentor'));
 });
 
 test('corrupt content marker fails closed instead of listing a mixed expert', async (t) => {

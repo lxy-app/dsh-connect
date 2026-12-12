@@ -20,6 +20,7 @@ import { File } from 'expo-file-system';
 
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
 import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
+import { UserMessageText } from '@shared/components/user-message-text';
 import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
 import { useSessionQueue } from '@shared/hooks/use-session-queue';
 import type { QueueAction } from '@shared/lib/session-queue';
@@ -1187,6 +1188,9 @@ function ChatScreenContent() {
     !voiceMode && (inputFocused || draft.trim().length > 0 || attachments.length > 0 || sending || uploadingAttachments);
   const cancelling = cancellingScope === playbackScope;
   const showStop = canCancel && running;
+  const stopExecutionAction = showStop ? (
+    <StopExecutionButton colors={theme} busy={cancelling} onPress={cancel} />
+  ) : null;
   const voiceActiveText = voiceCancelArmed
     ? '松开取消'
     : voicePreparing
@@ -1433,6 +1437,11 @@ function ChatScreenContent() {
               </View>
             </View>
           ) : null}
+          {voiceActive && showStop ? (
+            <View pointerEvents="box-none" style={styles.voiceStopExecutionAction}>
+              {stopExecutionAction}
+            </View>
+          ) : null}
           {legacyExpertWarning ? (
             <Text accessibilityRole="alert" style={[styles.attachmentFailure, { color: theme.warning }]}>{legacyExpertWarning}</Text>
           ) : null}
@@ -1549,6 +1558,7 @@ function ChatScreenContent() {
                   <Text style={[styles.moreOptionsText, { color: theme.textSecondary }]}>＋</Text>
                 </Pressable>
               )}
+              {!voiceActive ? stopExecutionAction : null}
             </View>
           </View>
           {!voiceMode && awaitingReply && !running ? (
@@ -1571,28 +1581,28 @@ function ChatScreenContent() {
             },
           ]}
         >
-          <Text style={[styles.readOnlyText, { color: theme.textSecondary }]}>
-            {canCancel
-              ? '当前授权可停止执行，但不能发送指令。若需要发送指令，请让桌面在 DSH Connect 面板中补充对应动作。'
-              : '当前授权只允许查看。若需要发送指令或停止执行，请让桌面在 DSH Connect 面板中补充对应动作。'}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="查看会话模型"
-            onPress={openModelSheet}
-            style={({ pressed }) => [styles.readOnlyModelAction, { backgroundColor: theme.surfaceMuted }, pressed && styles.pressed]}
-          >
-            <Text style={[styles.readOnlyModelActionText, { color: theme.accent }]}>
-              {modelCatalog ? `会话模型 · ${modelLabel(modelCatalog, modelCatalog.effective)}` : '查看会话模型'}
-            </Text>
-          </Pressable>
+          <View style={styles.readOnlyBody}>
+            <View style={styles.readOnlyContent}>
+              <Text style={[styles.readOnlyText, { color: theme.textSecondary }]}>
+                {canCancel
+                  ? '当前授权可停止执行，但不能发送指令。若需要发送指令，请让桌面在 DSH Connect 面板中补充对应动作。'
+                  : '当前授权只允许查看。若需要发送指令或停止执行，请让桌面在 DSH Connect 面板中补充对应动作。'}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="查看会话模型"
+                onPress={openModelSheet}
+                style={({ pressed }) => [styles.readOnlyModelAction, { backgroundColor: theme.surfaceMuted }, pressed && styles.pressed]}
+              >
+                <Text style={[styles.readOnlyModelActionText, { color: theme.accent }]}>
+                  {modelCatalog ? `会话模型 · ${modelLabel(modelCatalog, modelCatalog.effective)}` : '查看会话模型'}
+                </Text>
+              </Pressable>
+            </View>
+            {stopExecutionAction}
+          </View>
         </View>
         )}
-        {showStop ? (
-          <View style={styles.stopExecutionAction}>
-            <StopExecutionButton Icon={ChatIcon} colors={theme} busy={cancelling} onPress={cancel} />
-          </View>
-        ) : null}
       </View>
       {voiceActive || keyboard.visible ? null : (
         <TabBar active="sessions" onChange={changeTab} badge={pendingCount} />
@@ -1723,10 +1733,12 @@ function MessageRow({
           }}
         >
           {user ? (
-            <Text style={[styles.bubbleText, { color: theme.onBubbleUser }]} selectable>
-              {message.text}
-              {streaming ? ' ▍' : ''}
-            </Text>
+            <UserMessageText
+              message={message}
+              color={theme.onBubbleUser}
+              style={styles.bubbleText}
+              streaming={streaming}
+            />
           ) : (
             <MarkdownText
               streaming={streaming}
@@ -1941,9 +1953,13 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  stopExecutionAction: {
-    paddingRight: 12,
-    paddingBottom: 10,
+  voiceStopExecutionAction: {
+    position: 'absolute',
+    zIndex: 3,
+    right: 20,
+    bottom: 16,
+    width: 44,
+    height: 44,
   },
   composer: {
     position: 'relative',
@@ -2009,6 +2025,7 @@ const styles = StyleSheet.create({
   },
   voiceInput: {
     flex: 1,
+    minWidth: 0,
   },
   holdTalk: {
     flex: 1,
@@ -2078,6 +2095,15 @@ const styles = StyleSheet.create({
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 12,
+  },
+  readOnlyBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  readOnlyContent: {
+    flex: 1,
+    minWidth: 0,
   },
   readOnlyText: {
     fontSize: Typography.secondary,

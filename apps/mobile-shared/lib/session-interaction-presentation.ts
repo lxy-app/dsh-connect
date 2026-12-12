@@ -1,4 +1,5 @@
 import type { MobileInteraction } from '../types/mobile';
+import { formatInteractionDuration, remainingInteractionSeconds } from './interaction-feedback';
 import type { InteractionFeedback } from './interaction-feedback';
 
 export type SupportedInteractionKind = 'approval' | 'question' | 'unsupported';
@@ -9,16 +10,9 @@ export function supportedInteractionKind(kind: string): SupportedInteractionKind
 
 /** Display only: never extend or restart the Server's absolute deadline. */
 export function interactionTimeLabel(expiresAt: string, now: number): string {
-  const deadline = Date.parse(expiresAt);
-  if (!Number.isFinite(deadline) || deadline <= now) return '已到期';
-  const remaining = Math.ceil((deadline - now) / 1_000);
-  if (remaining < 60) return `剩余 ${remaining} 秒`;
-  if (remaining < 3_600) return `剩余 ${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒`;
-  const hours = Math.floor(remaining / 3_600);
-  const minutes = Math.floor((remaining % 3_600) / 60);
-  if (hours < 24) return `剩余 ${hours} 小时 ${minutes} 分`;
-  const days = Math.floor(hours / 24);
-  return `剩余 ${days} 天 ${hours % 24} 小时`;
+  const remaining = remainingInteractionSeconds(expiresAt, now);
+  if (remaining === 0) return '已到期';
+  return `剩余 ${formatInteractionDuration(remaining)}`;
 }
 
 export function interactionQuestionIncomplete(interaction: MobileInteraction): boolean {

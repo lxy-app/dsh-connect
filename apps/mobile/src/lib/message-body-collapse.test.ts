@@ -169,7 +169,7 @@ test('both chat screens preserve full assistant Markdown and scope expansion to 
     assert.match(source, /key=\{`\$\{playbackScope\}:message-\$\{message\.id\}`\}/);
     assert.match(source, /streaming=\{streaming\}/);
     assert.match(source, /textLength=\{message\.text\.length\}/);
-    assert.match(source, /\{message\.text\}\s*\{streaming \? ' ▍' : ''\}/);
+    assert.match(source, /<UserMessageText[\s\S]*?message=\{message\}[\s\S]*?streaming=\{streaming\}[\s\S]*?\/>/);
     assert.match(source, /<ReadAloudButton text=\{preview\}/);
     assert.ok(source.indexOf('afterBody={') < source.indexOf('<AttachmentGrid'));
     assert.ok(source.indexOf('<AttachmentGrid') < source.indexOf('</CollapsibleMessageBody>'));

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Issue #105 · 会话停止按钮视觉对比</title>
+<style>
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  :root{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;color:#e9ebee;background:#111315;font-synthesis:none}
+  body{margin:0;min-width:1180px;min-height:940px;padding:34px 40px 30px}
+  header{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin-bottom:24px}
+  h1{margin:0 0 8px;font-size:25px;line-height:1.25;letter-spacing:-.4px}
+  .sub{margin:0;color:#959da7;font-size:14px;line-height:1.6}
+  .review{flex:0 0 auto;padding:7px 11px;border:1px solid #38404a;border-radius:999px;color:#b6bec8;font-size:12px;font-weight:650;letter-spacing:.2px}
+  .labels{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:12px}
+  .labels div{padding-left:18px;color:#9ca4ae;font-size:13px;font-weight:700;letter-spacing:.5px}
+  .labels .target{color:#e8edf2}
+  .theme-row{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:22px}
+  .panel{height:318px;border-radius:22px;padding:18px;display:flex;flex-direction:column;overflow:hidden}
+  .panel.dark{--bg:#1A1A1A;--muted:#303030;--text:#F2F2F2;--secondary:#9C9C9C;--accent:#F4F6F8;--on-accent:#171A1F;--danger:#FF8B95;--danger-soft:#3B1E24;background:var(--bg);border:1px solid #2b2b2b}
+  .panel.light{--bg:#F4F5F7;--muted:#EFF1F3;--text:#181B20;--secondary:#737B85;--accent:#232529;--on-accent:#FFFFFF;--danger:#B93A45;--danger-soft:#FCEAEC;background:var(--bg);border:1px solid #dfe3e8}
+  .panel-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;color:var(--text)}
+  .theme-name{font-size:15px;font-weight:720}
+  .token{font-size:11px;color:var(--secondary);font-variant-numeric:tabular-nums}
+  .execution{flex:1;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:0 6px;color:var(--secondary)}
+  .spinner{width:25px;height:25px;margin-bottom:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;opacity:.75;animation:spin 1.8s linear infinite}
+  .running-title{color:var(--text);font-size:15px;font-weight:650;margin-bottom:5px}
+  .running-copy{font-size:12px;line-height:1.5}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .dock{display:flex;align-items:flex-end;padding:8px 0 10px}
+  .compose{flex:1;min-width:0;padding:6px 8px;border-radius:27px;background:var(--muted)}
+  .composer-row{display:flex;align-items:center;gap:8px;min-height:44px}
+  .voice,.plus,.send,.stop{display:grid;place-items:center;flex:0 0 auto;border:0;padding:0}
+  .voice{width:38px;height:38px;border-radius:50%;background:transparent;color:var(--accent)}
+  .voice svg{width:19px;height:19px}
+  .placeholder{flex:1;min-width:0;padding:0 4px;color:var(--secondary);font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .draft{flex:1;min-width:0;padding:0 4px;color:var(--text);font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .plus{width:38px;height:38px;border-radius:50%;background:transparent;color:var(--secondary);font-size:26px;font-weight:500;line-height:1}
+  .send{width:38px;height:38px;border-radius:50%;background:var(--accent);color:var(--on-accent);font-size:22px;font-weight:650}
+  .stop{width:44px;height:44px;border-radius:50%}
+  .stop:before{content:"";display:block;width:13px;height:13px;border-radius:2px;background:currentColor}
+  .stop.current{margin-left:12px;border:1px solid var(--danger);background:var(--danger-soft);color:var(--danger)}
+  .stop.target{background:var(--accent);color:var(--on-accent)}
+  .caption{display:flex;align-items:center;gap:7px;min-height:24px;padding:10px 5px 0;color:var(--secondary);font-size:12px;line-height:1.5}
+  .caption .dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.65}
+  .state-toggle{align-self:flex-start;margin:8px 0 0 5px;padding:5px 9px;border:1px solid var(--secondary);border-radius:999px;background:transparent;color:var(--secondary);font:inherit;font-size:11px;cursor:pointer}
+  footer{display:flex;justify-content:space-between;gap:24px;color:#858e98;font-size:12px;line-height:1.6}
+  footer strong{color:#c8cfd6;font-weight:650}
+  @media(prefers-reduced-motion:reduce){.spinner{animation:none}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>会话停止按钮：从框外危险红，到框内中性操作</h1>
+    <p class="sub">Issue #105 · 仅比较输入区局部视觉与布局，不改变取消逻辑、权限或插话能力</p>
+  </div>
+  <span class="review">本地视觉评审 · 尚未落地</span>
+</header>
+<div class="labels"><div>当前实现</div><div class="target">目标方案 · 参考图样式</div></div>
+<section class="theme-row" aria-label="深色主题对比">
+  <article class="panel dark">
+    <div class="panel-head"><span class="theme-name">深色主题</span><span class="token">danger / dangerSoft</span></div>
+    <div class="execution"><span class="spinner"></span><span class="running-title">DSH 正在执行…</span><span class="running-copy">响应会自动刷新</span></div>
+    <div class="dock">
+      <div class="compose"><div class="composer-row">
+        <span class="voice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></span>
+        <span class="placeholder">发消息或按住说话…</span><span class="plus">＋</span>
+      </div></div><span class="stop current" aria-label="当前：框外红色停止"></span>
+    </div>
+    <div class="caption"><span class="dot"></span>停止键独立悬在框外，红色成为视觉焦点</div>
+  </article>
+  <article class="panel dark">
+    <div class="panel-head"><span class="theme-name">深色主题</span><span class="token">accent / onAccent</span></div>
+    <div class="execution"><span class="spinner"></span><span class="running-title">DSH 正在执行…</span><span class="running-copy">响应会自动刷新</span></div>
+    <div class="dock"><div class="compose"><div class="composer-row target-row">
+      <span class="voice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></span>
+      <span class="placeholder">发消息或按住说话…</span><span class="plus">＋</span><span class="send" hidden>↑</span><span class="stop target" aria-label="目标：框内中性停止"></span>
+    </div></div></div>
+    <button class="state-toggle" type="button" data-toggle-draft>切换为「有草稿：发送 + 停止」</button>
+    <div class="caption"><span class="dot"></span>浅色实底 + 深色方图标；与＋/发送同属框内操作区</div>
+  </article>
+</section>
+<section class="theme-row" aria-label="浅色主题对比">
+  <article class="panel light">
+    <div class="panel-head"><span class="theme-name">浅色主题</span><span class="token">danger / dangerSoft</span></div>
+    <div class="execution"><span class="spinner"></span><span class="running-title">DSH 正在执行…</span><span class="running-copy">响应会自动刷新</span></div>
+    <div class="dock">
+      <div class="compose"><div class="composer-row">
+        <span class="voice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></span>
+        <span class="placeholder">发消息或按住说话…</span><span class="plus">＋</span>
+      </div></div><span class="stop current" aria-label="当前：框外红色停止"></span>
+    </div>
+    <div class="caption"><span class="dot"></span>输入与停止分离，额外占用横向空间</div>
+  </article>
+  <article class="panel light">
+    <div class="panel-head"><span class="theme-name">浅色主题</span><span class="token">accent / onAccent</span></div>
+    <div class="execution"><span class="spinner"></span><span class="running-title">DSH 正在执行…</span><span class="running-copy">响应会自动刷新</span></div>
+    <div class="dock"><div class="compose"><div class="composer-row target-row">
+      <span class="voice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg></span>
+      <span class="placeholder">发消息或按住说话…</span><span class="plus">＋</span><span class="send" hidden>↑</span><span class="stop target" aria-label="目标：框内中性停止"></span>
+    </div></div></div>
+    <button class="state-toggle" type="button" data-toggle-draft>切换为「有草稿：发送 + 停止」</button>
+    <div class="caption"><span class="dot"></span>同一主题令牌自动反转；不硬编码截图颜色</div>
+  </article>
+</section>
+<footer>
+  <span><strong>保持不变：</strong>＋/发送与插话入口、44 × 44 热区、二次确认、忙碌防重入、录音态可触达。</span>
+  <span>设计概念图 · 未使用真实会话或设备信息</span>
+</footer>
+<script>
+  document.querySelectorAll('[data-toggle-draft]').forEach((button)=>{
+    button.addEventListener('click',()=>{
+      const panel=button.closest('.panel');
+      const row=panel.querySelector('.target-row');
+      const text=row.querySelector('.placeholder,.draft');
+      const plus=row.querySelector('.plus');
+      const send=row.querySelector('.send');
+      const drafting=send.hidden;
+      send.hidden=!drafting;
+      plus.hidden=drafting;
+      text.className=drafting?'draft':'placeholder';
+      text.textContent=drafting?'继续按当前方案执行':'发消息或按住说话…';
+      button.textContent=drafting?'切换为「无草稿：＋ + 停止」':'切换为「有草稿：发送 + 停止」';
+    });
+  });
+</script>
+</body>
+</html>

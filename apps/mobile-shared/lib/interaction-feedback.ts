@@ -18,9 +18,18 @@ export function remainingInteractionSeconds(expiresAt: string, now: number): num
   return Number.isFinite(deadline) ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 0;
 }
 
+export function formatInteractionDuration(seconds: number): string {
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  const remainingSeconds = seconds % 60;
+  if (hours > 0) return `${hours} 小时 ${minutes} 分 ${remainingSeconds} 秒`;
+  if (minutes > 0) return `${minutes} 分 ${remainingSeconds} 秒`;
+  return `${remainingSeconds} 秒`;
+}
+
 export function interactionPendingText(seconds: number): string {
   if (seconds === 0) return '此卡已到期，请在桌面查看后续状态';
-  return `剩余 ${seconds} 秒${seconds <= 10 ? ' · 即将到期' : ' · 可在手机或桌面处理'}`;
+  return `剩余 ${formatInteractionDuration(seconds)}${seconds <= 10 ? ' · 即将到期' : ' · 可在手机或桌面处理'}`;
 }
 
 export function interactionFeedbackText(feedback: InteractionFeedback): string {

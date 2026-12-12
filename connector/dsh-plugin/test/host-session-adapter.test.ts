@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HostSessionAdapter } from '../src/lib/host-session-adapter.js';
-import type { AttachmentWiring, PromptAttachmentAdmitterWiring } from '../src/lib/host-session-adapter.js';
+import type { AttachmentWiring, HostSessionAdapterOptions, PromptAttachmentAdmitterWiring } from '../src/lib/host-session-adapter.js';
+import { GeneratedExpertPresentation } from '../src/lib/generated-expert-presentation.js';
 import { WorkspacePolicy } from '../src/lib/workspace-policy.js';
 import type {
   LlmRuntime,
@@ -49,6 +50,7 @@ interface SetupOverrides {
   readonly attachments?: AttachmentWiring;
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
   readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
+  readonly expertDisplay?: HostSessionAdapterOptions['expertDisplay'];
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -116,6 +118,7 @@ function setup(overrides: SetupOverrides = {}) {
     ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
     ...(overrides.promptAttachments ? { promptAttachments: overrides.promptAttachments } : {}),
     ...(overrides.assertOrdinaryPromptAllowed ? { assertOrdinaryPromptAllowed: overrides.assertOrdinaryPromptAllowed } : {}),
+    ...(overrides.expertDisplay ? { expertDisplay: overrides.expertDisplay } : {}),
   });
   return { adapter, emitted, calls, controller, workspaces };
 }
@@ -439,6 +442,31 @@ test('list workspaceId filters the requested authorized subset', async () => {
 test('invalid follow cursors fail instead of becoming a null requestedCursor', async () => {
   const { adapter } = setup();
   await assert.rejects(adapter.follow({ sessionId: 's1', cursor: 'not-a-number' }), { code: 'invalid_request' });
+});
+
+test('transcript adds optional expert labels only to a leading command and preserves raw text', async () => {
+  const command = `/dshc-expert-quality-mentor-${'a'.repeat(12)}`;
+  const expertDisplay = new GeneratedExpertPresentation({
+    async presentation() { return { displayName: '质量导师', revision: 'b'.repeat(64) }; },
+    subscribe() { return () => {}; },
+  });
+  const records = [
+    { type: 'event' as const, event: { type: 'user/message', seq: 1, time: 1_000, data: { content: [{ type: 'text', text: `${command} 请审阅` }] } } },
+    { type: 'event' as const, event: { type: 'user/message', seq: 2, time: 2_000, data: { content: [{ type: 'text', text: `正文 ${command}` }] } } },
+    { type: 'event' as const, event: { type: 'user/message', seq: 3, time: 3_000, data: { content: [{ type: 'text', text: '/dshc-expert-invalid 正文' }] } } },
+  ];
+  const { adapter } = setup({
+    expertDisplay,
+    controller: { async events() { return { cursor: 3, records, hasMore: false }; } },
+  });
+  const result = await adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal: new AbortController().signal });
+  assert.equal(result.messages[0]?.text, `${command} 请审阅`);
+  assert.deepEqual(result.messages[0]?.expert, {
+    command, status: 'updated', displayName: '质量导师',
+  });
+  assert.equal(result.messages[1]?.expert, undefined);
+  assert.equal(result.messages[2]?.expert, undefined);
+  expertDisplay.dispose();
 });
 
 test('transcript keeps conversation text and folds tool calls into steps', async () => {

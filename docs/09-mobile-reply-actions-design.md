@@ -118,6 +118,8 @@
 
 已新增共享纯展示/控制组件，由两个壳注入图标、Clipboard、Modal 和提示能力。主线使用 `expo-clipboard` SDK 58；鸿蒙使用 `expo-clipboard@55.0.17` 与 `@expo-harmony/expo-clipboard@55.0.17-harmony.4`，通过 Autolinking 调用真实 `setStringAsync`。只写剪贴板，不申请读取权限。
 
+2026-12-06 根据真机截图复核，复制、点赞、点踩和空闲态朗读统一为同一套圆角线性图标，按裁剪后的实际宽高比显示；初版 20pt 经用户页面查看确认偏大，现调整为 16pt。36pt 按钮视觉框、4pt hitSlop 与 8pt 间距保持不变，避免图标缩小后改变原有 44pt 触控目标。
+
 ### 阶段 C：真实消息反馈
 
 以 DSH Session Log 为反馈唯一事实源，不在 Go Server 另建评价数据库或保存反馈结果：
