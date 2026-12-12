@@ -168,6 +168,14 @@ export type MobileAttachment = {
   preview?: string;
 };
 
+/** Optional Connector-owned display metadata; never inferred on the phone. */
+export type MobileExpertDisplay = {
+  /** Exact original leading token, retained in MobileMessage.text. */
+  command: string;
+  displayName?: string;
+  status: 'ready' | 'updated' | 'unavailable';
+};
+
 export type MobileMessage = {
   id: string;
   /** True only for a real persistent Host message.id, never a message-{seq} fallback. */
@@ -185,6 +193,8 @@ export type MobileMessage = {
   /** DSH turn ordinal; folds one turn into one card. */
   turn?: number;
   attachments?: MobileAttachment[];
+  /** Display-only metadata; missing or invalid values fall back to raw text. */
+  expert?: MobileExpertDisplay;
   /** Synthesized message that only carries a turn's delivered files. */
   delivery?: boolean;
   occurredAt: string;

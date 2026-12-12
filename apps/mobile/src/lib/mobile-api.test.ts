@@ -288,6 +288,25 @@ test('mobile transcript preserves the persistent Host message marker and fallbac
   assert.equal(transcript.messages[1]?.idPersistent, undefined);
 });
 
+test('mobile transcript preserves valid expert display metadata and ignores malformed optional fields', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const command = '/dshc-expert-quality-mentor-aaaaaaaaaaaa';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1', hasMore: false, active: false,
+    messages: [
+      { id: 'm1', seq: 1, role: 'user', text: `${command} 原文`, occurredAt: '2026-12-01T01:00:00.000Z',
+        expert: { command, displayName: '质量导师', status: 'ready' } },
+      { id: 'm2', seq: 2, role: 'user', text: '旧服务端原文', occurredAt: '2026-12-01T01:00:01.000Z', expert: { invalid: true } },
+    ],
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const transcript = await getMobileTranscript('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
+  assert.deepEqual(transcript.messages[0]?.expert, { command, displayName: '质量导师', status: 'ready' });
+  assert.equal(transcript.messages[0]?.text, `${command} 原文`);
+  assert.equal(transcript.messages[1]?.expert, undefined);
+  assert.equal(transcript.messages[1]?.text, '旧服务端原文');
+});
+
 test('mobile model catalog uses the granted query and parses nested reasoning metadata', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
