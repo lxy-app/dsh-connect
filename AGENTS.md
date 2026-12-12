@@ -27,6 +27,10 @@ prototype/                   独立 HTML 交互原型（产品 + 官网），不
 
 实现真实功能时不要改原型代替产品代码。详细说明优先查阅根目录及各组件的 `README.md`。
 
+## GitHub Issue 提交约定
+
+- 在本工作区中，用户要求提交 GitHub Issue 时，无论问题归属哪个组件或上游 DSH，目标仓库统一为 `lxy-app/dsh-connect`，无需再次询问目标仓库。
+
 ## 工具链与依赖
 
 - Go 版本以 `server/go.mod` 为准，当前为 **Go 1.26.0**。
