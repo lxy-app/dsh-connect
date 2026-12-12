@@ -27,7 +27,8 @@ test('Client registers private-command protection, frozen-request recovery and h
   assert.ok(registrations.includes('dsh-connect-expert-recovery'));
   assert.equal(registrations.includes('dsh-connect-expert-candidate-picker'), false);
   assert.ok(registrations.includes('dsh-connect-expert-warning'));
-  assert.equal(slots.get('conversation.input.left')?.id, 'dsh-connect-expert-warning');
+  // The historical warning is docked above the composer, never inside its 28px tool row.
+  assert.equal(slots.get('conversation.input.left')?.id, 'dsh-connect-generated-expert-picker');
   assert.equal(slots.has('conversation.input.overlay'), false);
   assert.equal(slots.get('conversation.input.dock')?.id, 'dsh-connect-approval');
 });

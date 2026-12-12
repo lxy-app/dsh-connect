@@ -345,7 +345,9 @@ async function createHarness(): Promise<Harness> {
     return fail('gateway/bad-request');
   };
   const scope = { bail: (target: unknown, event: string, request: unknown) => composer.bail(target, event, request) };
-  const shell = { state: { getSnapshot: () => composer.state() }, focus() {}, get draftSnapshot() { return composer.snapshot(); } };
+  const shell = { state: { getSnapshot: () => composer.state() }, focus() {},
+    get draftSnapshot() { return composer.snapshot(); },
+    notify(_level: 'info' | 'error', text: string) { composer.notices.push(text); } };
   const ctx = {
     effect: (register: () => unknown) => { register(); },
     inputTriggers: { registerSource: (item: TriggerSource) => { sources.push(item); return () => {}; } },
@@ -445,6 +447,9 @@ test('a draft with a PNG screenshot and a file can select, switch and remove an 
   assert.deepEqual(harness.composer.occurrences().map((occurrence) => [occurrence.source, occurrence.ref]),
     [[EXPERT_SOURCE, `quality-mentor@${REVISIONS['quality-mentor']}`]]);
   assert.equal(harness.composer.occurrences()[0]?.offset, 0);
+  assert.deepEqual(harness.render().filter((element) => element.type === 'small'), [],
+    'the inserted chip is the confirmation; no hint text may enter the tool row');
+  assert.deepEqual(harness.composer.notices, [], 'insertion does not raise a notice');
 
   await choose(harness, 'data-analyst');
   assert.deepEqual(attachmentIds(harness), before, 'switching must not copy, lose or reorder attachments');
@@ -522,15 +527,15 @@ test('a changed or unavailable expert keeps the draft and attachments, sends not
   }
 });
 
-test('references, another command, quotes and a busy composer each report their own reason; attachments never do', async () => {
+test('references, another command, quotes and a busy composer each report their own reason through the composer toast', async () => {
   const blocked = async (prepare: (harness: Harness) => void, expected: string): Promise<void> => {
     const harness = await createHarness();
     harness.composer.attachments = [screenshot()];
     prepare(harness);
     await harness.click(trigger);
-    const alerts = harness.render().filter((element) => element.type === 'small' && element.props.role === 'alert')
-      .flatMap((element) => element.props.children ?? []);
-    assert.deepEqual(alerts, [expected]);
+    assert.deepEqual(harness.composer.notices, [expected], 'a refusal rides the Host toast, not the tool row');
+    assert.deepEqual(harness.render().filter((element) => element.type === 'small'), [],
+      'the tool row must stay free of inline hint text');
     assert.equal(harness.composer.occurrences().some((occurrence) => occurrence.source === EXPERT_SOURCE), false,
       'a blocked draft must not gain a chip');
     assert.deepEqual(harness.calls.map((call) => call.endpoint), [], 'a blocked draft must not reach the Host');
@@ -548,7 +553,8 @@ test('references, another command, quotes and a busy composer each report their 
   const allowed = await createHarness();
   allowed.composer.attachments = [screenshot(), notes()];
   await allowed.click(trigger);
-  assert.deepEqual(allowed.render().filter((element) => element.type === 'small' && element.props.role === 'alert'), []);
+  assert.deepEqual(allowed.render().filter((element) => element.type === 'small'), []);
+  assert.deepEqual(allowed.composer.notices, [], 'no refusal exists to report');
 });
 
 test('the dock explains a model-boundary refusal and retires it on dismissal', async () => {
