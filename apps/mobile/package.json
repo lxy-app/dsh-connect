@@ -1,6 +1,6 @@
 {
   "name": "@dsh-connect/mobile",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "description": "DSH Connect mobile app for iOS and Android, built with Expo and React Native.",
   "private": true,
   "license": "AGPL-3.0-only",
