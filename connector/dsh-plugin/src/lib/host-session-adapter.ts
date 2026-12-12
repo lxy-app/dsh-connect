@@ -69,6 +69,7 @@ import type { AttachmentByteDownloader } from './prompt-attachments.js';
 import { protocolError } from './request-cache.js';
 import { queuePage } from './session-queue.js';
 import { fitTranscriptBudget } from './transcript-budget.js';
+import type { TranscriptExpertDisplay } from './generated-expert-presentation.js';
 import { SessionListPager } from './session-list-pager.js';
 import type { SessionListPage } from './session-list-pager.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
@@ -114,6 +115,8 @@ export interface TranscriptMessage {
   /** DSH turn ordinal so the App can fold one turn into one card. */
   readonly turn?: number;
   readonly attachments?: readonly TranscriptAttachment[];
+  /** Optional display-only expert projection; text always retains the raw command. */
+  readonly expert?: TranscriptExpertDisplay;
   readonly delivery?: boolean;
   readonly occurredAt: string;
 }
@@ -230,6 +233,10 @@ export interface HostSessionAdapterOptions {
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
   /** Optional retired Expert guard; called under the per-Session prompt lock before Host admission. */
   readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
+  /** Read-only generated-expert labels; display failures never block a transcript. */
+  readonly expertDisplay?: {
+    project(text: string): Promise<TranscriptExpertDisplay | undefined>;
+  };
 }
 
 /** Byte plumbing the Connector runtime supplies; the adapter owns the policy. */
@@ -272,6 +279,7 @@ export class HostSessionAdapter {
   readonly #attachmentFetcher: AttachmentFetcher | undefined;
   readonly #promptAttachments: PromptAttachmentAdmitter | undefined;
   readonly #assertOrdinaryPromptAllowed: HostSessionAdapterOptions['assertOrdinaryPromptAllowed'];
+  readonly #expertDisplay: HostSessionAdapterOptions['expertDisplay'];
   #sessions = new Map<string, string>();
   readonly #follows = new Map<string, FollowSubscription>();
   readonly #sessionOperations = new Map<string, Promise<void>>();
@@ -290,6 +298,7 @@ export class HostSessionAdapter {
     attachments,
     promptAttachments,
     assertOrdinaryPromptAllowed,
+    expertDisplay,
   }: HostSessionAdapterOptions) {
     this.#controller = controller;
     this.#llm = llm;
@@ -305,6 +314,7 @@ export class HostSessionAdapter {
       ? undefined
       : new PromptAttachmentAdmitter({ uploads: promptAttachments.uploads, download: promptAttachments.downloads });
     this.#assertOrdinaryPromptAllowed = assertOrdinaryPromptAllowed;
+    this.#expertDisplay = expertDisplay;
     if (attachments) {
       this.#attachmentIndex = attachments.index ?? new AttachmentIndex();
       this.#attachmentFetcher = new AttachmentFetcher({
@@ -497,6 +507,9 @@ export class HostSessionAdapter {
         : [];
       if (!text && messageAttachments.length === 0) continue;
       const persistentId = typeof payload.id === 'string' && payload.id ? payload.id : undefined;
+      const expert = event.type === 'user/message' && this.#expertDisplay
+        ? await this.#expertDisplay.project(text).catch(() => undefined)
+        : undefined;
       const message: TranscriptMessage = {
         // Keep the historical display fallback; only a real Host id gains the marker.
         id: persistentId ?? `message-${seq}`,
@@ -505,6 +518,7 @@ export class HostSessionAdapter {
         role: event.type === 'user/message' ? 'user' : 'assistant',
         text,
         ...(messageAttachments.length > 0 ? { attachments: messageAttachments } : {}),
+        ...(expert === undefined ? {} : { expert }),
         // A user message is recorded before its own turn/start, so the current
         // ordinal still belongs to the previous turn; only steps and replies
         // carry a turn number.

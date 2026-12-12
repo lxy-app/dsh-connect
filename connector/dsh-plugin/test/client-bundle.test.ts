@@ -23,7 +23,7 @@ test('generated expert dialog inserts a short semantic chip with revision-bound 
   assert.match(client, /newExpertSelected: '专家 · \{name\}'/);
   assert.doesNotMatch(client, /newExpertButton: '＋ 专家（本条）'/);
   assert.match(chooser, /inputActions\.persistDraft\(\)/);
-  assert.match(client, /return `\/dshc-expert-\$\{name\}-\$\{revision\.slice\(0, 12\)\}`/);
+  assert.match(client, /return `\/dshc-expert-\$\{name\}-\$\{revision\.slice\(0, 12\)\} `/);
   assert.match(client, /clipboardText\(\) \{ return GENERATED_EXPERT_SENTINEL; \}/);
   assert.doesNotMatch(chooser, /inputActions\.insertText\(|h\('select'/);
   assert.doesNotMatch(chooser, /inputActions\.submit\(|expert\.session\.prompt|onClick: .*send/);

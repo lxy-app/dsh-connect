@@ -23,6 +23,7 @@ import { ExpertCreationFiles } from './lib/expert-creation-files.js';
 import { ExpertGenerationJobs, type GenerationServices } from './lib/expert-generation-jobs.js';
 import { GeneratedExpertSkillProvider, generatedExpertSkillName, type GeneratedExpertSkillControl } from './lib/generated-expert-skill-provider.js';
 import { generatedExpertPromptVerdict, type GeneratedExpertRejection } from './lib/generated-expert-prompt-guard.js';
+import { GeneratedExpertPresentation } from './lib/generated-expert-presentation.js';
 
 export const name = 'dsh-connect-connector';
 export const inject = [
@@ -136,6 +137,7 @@ const INVOCATION_CHECK_CODES = new Set(['invalid_request', 'expert_changed', 'ex
 
 const EXPERT_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const EXPERT_REVISION = /^[a-f0-9]{64}$/;
+const EXPERT_REVISION_PREFIX = /^[a-f0-9]{12}$/;
 
 function invocationSessionId(value: unknown): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 200) {
@@ -167,6 +169,8 @@ export function apply(ctx: HostContext): void {
   const logger = ctx.logger ?? console;
   const expertRuntime = new ExpertRuntime(ctx, ctx.workspaceRegistry);
   const creationFiles = new ExpertCreationFiles(join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-connect', 'generated-experts'));
+  const expertPresentation = new GeneratedExpertPresentation(creationFiles);
+  ctx.effect(() => expertPresentation.dispose(), 'dsh-connect: release generated expert presentation cache');
   // Latest model-boundary refusal per Session; the browser dock reads it to explain a blocked expert message.
   const invocationRejections = new Map<string, { readonly reason: GeneratedExpertRejection; readonly at: number }>();
   const rememberRejection = (sessionId: string, reason: GeneratedExpertRejection): void => {
@@ -221,6 +225,7 @@ export function apply(ctx: HostContext): void {
       connectorVersion: VERSION,
       logger,
       experts: expertRuntime,
+      expertPresentation,
     });
     return runtime;
   };
@@ -472,6 +477,14 @@ export function apply(ctx: HostContext): void {
             const saved = await creationFiles.create(input.pluginJson, input.agentMd);
             return success({ name: saved.name, displayName: saved.displayName,
               description: saved.description, profession: saved.profession });
+          }
+          case 'expert.presentation.get': {
+            const input = creationPayload(payload, ['name', 'revision']);
+            if (typeof input.name !== 'string' || input.name.length > 64 || !EXPERT_NAME.test(input.name)
+              || typeof input.revision !== 'string' || !EXPERT_REVISION_PREFIX.test(input.revision)) {
+              throw protocolError('invalid_request', 'Valid expert name and revision prefix required');
+            }
+            return success(await expertPresentation.display(input.name, input.revision));
           }
           case 'expert.creation.get': {
             const input = creationPayload(payload, ['name']);

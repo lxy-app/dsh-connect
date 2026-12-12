@@ -479,7 +479,8 @@ test('native Send submits text, both attachments and the exact expert revision a
   assert.deepEqual(prompt?.content.map((part) => [part.type, part.attachment?.name, part.attachment?.attachmentId]), [
     ['image', 'shot.png', 'att-png'], ['file', 'notes.txt', 'att-file'], ['text', undefined, undefined],
   ]);
-  assert.equal(prompt?.content.at(-1)?.text, `/dshc-expert-quality-mentor-${'a'.repeat(12)} 请分析这张截图和这份文件`);
+  // The codec guarantees one boundary and the editor's existing separator is preserved.
+  assert.equal(prompt?.content.at(-1)?.text, `/dshc-expert-quality-mentor-${'a'.repeat(12)}  请分析这张截图和这份文件`);
   assert.equal(JSON.stringify(harness.calls.filter((call) => call.endpoint === 'expert.invocation.check').map((call) => call.payload)),
     JSON.stringify([{ name: 'quality-mentor', revision: REVISIONS['quality-mentor'] }]));
 
@@ -487,6 +488,25 @@ test('native Send submits text, both attachments and the exact expert revision a
   const injected = { role: 'user', source: { kind: 'skill-invocation', name: 'dshc-expert-quality-mentor-aaaaaaaaaaaa' } };
   assert.deepEqual(await generatedExpertPromptVerdict([message, injected], async () => ({ provider: 'dsh-connect-generated-experts' })),
     { allowed: true, invoked: 'dshc-expert-quality-mentor-aaaaaaaaaaaa' });
+});
+
+test('deleting the editable chip separator cannot fuse the expert token with Chinese prompt text', async () => {
+  const harness = await createHarness();
+  const promptText = '解决问题： https://github.com/lxy-app/dsh-connect/issues/117';
+  harness.composer.segments = [{ kind: 'text', text: promptText }];
+  await choose(harness, 'quality-mentor');
+
+  assert.equal(harness.composer.insertText('', { start: 1, end: 2, draftRev: harness.composer.draftRev }), true);
+  assert.equal(harness.composer.clipboard(), `${SENTINEL}${promptText}`);
+  assert.equal(await harness.composer.submit(harness.sources), 'sent');
+
+  const [prompt] = harness.composer.prompts;
+  const name = `dshc-expert-quality-mentor-${'a'.repeat(12)}`;
+  assert.equal(prompt?.content.at(-1)?.text, `/${name} ${promptText}`);
+  const message = { role: 'user', source: { kind: 'user' }, content: prompt?.content };
+  const injected = { role: 'user', source: { kind: 'skill-invocation', name } };
+  assert.deepEqual(await generatedExpertPromptVerdict([message, injected], async () => ({ provider: 'dsh-connect-generated-experts' })),
+    { allowed: true, invoked: name });
 });
 
 test('an attachment-only draft sends the bare expert gesture with its attachments and stays valid at the model boundary', async () => {

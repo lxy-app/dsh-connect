@@ -16,6 +16,7 @@ import { ConnectorTransport } from './transport.js';
 import { WorkspacePolicy } from './workspace-policy.js';
 import type { ExpertRuntime } from './experts/runtime.js';
 import { ExpertConnectorCommands } from './experts/connector.js';
+import type { GeneratedExpertPresentation } from './generated-expert-presentation.js';
 
 export interface ConnectorRuntimeOptions {
   readonly ctx: RuntimeHostContext;
@@ -24,6 +25,7 @@ export interface ConnectorRuntimeOptions {
   readonly connectorVersion: string;
   readonly logger?: Logger;
   readonly experts?: ExpertRuntime;
+  readonly expertPresentation?: GeneratedExpertPresentation;
 }
 
 /** Composes pairing, Host adaptation and the single outbound connection. */
@@ -33,6 +35,7 @@ export class ConnectorRuntime extends EventEmitter {
   readonly #logger: Logger;
   readonly #serverUrl: string;
   readonly #experts: ExpertRuntime | undefined;
+  readonly #expertPresentation: GeneratedExpertPresentation | undefined;
   readonly #transport: ConnectorTransport;
   readonly #pairing: PairingController;
   readonly #policy = new WorkspacePolicy();
@@ -46,13 +49,14 @@ export class ConnectorRuntime extends EventEmitter {
     timer: NodeJS.Timeout;
   }>();
 
-  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, experts }: ConnectorRuntimeOptions) {
+  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, experts, expertPresentation }: ConnectorRuntimeOptions) {
     super();
     this.#ctx = ctx;
     this.#store = store;
     this.#logger = logger;
     this.#serverUrl = serverUrl;
     this.#experts = experts;
+    this.#expertPresentation = expertPresentation;
     this.#transport = new ConnectorTransport({
       serverUrl,
       getDeviceToken: () => store.get('deviceToken'),
@@ -345,6 +349,7 @@ export class ConnectorRuntime extends EventEmitter {
       },
       ...(this.#experts ? { assertOrdinaryPromptAllowed: (sessionId: string, workspaceId: string, signal: AbortSignal) =>
         this.#experts!.assertOrdinaryPromptAllowed(sessionId, workspaceId, signal) } : {}),
+      ...(this.#expertPresentation ? { expertDisplay: this.#expertPresentation } : {}),
     });
     this.#interactions = new InteractionBridge({
       ctx: this.#ctx,

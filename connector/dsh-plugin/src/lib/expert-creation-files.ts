@@ -28,8 +28,7 @@ function nonempty(value: unknown, key: string, maximum: number): string {
   return value.trim();
 }
 
-/** Validate an untrusted AI candidate or an Owner-edited preview; never trust its extra fields. */
-export function parseCreatedExpert(pluginJson: unknown, agentMd: unknown): CreatedExpert {
+function parseCreatedExpertMetadata(pluginJson: unknown): Omit<CreatedExpert, 'agentMd'> {
   if (typeof pluginJson !== 'string' || Buffer.byteLength(pluginJson, 'utf8') > MAX_METADATA) {
     throw protocolError('payload_too_large', 'Expert metadata exceeds 16 KiB');
   }
@@ -44,14 +43,22 @@ export function parseCreatedExpert(pluginJson: unknown, agentMd: unknown): Creat
   if (meta.expertType !== 'agent' || typeof meta.name !== 'string' || meta.name.length > 64 || !NAME.test(meta.name)) {
     throw protocolError('invalid_request', 'Expert must have a safe single-agent name');
   }
-  const displayName = nonempty(meta.displayName, 'displayName', 128);
-  const description = nonempty(meta.description, 'description', 4096);
-  const profession = nonempty(meta.profession, 'profession', 128);
+  return {
+    name: meta.name,
+    displayName: nonempty(meta.displayName, 'displayName', 128),
+    description: nonempty(meta.description, 'description', 4096),
+    profession: nonempty(meta.profession, 'profession', 128),
+  };
+}
+
+/** Validate an untrusted AI candidate or an Owner-edited preview; never trust its extra fields. */
+export function parseCreatedExpert(pluginJson: unknown, agentMd: unknown): CreatedExpert {
+  const value = parseCreatedExpertMetadata(pluginJson);
   if (typeof agentMd !== 'string' || Buffer.byteLength(agentMd, 'utf8') > MAX_AGENT_MD) {
     throw protocolError('payload_too_large', 'Expert role text exceeds 64 KiB');
   }
   const role = nonempty(agentMd, 'agentMd', MAX_AGENT_MD);
-  return { name: meta.name, displayName, description, profession, agentMd: role };
+  return { ...value, agentMd: role };
 }
 
 function metadata(value: CreatedExpert): string {
@@ -155,6 +162,36 @@ export class ExpertCreationFiles {
       result.push({ name, displayName: parsed.displayName, description: parsed.description, profession: parsed.profession });
     }
     return result;
+  }
+
+  /** Display-only metadata lookup: role text is deliberately never read. */
+  async presentation(name: string): Promise<{ displayName: string; revision: string }> {
+    if (!NAME.test(name) || name.length > 64) throw protocolError('invalid_request', 'Invalid expert name');
+    const rootStat = await lstat(this.root);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw protocolError('invalid_request', 'Expert root must be a real directory');
+    const directory = join(this.root, name);
+    const stat = await lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw protocolError('invalid_request', 'Expert directory is invalid');
+    const markerPath = join(directory, '.complete');
+    const metaDir = join(directory, '.codebuddy-plugin');
+    const roleDir = join(directory, 'agents');
+    const rolePath = join(roleDir, 'agent.md');
+    const [marker, metaDirStat, roleDirStat, roleStat] = await Promise.all([
+      lstat(markerPath), lstat(metaDir), lstat(roleDir), lstat(rolePath),
+    ]);
+    if (!marker.isFile() || marker.isSymbolicLink() || !metaDirStat.isDirectory() || metaDirStat.isSymbolicLink()
+      || !roleDirStat.isDirectory() || roleDirStat.isSymbolicLink() || !roleStat.isFile() || roleStat.isSymbolicLink()) {
+      throw protocolError('invalid_request', 'Expert presentation is incomplete');
+    }
+    const [meta, storedRevision] = await Promise.all([
+      readSafeFile(join(metaDir, 'plugin.json'), MAX_METADATA),
+      readSafeFile(markerPath, 64),
+    ]);
+    const parsed = parseCreatedExpertMetadata(meta);
+    if (parsed.name !== name || !/^[a-f0-9]{64}$/.test(storedRevision)) {
+      throw protocolError('invalid_request', 'Expert presentation identity mismatch');
+    }
+    return { displayName: parsed.displayName, revision: storedRevision };
   }
 
   async detail(name: string): Promise<{ pluginJson: string; agentMd: string; revision: string }> {

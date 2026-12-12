@@ -27,6 +27,7 @@ import type { UnknownRecord } from '../src/types.js';
 import { isRecord } from '../src/types.js';
 import { FileStateStore } from '../src/lib/file-state-store.js';
 import { ConnectorRuntime } from '../src/lib/runtime.js';
+import { GeneratedExpertPresentation } from '../src/lib/generated-expert-presentation.js';
 
 const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const root = resolve(pluginDir, '../..');
@@ -127,6 +128,10 @@ async function main(): Promise<void> {
       serverUrl,
       connectorVersion: '0.1.0-e2e',
       logger: { warn(...args: unknown[]) { serverLog.push(`connector: ${args.join(' ')}\n`); } },
+      expertPresentation: new GeneratedExpertPresentation({
+        async presentation() { return { displayName: 'E2E 质量导师', revision: 'a'.repeat(64) }; },
+        subscribe() { return () => {}; },
+      }),
     });
 
     const challenge = await runtime.pairing.startPairing({ pairingCode: pairing.code, deviceName: 'E2E Desktop' });
@@ -413,6 +418,8 @@ async function main(): Promise<void> {
     const mobileTranscript = await mobileRequest<{
       readonly messages: readonly {
         readonly role: string;
+        readonly text: string;
+        readonly expert?: { readonly command: string; readonly displayName?: string; readonly status: string };
         readonly attachments?: readonly { readonly attachmentId: string; readonly state: string; readonly name: string }[];
       }[];
       readonly turnEndSeq?: number;
@@ -420,6 +427,11 @@ async function main(): Promise<void> {
       `/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${deviceId}&workspaceId=ws-1`, phone.accessToken,
     );
     assert.deepEqual(mobileTranscript.messages.map((message) => message.role), ['user', 'assistant']);
+    assert.equal(mobileTranscript.messages[0]?.text, '/dshc-expert-quality-mentor-aaaaaaaaaaaa existing question');
+    assert.deepEqual(mobileTranscript.messages[0]?.expert, {
+      command: '/dshc-expert-quality-mentor-aaaaaaaaaaaa', displayName: 'E2E 质量导师', status: 'ready',
+    });
+    assert.equal(mobileTranscript.messages[1]?.expert, undefined);
     assert.equal(mobileTranscript.turnEndSeq, 5);
     const declared = mobileTranscript.messages[1]?.attachments?.[0];
     assert.equal(declared?.name, 'diagram.png');
@@ -707,6 +719,7 @@ async function main(): Promise<void> {
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
+      'generated expert display projection preserves raw mobile transcript text',
         'mobile feedback list/put/delete + process replay + cache-loss CAS/absent retry + forbidden + conflict + missing Host capability',
         'phone image/file upload → Connector download → Host receipts → attachment-only prompt',
         'present attachment → Host bytes → upload → mobile download + attachment.ready',
@@ -1039,7 +1052,7 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
           return {
             cursor: 5,
             records: [
-              { type: 'event' as const, event: { type: 'user/message', seq: 1, time: 1_000, data: { id: 'e2e-user', role: 'user', content: [{ type: 'text', text: 'existing question' }] } } },
+              { type: 'event' as const, event: { type: 'user/message', seq: 1, time: 1_000, data: { id: 'e2e-user', role: 'user', content: [{ type: 'text', text: '/dshc-expert-quality-mentor-aaaaaaaaaaaa existing question' }] } } },
               { type: 'event' as const, event: { type: 'turn/start', seq: 2, time: 1_500, data: { turn: 1 } } },
               { type: 'event' as const, event: { type: 'deliverables/presented', seq: 3, time: 1_750, data: { turn: 1, callId: 'present-1', files: [{ path: attachmentPath, description: 'E2E diagram' }] } } },
               { type: 'event' as const, event: { type: 'assistant/message', seq: 4, time: 2_000, data: { message: { id: 'e2e-assistant', content: [{ type: 'text', text: 'existing answer' }] } } } },
