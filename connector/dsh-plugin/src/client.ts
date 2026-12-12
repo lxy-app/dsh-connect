@@ -34,6 +34,26 @@ interface LocalAssetInventory {
   readonly discovery: { readonly skills: string; readonly mcp: string };
   readonly truncated: boolean;
 }
+interface CreationModelChoice {
+  readonly provider: string;
+  readonly model: string;
+  readonly reasoningEffort?: string;
+}
+interface CreationModelOption extends CreationModelChoice {
+  readonly providerName: string;
+  readonly modelName: string;
+  readonly available: boolean;
+}
+interface CreationModelCatalog {
+  readonly default: CreationModelChoice;
+  readonly options: readonly CreationModelOption[];
+  readonly unavailableProviders: readonly { readonly id: string; readonly name: string }[];
+}
+interface ExpertCreationError {
+  readonly message: string;
+  readonly code?: string;
+  readonly detail?: string;
+}
 interface RpcSuccess<T = unknown> {
   readonly ok: true;
   readonly value: T;
@@ -168,6 +188,16 @@ window.__ModuleLoader__.load({
       ['read', 'read'], ['prompt', 'prompt'], ['approve', 'approve'], ['cancel', 'cancelRun'],
     ];
     const scopeLabel = (t: Translate, scope: ConnectorScope): string => t(scope === 'cancel' ? 'cancelRun' : scope);
+    const creationModelKey = (choice: CreationModelChoice): string => JSON.stringify([choice.provider, choice.model]);
+    const CREATION_ERROR_CODES = ['invalid_request', 'invalid_draft', 'invalid_response', 'model_unavailable', 'payload_too_large', 'timeout',
+      'cancelled', 'outcome_unknown', 'request_in_flight', 'idempotency_conflict', 'method_not_supported', 'not_found', 'generation_failed'];
+    const creationErrorCode = (reason: unknown): string => typeof reason === 'object' && reason !== null
+      && 'code' in reason && typeof reason.code === 'string' && CREATION_ERROR_CODES.includes(reason.code) ? reason.code : 'generation_failed';
+    const creationFailureMessage = (t: Translate, code: string): string => {
+      const key = CREATION_ERROR_CODES.includes(code) ? `creationError_${code}` : 'creationError_generation_failed';
+      return `${t('creationRetry')}\n${t(key)}`;
+    };
+    const creationUnknownMessage = (t: Translate): string => `${t('creationStatusPending')}\n${t('creationError_outcome_unknown')}`;
 
     // Private alias, scoped to this Client source; never register it in the Host command catalog.
     const SOURCE = 'dsh-connect-private-expert';
@@ -486,9 +516,20 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: '全局层已读取', assetDiscoveryIncomplete: '全局层读取未完成', assetDiscoveryUnavailable: '暂无法读取', assetDiscoveryGlobal: '仅全局管理器',
         assetPartial: '盘点范围有限：Skill {skills}，MCP {mcp}。状态是本机观察，不是工具授权。', assetTruncated: '条目超过 200 项，只显示前 200 项；筛选为空也可能是被截断。',
         assetNone: '先选择一个工作区以盘点本机资产。', assetLoading: '正在盘点本机资产…',
-        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertEmpty: '还没有可用的本机专家；请先到 AI 资产创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到 AI 资产核对。', newExpertOnlyBlank: '可保留已有纯文本；有附件、引用或其他命令时请先移除，再选择专家。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertInserted: '已插入本条专家指令；请核对后使用原生发送。它不持续切换会话身份。', newExpertRisk: '仅对当前消息生效；插件完全缺席时 / 指令可能按普通文本发送。若发送已被接受后才发现专家失效，模型请求虽会拒绝，原草稿仍可能丢失。', creationIntro: '输入专家需求，交由当前 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
-        creationDescription: '专家需求描述', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
-        creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。', creationModel: '本次生成模型：{model}', creationModelUnavailable: '无法读取当前 DSH 模型，暂不能生成。', creationDiscard: '将覆盖当前未保存的专家预览，继续吗？', creationStatusPending: '无法确认生成进度；原请求仍保留，请稍后重试查询，勿新建任务。', creationCheckAgain: '重新查询生成结果', creationAbandon: '停止跟踪原请求（任务可能继续运行）', creationAbandonConfirm: '原生成任务可能仍在模型侧执行并产生费用。停止跟踪后若重新生成，可能再次计费。确定吗？',
+        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertOnlyBlank: '可保留已有纯文本；有附件、引用或其他命令时请先移除，再选择专家。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertInserted: '已插入本条专家指令；请核对后使用原生发送。它不持续切换会话身份。', newExpertRisk: '仅对当前消息生效；插件完全缺席时 / 指令可能按普通文本发送。若发送已被接受后才发现专家失效，模型请求虽会拒绝，原草稿仍可能丢失。', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
+        creationDescription: '专家需求描述', creationDescriptionTooLarge: '需求描述超过 4096 字节，请精简后再生成；当前内容仍保留。', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
+        creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。',
+        creationModel: '生成模型', creationModelLoading: '正在读取可用模型…', creationModelRetry: '重试读取模型', creationModelUnavailable: '无法读取当前 DSH 可用模型，暂不能生成。请检查模型配置后点击“重试读取模型”，当前描述会保留。', creationModelEmpty: '当前 DSH 没有可用于生成的模型。请先配置并启用模型，再点击“重试读取模型”；当前描述会保留。', creationModelSelected: '本次请求使用：{model}', creationModelOptionUnavailable: '当前不可用', creationModelPartial: '部分模型提供方读取失败：{providers}。当前仅列出已成功读取的模型。',
+        creationTechnicalDetails: '技术详情', creationError_invalid_request: '本次生成请求未通过校验。请核对需求描述、输入长度和所选模型能力；修改后明确重试。',
+        creationError_invalid_draft: '模型已返回内容，但专家元数据 JSON 或字段校验未通过。请查看技术详情，明确重试；若仍失败，请切换模型。',
+        creationError_invalid_response: '模型没有返回完整、有效的专家草稿。可明确重试；若仍失败，请切换模型。', creationError_model_unavailable: '当前所选模型已不可用。请重新选择可用模型后再生成。',
+        creationError_payload_too_large: '需求描述或模型返回内容超出大小限制。请精简描述后重试，或切换模型。', creationError_timeout: '本次生成超时，任务已结束。可稍后重试，或切换响应更稳定的模型。',
+        creationError_cancelled: '本次生成已停止，没有可保存的草稿。核对描述后可重新生成。', creationError_outcome_unknown: '无法确认原生成请求的结果。请勿直接新建任务；先重新查询原请求，必要时再停止跟踪。',
+        creationError_request_in_flight: '当前生成任务过多。请等待已有任务结束后再试，不要连续重复提交。', creationError_idempotency_conflict: '原请求标识已对应不同内容。请刷新页面核对原任务，不要覆盖或盲目重发。',
+        creationError_method_not_supported: '当前 DSH 环境不支持专家生成。请检查 Connector 与 DSH 版本及模型服务配置。', creationError_generation_failed: '模型服务或生成流程发生未分类错误。请检查所选模型是否可用，稍后重试；持续失败时请复制技术详情反馈。',
+        creationError_status_unavailable: '暂时无法查询原任务状态，已暂停自动查询。请点击“重新查询生成结果”，不要新建任务。',
+        creationExistingSessionUnknown: '原请求已关联到既有 DSH 会话，无法在这里自动恢复结果。请在 DSH 会话历史中人工核对，不要新建任务；核对后可明确停止跟踪，停止跟踪不会取消模型侧任务。',
+        creationDiscard: '将覆盖当前未保存的专家预览，继续吗？', creationStatusPending: '无法确认生成进度；原请求仍保留，请稍后重试查询，勿新建任务。', creationCheckAgain: '重新查询生成结果', creationAbandon: '停止跟踪原请求（任务可能继续运行）', creationAbandonConfirm: '原生成任务可能仍在模型侧执行并产生费用。停止跟踪后若重新生成，可能再次计费。确定吗？',
         expertSessionWarning: '历史专家状态可能仍作用于后续普通发送。插件完全缺席或浏览器 Client 半加载时可能误发；后续已选角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话。旧请求请在下方恢复区核对原稿，勿盲目重发。',
         expertStatusUnavailable: '无法确认此会话专家状态。插件完全缺席或浏览器 Client 半加载时可能误发；后续角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话；先核对下方旧请求恢复区。',
         expertUncertainBackup: '存在无法读取的请求备份；已停止本会话专家提交，请人工检查。', expertFrozenBackup: '原请求 {id} 未确定；请勿重复发送。下方保留原始纯文本供复制；人工核对后重发，不会自动恢复。', expertReconcile: '对账', expertReconciling: '正在对账…', expertRecoveryTitle: '旧专家请求备份（仅供核对）', expertStatusChecking: '正在核对旧专家状态；核对前请勿向旧会话发送，如需普通助手请新建会话。', expertBackupLabel: '原始纯文本备份 {id}',
@@ -545,9 +586,20 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: 'global layer read', assetDiscoveryIncomplete: 'global layer incomplete', assetDiscoveryUnavailable: 'unavailable', assetDiscoveryGlobal: 'global manager only',
         assetPartial: 'Limited discovery: skills {skills}, MCP {mcp}. Local status does not grant tool access.', assetTruncated: 'Showing only the first 200 entries; a filter may appear empty because of truncation.',
         assetNone: 'Select a workspace to inspect assets on this device.', assetLoading: 'Inspecting local assets…',
-        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertEmpty: 'No local expert is ready; create one in AI assets first.', newExpertUnavailable: '{count} local expert entries are unavailable; check AI assets.', newExpertOnlyBlank: 'Plain text stays in the draft. Remove attachments, references or another command before choosing an expert.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertInserted: 'Inserted a one-message expert command. Review it and use native Send. This does not switch the session role.', newExpertRisk: 'Applies only to this message. With the plugin entirely absent, an unavailable / command may be sent as ordinary text. If withdrawal is detected only after Host admission, the model request is denied but the draft may already be cleared.', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the configured model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
-        creationDescription: 'Expert description', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
-        creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.', creationModel: 'Model for this request: {model}', creationModelUnavailable: 'Cannot read the current DSH model; generation is unavailable.', creationDiscard: 'Replace your unsaved expert preview?', creationStatusPending: 'Generation status is unconfirmed. Keep the original request and query again; do not start a new one.', creationCheckAgain: 'Check generation again', creationAbandon: 'Stop tracking original request (it may keep running)', creationAbandonConfirm: 'The original generation may still run and incur charges. A new generation may charge again. Stop tracking?',
+        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertOnlyBlank: 'Plain text stays in the draft. Remove attachments, references or another command before choosing an expert.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertInserted: 'Inserted a one-message expert command. Review it and use native Send. This does not switch the session role.', newExpertRisk: 'Applies only to this message. With the plugin entirely absent, an unavailable / command may be sent as ordinary text. If withdrawal is detected only after Host admission, the model request is denied but the draft may already be cleared.', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
+        creationDescription: 'Expert description', creationDescriptionTooLarge: 'The description exceeds 4096 bytes. Shorten it before generating; your current text is preserved.', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
+        creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.',
+        creationModel: 'Generation model', creationModelLoading: 'Loading available models…', creationModelRetry: 'Retry model list', creationModelUnavailable: 'Cannot read the available DSH models. Check the model configuration, then retry the model list. Your description is preserved.', creationModelEmpty: 'This DSH has no models available for generation. Configure and enable a model, then retry the model list. Your description is preserved.', creationModelSelected: 'This request will use: {model}', creationModelOptionUnavailable: 'unavailable', creationModelPartial: 'Some model providers could not be read: {providers}. Only successfully loaded models are listed.',
+        creationTechnicalDetails: 'Technical details', creationError_invalid_request: 'The generation request was rejected. Review the description, input length and selected model capabilities, then retry explicitly.',
+        creationError_invalid_draft: 'The model responded, but its expert metadata JSON or fields failed validation. Review the technical details and try again explicitly, or switch models if the problem persists.',
+        creationError_invalid_response: 'The model did not return a complete, valid expert draft. Try again explicitly, or switch models if the problem persists.', creationError_model_unavailable: 'The selected model is no longer available. Choose an available model before generating.',
+        creationError_payload_too_large: 'The description or model response exceeded a size limit. Shorten the description or try another model.', creationError_timeout: 'Generation timed out and the task has ended. Try again later or choose a more responsive model.',
+        creationError_cancelled: 'Generation stopped without a saveable draft. Review the description before generating again.', creationError_outcome_unknown: 'The original generation outcome is unknown. Do not start another task; query the original request first, then stop tracking it if needed.',
+        creationError_request_in_flight: 'Too many generation tasks are active. Wait for existing tasks to finish instead of submitting repeatedly.', creationError_idempotency_conflict: 'The original request ID belongs to different content. Refresh and review the original task; do not overwrite or resend it blindly.',
+        creationError_method_not_supported: 'This DSH environment does not support expert generation. Check Connector and DSH versions and model services.', creationError_generation_failed: 'An unclassified model or generation error occurred. Check the selected model and try again later; copy the technical details if the problem persists.',
+        creationError_status_unavailable: 'The original task status cannot be read. Automatic checks are paused; use Check generation again and do not start another task.',
+        creationExistingSessionUnknown: 'The original request already has a DSH Session, so its result cannot be recovered here. Review that Session history manually and do not start another task. You can then explicitly stop tracking; this does not cancel the model-side task.',
+        creationDiscard: 'Replace your unsaved expert preview?', creationStatusPending: 'Generation status is unconfirmed. Keep the original request and query again; do not start a new one.', creationCheckAgain: 'Check generation again', creationAbandon: 'Stop tracking original request (it may keep running)', creationAbandonConfirm: 'The original generation may still run and incur charges. A new generation may charge again. Stop tracking?',
         expertSessionWarning: 'Historical expert state may still affect later ordinary sends. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant. Review old requests in the recovery area below instead of blindly resending.',
         expertStatusUnavailable: 'Cannot verify this session’s expert state. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant, and review old requests below.',
         expertUncertainBackup: 'An unreadable request backup exists. Further expert sends are blocked; inspect manually.', expertFrozenBackup: 'Original request {id} is unconfirmed. Do not resend blindly. Copy the original text below and verify manually before resending; there is no automatic recovery.', expertReconcile: 'Reconcile', expertReconciling: 'Checking…', expertRecoveryTitle: 'Legacy Expert request backups (review only)', expertStatusChecking: 'Checking legacy Expert status. Do not send in an old session yet; start a new session for the standard assistant.', expertBackupLabel: 'Original plain-text backup {id}',
@@ -559,7 +611,7 @@ window.__ModuleLoader__.load({
     const CSS = `
       .dsc-root{--dsc-brand:#4B5563;--dsc-brand-soft:#E8EDF2;--dsc-on-brand:#FFFFFF;height:100%;min-height:0;overflow:auto;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
       .dsc-root[data-theme="dark"]{--dsc-brand:#F4F6F8;--dsc-brand-soft:#353B43;--dsc-on-brand:#171A1F}
-      .dsc-root *{box-sizing:border-box}.dsc-root button,.dsc-root input{font:inherit}.dsc-wrap{width:min(780px,100%);margin:0 auto;padding:36px 28px 48px}
+      .dsc-root *{box-sizing:border-box}.dsc-root button,.dsc-root input,.dsc-root select{font:inherit}.dsc-wrap{width:min(780px,100%);margin:0 auto;padding:36px 28px 48px}
       .dsc-brand{display:flex;align-items:center;gap:12px;margin-bottom:28px}.dsc-logo{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;color:var(--dsc-brand);background:var(--dsc-brand-soft)}
       .dsc-title{font-size:20px;font-weight:720;letter-spacing:-.3px}.dsc-sub{color:var(--dsw-alias-label-secondary);font-size:12px;margin-top:2px}
       .dsc-card{border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);padding:22px;box-shadow:0 10px 30px color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent)}
@@ -588,7 +640,8 @@ window.__ModuleLoader__.load({
       @media(max-width:700px){.dsc-grant-scopes{grid-template-columns:repeat(2,minmax(0,1fr))}.dsc-grant-save-bar{align-items:flex-start;flex-direction:column}.dsc-grant-save-actions{align-self:flex-end}}
       @media(max-width:480px){.dsc-grant-tools{align-items:stretch;flex-direction:column}.dsc-selected-only{align-self:flex-end}.dsc-grant-selected{display:none}.dsc-grant-list-foot{align-items:flex-start;flex-direction:column;gap:3px}.dsc-grant-list-foot>span:last-child{text-align:left}}
       .dsc-warning{padding:12px 14px;border-radius:11px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:11px;margin-top:16px}
-      .dsc-error{padding:11px 13px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary);margin-bottom:14px;white-space:pre-wrap}
+      .dsc-error{padding:11px 13px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent);color:var(--dsw-alias-state-error-primary);margin-bottom:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+      .dsc-error-details{margin-top:9px;font-size:11px;white-space:normal}.dsc-error-details summary{cursor:pointer;font-weight:650}.dsc-error-details pre{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:10px/1.5 "SFMono-Regular",Consolas,monospace;user-select:text}
       .dsc-notice{padding:11px 13px;border-radius:10px;background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 10%,transparent);color:var(--dsw-alias-state-success-primary);margin-bottom:14px}
       .dsc-pending-item{display:flex;flex-direction:column;align-items:stretch;gap:10px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-pending-detail{min-width:0}.dsc-pending-title{font-weight:650;overflow-wrap:anywhere}.dsc-pending-meta{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-pending-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.dsc-pending-reason{white-space:pre-wrap;overflow-wrap:anywhere}.dsc-pending-question{margin:10px 0;padding:10px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px}.dsc-pending-question label{display:block;margin:6px 0}.dsc-pending-question input[type=text]{width:100%;margin-top:6px}
       @media(max-width:600px){.dsc-pending-actions{justify-content:flex-start}}
@@ -601,13 +654,13 @@ window.__ModuleLoader__.load({
       .dsc-panel-tabs{display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--dsw-alias-border-l1);overflow-x:auto}.dsc-panel-tab{border:0;border-bottom:2px solid transparent;padding:9px 13px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font-weight:650;white-space:nowrap}.dsc-panel-tab.on{border-color:var(--dsc-brand);color:var(--dsc-brand)}
       .dsc-asset-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:16px 0}.dsc-asset-controls select{max-width:100%;padding:7px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-asset-controls button:focus-visible,.dsc-panel-tab:focus-visible,.dsc-asset-controls select:focus-visible{outline:2px solid var(--dsc-brand);outline-offset:2px}
       .dsc-expert-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.dsc-expert-wide{grid-column:1/-1}.dsc-textarea{width:100%;min-height:74px;resize:vertical;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
-      .dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-meta{min-width:0}.dsc-expert-name{font-weight:680;overflow-wrap:anywhere}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
+      .dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-row>.dsc-button{flex:0 0 auto;min-width:104px;white-space:nowrap}.dsc-expert-meta{flex:1;min-width:0}.dsc-expert-name{font-weight:680;overflow-wrap:anywhere}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
       .dsc-expert-picker{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:min(100%,520px);font:11px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-expert-picker select,.dsc-expert-picker button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:4px 7px}.dsc-expert-picker small{font-size:10px;overflow-wrap:anywhere}.dsc-expert-picker textarea{width:100%;min-height:44px;resize:vertical;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
       .dsc-generated-quick-pick{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;max-width:min(100%,480px);font:12px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-generated-quick-pick button,.dsc-generated-quick-pick select{font:inherit;min-height:32px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:5px 9px}.dsc-generated-quick-pick small{font-size:11px;overflow-wrap:anywhere}.dsc-generated-quick-pick button:focus-visible,.dsc-generated-quick-pick select:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:52px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-expert-recovery{width:min(100%,920px);max-height:min(40vh,420px);overflow:auto;overscroll-behavior:contain;margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-recovery-item{min-width:0;border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0}.dsc-expert-recovery-item p{margin:5px 0}.dsc-expert-recovery textarea{display:block;width:100%;min-height:70px;resize:vertical;margin-top:8px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}.dsc-expert-recovery button{padding:5px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-expert-recovery button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-expert-error{display:inline-block;max-width:min(420px,55vw);overflow-wrap:anywhere;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:1.4}
-      @media(max-width:600px){.dsc-expert-grid{grid-template-columns:1fr}.dsc-expert-wide{grid-column:auto}.dsc-expert-row{flex-direction:column}}
+      @media(max-width:600px){.dsc-expert-grid{grid-template-columns:1fr}.dsc-expert-wide{grid-column:auto}.dsc-expert-row{flex-direction:column}.dsc-expert-row>.dsc-expert-meta{width:100%}.dsc-expert-row>.dsc-button{align-self:flex-end}}
       .dsc-foot{text-align:center;color:var(--dsw-alias-label-secondary);font-size:11px;margin-top:18px}.dsc-empty{color:var(--dsw-alias-label-secondary);padding:14px 0}
       @media(max-width:600px){.dsc-wrap{padding:22px 14px}.dsc-card{padding:17px}.dsc-scopes{grid-template-columns:1fr}.dsc-row{flex-direction:column;gap:3px}.dsc-value{text-align:left}}
     `;
@@ -869,59 +922,89 @@ window.__ModuleLoader__.load({
       const [description, setDescription] = useState(creationDraft.description);
       const [pluginJson, setPluginJson] = useState(creationDraft.pluginJson);
       const [agentMd, setAgentMd] = useState(creationDraft.agentMd);
-      const [model, setModel] = useState<{ provider: string; model: string } | null>(null);
+      const [model, setModel] = useState<CreationModelOption | null>(null);
+      const [modelOptions, setModelOptions] = useState<readonly CreationModelOption[]>([]);
+      const [modelLoading, setModelLoading] = useState(true);
+      const [modelError, setModelError] = useState('');
+      const [modelRevision, setModelRevision] = useState(0);
+      const [unavailableProviders, setUnavailableProviders] = useState<CreationModelCatalog['unavailableProviders']>([]);
       const [items, setItems] = useState<readonly { name: string; displayName: string; description: string; profession: string }[]>([]);
       const [unavailable, setUnavailable] = useState(0);
       const [jobId, setJobId] = useState(creationResume.jobId);
+      const [uncertain, setUncertain] = useState(false);
       const [busy, setBusy] = useState(Boolean(creationResume.jobId));
-      const [error, setError] = useState('');
+      const [error, setError] = useState<ExpertCreationError | null>(null);
       const [notice, setNotice] = useState('');
       const [editing, setEditing] = useState<{ name: string; revision: string } | null>(creationDraft.editing);
       const requestId = useRef(creationResume.requestId);
       const statusInFlight = useRef(false);
+      const descriptionTooLarge = new TextEncoder().encode(description).byteLength > 4096;
       useEffect(() => {
         creationDraft.description = description; creationDraft.pluginJson = pluginJson;
         creationDraft.agentMd = agentMd; creationDraft.editing = editing;
       }, [description, pluginJson, agentMd, editing]);
       useEffect(() => {
         let active = true;
-        void call<{ provider: string; model: string }>(ctx, 'expert.creation.model', {}).then((result) => {
-          if (active) setModel(result);
-        }).catch(() => { if (active) setError(t('creationModelUnavailable')); });
+        setModelLoading(true); setModelError(''); setModel(null); setModelOptions([]); setUnavailableProviders([]);
+        void call<CreationModelCatalog>(ctx, 'expert.creation.model', {}).then((result) => {
+          if (!active) return;
+          const defaultOption = result.options.find((option) => option.provider === result.default.provider
+            && option.model === result.default.model);
+          const selected = defaultOption?.available ? defaultOption
+            : result.options.find((option) => option.available) ?? defaultOption ?? null;
+          setModelOptions(result.options); setUnavailableProviders(result.unavailableProviders); setModel(selected);
+          setError((current) => current?.code === 'model_unavailable' ? null : current);
+          if (!selected?.available) setModelError(t('creationModelEmpty'));
+        }).catch(() => { if (active) setModelError(t('creationModelUnavailable')); })
+          .finally(() => { if (active) setModelLoading(false); });
+        return () => { active = false; };
+      }, [ctx, modelRevision, t]);
+      useEffect(() => {
+        let active = true;
         void call<{ items: typeof items; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {}).then((result) => {
           if (active) { setItems(result.items); setUnavailable(result.unavailable.length); }
-        }).catch((reason: unknown) => { if (active) setError(describeError(reason)); });
+        }).catch((reason: unknown) => { if (active) setError({ message: describeError(reason) }); });
         return () => { active = false; };
       }, [ctx]);
       useEffect(() => {
-        if (!jobId) return;
+        if (!jobId || uncertain) return;
         let active = true;
         const check = (): void => {
           if (statusInFlight.current) return;
           statusInFlight.current = true;
-          void call<{ status: 'running' | 'done' | 'failed'; pluginJson?: string; agentMd?: string; errorCode?: string }>(ctx,
+          void call<{ status: 'running' | 'done' | 'failed'; pluginJson?: string; agentMd?: string; errorCode?: string; errorMessage?: string }>(ctx,
             'expert.creation.status', { jobId }).then((result) => {
             if (!active) return;
-            if (result.status === 'running') { setError(''); return; }
-            setJobId(''); setBusy(false);
+            if (result.status === 'running') { setBusy(true); setError(null); return; }
+            const code = result.errorCode ?? 'generation_failed';
+            if (result.status === 'failed' && code === 'outcome_unknown') {
+              setBusy(false); setUncertain(true);
+              setError({ message: t('creationExistingSessionUnknown'), code, detail: result.errorMessage });
+              return;
+            }
+            setJobId(''); setBusy(false); setUncertain(false);
             if (result.status !== 'done' || !result.pluginJson || !result.agentMd) {
               creationResume.jobId = ''; persistCreationResume();
               requestId.current = ''; creationResume.requestId = '';
-              setError(`${t('creationRetry')} ${result.errorCode ?? ''}`); return;
+              setError({ message: creationFailureMessage(t, code), code, detail: result.errorMessage }); return;
             }
             creationDraft.pluginJson = result.pluginJson; creationDraft.agentMd = result.agentMd; creationDraft.editing = null;
-            setPluginJson(result.pluginJson); setAgentMd(result.agentMd); setEditing(null); setError('');
-          }).catch((reason: unknown) => { if (active) setError(`${t('creationStatusPending')} ${describeError(reason)}`); })
-            .finally(() => { statusInFlight.current = false; });
+            setPluginJson(result.pluginJson); setAgentMd(result.agentMd); setEditing(null); setError(null);
+          }).catch((reason: unknown) => {
+            if (active) {
+              setBusy(false); setUncertain(true);
+              setError({ message: `${creationUnknownMessage(t)}\n${t('creationError_status_unavailable')}`, code: creationErrorCode(reason) });
+            }
+          }).finally(() => { statusInFlight.current = false; });
         };
         check(); const timer = setInterval(check, 2_000);
         return () => { active = false; clearInterval(timer); };
-      }, [ctx, jobId, t]);
+      }, [ctx, jobId, uncertain, t]);
       const generate = async (): Promise<void> => {
-        if (!description.trim() || busy || jobId || !model) return;
+        if (!description.trim() || descriptionTooLarge || busy || jobId || !model?.available) return;
         if ((pluginJson || agentMd) && !window.confirm(t('creationDiscard'))) return;
         creationDraft.pluginJson = ''; creationDraft.agentMd = ''; creationDraft.editing = null;
-        setBusy(true); setError(''); setNotice(''); setPluginJson(''); setAgentMd(''); setEditing(null);
+        setBusy(true); setUncertain(false); setError(null); setNotice(''); setPluginJson(''); setAgentMd(''); setEditing(null);
         requestId.current ||= `expertcreate_${crypto.randomUUID()}`;
         creationResume.requestId = requestId.current;
         creationResume.jobId = `expert-generation-${requestId.current}`;
@@ -933,10 +1016,22 @@ window.__ModuleLoader__.load({
           creationResume.jobId = result.jobId;
           persistCreationResume();
           setJobId(result.jobId);
-        } catch (reason) { setJobId(creationResume.jobId); setError(describeError(reason)); }
+        } catch (reason) {
+          const code = creationErrorCode(reason);
+          if (['invalid_request', 'model_unavailable', 'method_not_supported', 'payload_too_large', 'request_in_flight'].includes(code)) {
+            creationResume.jobId = ''; creationResume.requestId = ''; persistCreationResume();
+            requestId.current = ''; setJobId(''); setBusy(false);
+            if (code === 'model_unavailable') setModelRevision((revision) => revision + 1);
+            setError({ message: creationFailureMessage(t, code), code });
+          } else {
+            setJobId(creationResume.jobId); setBusy(false); setUncertain(true);
+            setError({ message: code === 'idempotency_conflict'
+              ? `${creationUnknownMessage(t)}\n${t('creationError_idempotency_conflict')}` : creationUnknownMessage(t), code });
+          }
+        }
       };
       const save = async (): Promise<void> => {
-        setBusy(true); setError(''); setNotice('');
+        setBusy(true); setError(null); setNotice('');
         try {
           if (editing) {
             await call(ctx, 'expert.creation.update', { name: editing.name, expectedRevision: editing.revision, pluginJson, agentMd });
@@ -949,41 +1044,69 @@ window.__ModuleLoader__.load({
           setNotice(t('creationSaved'));
           await call<{ items: typeof items; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {})
             .then((result) => { setItems(result.items); setUnavailable(result.unavailable.length); })
-            .catch((reason: unknown) => setError(describeError(reason)));
-        } catch (reason) { setError(describeError(reason)); }
+            .catch((reason: unknown) => setError({ message: describeError(reason) }));
+        } catch (reason) { setError({ message: describeError(reason) }); }
         finally { setBusy(false); }
       };
       const editExisting = async (name: string): Promise<void> => {
+        if (busy || jobId) return;
         if ((pluginJson || agentMd) && !window.confirm(t('creationDiscard'))) return;
-        setBusy(true); setError(''); setNotice('');
+        setBusy(true); setError(null); setNotice('');
         try {
           const detail = await call<{ pluginJson: string; agentMd: string; revision: string }>(ctx, 'expert.creation.get', { name });
           creationDraft.pluginJson = detail.pluginJson; creationDraft.agentMd = detail.agentMd;
           creationResume.jobId = ''; creationResume.requestId = ''; persistCreationResume();
           creationDraft.editing = { name, revision: detail.revision };
+          setJobId(''); setUncertain(false);
           setPluginJson(detail.pluginJson); setAgentMd(detail.agentMd); setEditing({ name, revision: detail.revision });
-        } catch (reason) { setError(describeError(reason)); }
+        } catch (reason) { setError({ message: describeError(reason) }); }
         finally { setBusy(false); }
       };
       return h('section', { className: 'dsc-card' },
         h('h2', { className: 'dsc-heading' }, t('creationTitle')),
         h('p', { className: 'dsc-copy' }, t('creationIntro')),
-        model && h('p', { className: 'dsc-copy' }, t('creationModel').replace('{model}', `${model.provider} / ${model.model}`)),
+        modelLoading && h('p', { className: 'dsc-copy', role: 'status' }, t('creationModelLoading')),
+        modelError && h('p', { className: 'dsc-error', role: 'alert' }, modelError),
+        !modelLoading && (!model?.available || unavailableProviders.length > 0) && h('div', { className: 'dsc-actions' }, h(Button, {
+          disabled: busy || Boolean(jobId),
+          onClick: () => { setModelError(''); setModelRevision((revision) => revision + 1); },
+        }, t('creationModelRetry'))),
+        modelOptions.length > 0 && h('div', { className: 'dsc-field' },
+          h('label', { htmlFor: 'dsc-creation-model' }, t('creationModel')),
+          h('select', { id: 'dsc-creation-model', className: 'dsc-input', value: model ? creationModelKey(model) : '',
+            disabled: busy || Boolean(jobId), onChange: (event: ReactTypes.ChangeEvent<HTMLSelectElement>) => {
+              const selected = modelOptions.find((option) => creationModelKey(option) === event.target.value);
+              if (!selected) return;
+              setModel(selected); setModelError(''); setError(null); requestId.current = ''; creationResume.requestId = '';
+            } }, modelOptions.map((option) => h('option', { key: creationModelKey(option), value: creationModelKey(option),
+              disabled: !option.available }, `${option.providerName} / ${option.modelName}${option.available ? '' : ` · ${t('creationModelOptionUnavailable')}`}`))),
+          model && h('p', { className: 'dsc-expert-copy', role: 'status' },
+            t('creationModelSelected').replace('{model}', `${model.provider} / ${model.model}`))),
+        unavailableProviders.length > 0 && h('p', { className: 'dsc-copy', role: 'status' },
+          t('creationModelPartial').replace('{providers}', unavailableProviders.map((provider) => provider.name).join(', '))),
         h('div', { className: 'dsc-field' }, h('label', { htmlFor: 'dsc-creation-description' }, t('creationDescription')),
           h('textarea', { id: 'dsc-creation-description', className: 'dsc-textarea', value: description, disabled: busy,
+            'aria-invalid': descriptionTooLarge, 'aria-describedby': descriptionTooLarge ? 'dsc-creation-description-error' : undefined,
             onChange: (event: ReactTypes.ChangeEvent<HTMLTextAreaElement>) => {
               creationDraft.description = event.target.value;
               setDescription(event.target.value); requestId.current = ''; creationResume.requestId = '';
-            } })),
-        h('div', { className: 'dsc-actions' }, h(Button, { disabled: busy || Boolean(jobId) || !model || !description.trim(), onClick: () => void generate() },
+            } }),
+          descriptionTooLarge && h('p', { id: 'dsc-creation-description-error', className: 'dsc-error', role: 'alert' },
+            t('creationDescriptionTooLarge'))),
+        h('div', { className: 'dsc-actions' }, h(Button, {
+          disabled: busy || Boolean(jobId) || !model?.available || !description.trim() || descriptionTooLarge, onClick: () => void generate() },
           busy ? t('creationGenerating') : t('creationGenerate'))),
         busy && h('p', { className: 'dsc-copy', role: 'status' }, t('creationGenerating')),
-        error && h('p', { className: 'dsc-error', role: 'alert' }, error),
-        error && jobId && h(Button, { onClick: () => {
-          if (!window.confirm(t('creationAbandonConfirm'))) return;
-          creationResume.jobId = ''; creationResume.requestId = ''; persistCreationResume();
-          requestId.current = ''; setJobId(''); setBusy(false); setError('');
-        } }, t('creationAbandon')),
+        error && h('div', { className: 'dsc-error', role: 'alert' }, h('div', null, error.message),
+          (error.code || error.detail) && h('details', { className: 'dsc-error-details' },
+            h('summary', null, t('creationTechnicalDetails')), h('pre', null, [error.code, error.detail].filter(Boolean).join('\n')))),
+        jobId && (uncertain || error) && h('div', { className: 'dsc-actions' },
+          uncertain && error?.code !== 'outcome_unknown' && h(Button, { onClick: () => setUncertain(false) }, t('creationCheckAgain')),
+          h(Button, { onClick: () => {
+            if (!window.confirm(t('creationAbandonConfirm'))) return;
+            creationResume.jobId = ''; creationResume.requestId = ''; persistCreationResume();
+            requestId.current = ''; setJobId(''); setBusy(false); setUncertain(false); setError(null);
+          } }, t('creationAbandon'))),
         notice && h('p', { className: 'dsc-notice', role: 'status' }, notice),
         pluginJson && h('div', { className: 'dsc-section' },
           h('h3', null, t('creationPreview')),
@@ -1006,7 +1129,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsc-expert-row', key: item.name }, h('div', { className: 'dsc-expert-meta' },
             h('div', { className: 'dsc-expert-name' }, item.displayName),
             h('div', { className: 'dsc-expert-copy' }, item.profession, ' · ', item.description)),
-            h(Button, { disabled: busy, onClick: () => void editExisting(item.name) }, t('creationEdit')))));
+            h(Button, { disabled: busy || Boolean(jobId), onClick: () => void editExisting(item.name) }, t('creationEdit')))));
     }
 
     function AssetInventoryPanel({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
@@ -1474,9 +1597,9 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'dsc-root', 'data-theme': hostIsDark() ? 'dark' : 'light' }, h('main', { className: 'dsc-wrap' },
         h('header', { className: 'dsc-brand' }, h('div', { className: 'dsc-logo' }, h(Icon)), h('div', null, h('div', { className: 'dsc-title' }, t('title')), h('div', { className: 'dsc-sub' }, t('subtitle')))),
-        h('div', { className: 'dsc-panel-tabs', role: 'group', 'aria-label': t('assetInventory') },
+        h('div', { className: 'dsc-panel-tabs', role: 'group', 'aria-label': t('experts') },
           h('button', { type: 'button', 'aria-pressed': panelSection === 'connection', className: `dsc-panel-tab ${panelSection === 'connection' ? 'on' : ''}`, onClick: () => setPanelSection('connection') }, t('expertConnection')),
-          h('button', { type: 'button', 'aria-pressed': panelSection === 'assets', className: `dsc-panel-tab ${panelSection === 'assets' ? 'on' : ''}`, onClick: () => setPanelSection('assets') }, t('assetInventory'))),
+          h('button', { type: 'button', 'aria-pressed': panelSection === 'assets', className: `dsc-panel-tab ${panelSection === 'assets' ? 'on' : ''}`, onClick: () => setPanelSection('assets') }, t('experts'))),
         panelSection === 'assets' ? h(React.Fragment, null,
           h('div', { className: 'dsc-panel-tabs' },
             h(Button, { 'aria-pressed': assetView === 'creation', onClick: () => setAssetView('creation') }, t('creationPanelTab')),

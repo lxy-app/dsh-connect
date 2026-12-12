@@ -39,7 +39,7 @@ test('AI expert creation previews editable files and never uses legacy installat
   ]);
   const manager = client.split('function ExpertCreationManager(')[1]?.split('function AssetInventoryPanel(')[0];
   assert.ok(manager);
-  for (const method of ['expert.creation.start', 'expert.creation.status', 'expert.creation.save', 'expert.creation.list',
+  for (const method of ['expert.creation.model', 'expert.creation.start', 'expert.creation.status', 'expert.creation.save', 'expert.creation.list',
     'expert.creation.get', 'expert.creation.update']) {
     assert.ok(manager.includes(method), `missing creation flow: ${method}`);
     assert.ok(host.includes(`case '${method}'`), `missing Owner RPC: ${method}`);
@@ -51,11 +51,62 @@ test('AI expert creation previews editable files and never uses legacy installat
   assert.match(manager, /creationJson/);
   assert.match(manager, /creationMarkdown/);
   assert.match(manager, /creationIntro/);
+  assert.match(manager, /h\('select', \{ id: 'dsc-creation-model'/);
+  assert.match(manager, /creationModelKey\(option\)/);
+  assert.match(manager, /result\.options\.find\(\(option\) => option\.available\) \?\? defaultOption \?\? null/);
+  assert.match(manager, /creationModelSelected/);
+  assert.match(manager, /disabled: busy \|\| Boolean\(jobId\)/);
+  assert.match(manager, /!model\?\.available/);
+  assert.match(manager, /result\.errorMessage/);
+  assert.match(manager, /code === 'outcome_unknown'/);
+  assert.match(manager, /setBusy\(false\); setUncertain\(true\)/);
+  assert.match(manager, /if \(!jobId \|\| uncertain\) return/);
+  assert.match(manager, /t\('creationCheckAgain'\)/);
+  assert.match(manager, /creationFailureMessage\(t, code\)/);
+  assert.match(manager, /modelLoading &&/);
+  assert.match(manager, /setModelRevision/);
+  assert.match(manager, /creationTechnicalDetails/);
+  assert.match(client, /creationError_invalid_draft/);
+  assert.match(client, /creationError_invalid_request/);
+  assert.match(client, /creationError_model_unavailable/);
+  assert.match(client, /\.dsc-expert-row>\.dsc-button\{flex:0 0 auto;min-width:104px;white-space:nowrap\}/);
+  assert.match(client, /\.dsc-expert-meta\{flex:1;min-width:0\}/);
+  assert.match(client, /请先到「专家」页创建/);
   assert.match(client, /生成过程会创建可留在会话历史中的独立会话/);
   assert.doesNotMatch(manager, /expert\.personal\.save|expert\.submission\.submit|expert\.session\.prompt|expert\.catalog\.install/);
   assert.doesNotMatch(manager, /ExpertPicker|inputTriggers\.registerSource/);
 });
 
+test('creation failure recovery stays explicit, bounded and safe for unknown outcomes', async () => {
+  const client = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
+  const manager = client.split('function ExpertCreationManager(')[1]?.split('function AssetInventoryPanel(')[0];
+  assert.ok(manager);
+  assert.match(manager, /new TextEncoder\(\)\.encode\(description\)\.byteLength > 4096/);
+  assert.match(manager, /descriptionTooLarge \|\| busy \|\| jobId/);
+  assert.match(manager, /'request_in_flight'\]\.includes\(code\)/);
+  assert.match(manager, /setJobId\(creationResume\.jobId\); setBusy\(false\); setUncertain\(true\)/);
+  assert.match(manager, /creationError_status_unavailable/);
+  assert.doesNotMatch(manager, /creationStatusPending.*describeError/);
+  assert.match(manager, /if \(busy \|\| jobId\) return/);
+  assert.match(manager, /disabled: busy \|\| Boolean\(jobId\), onClick: \(\) => void editExisting/);
+  assert.match(manager, /error\?\.code !== 'outcome_unknown'/);
+  assert.match(manager, /creationExistingSessionUnknown/);
+  assert.match(manager, /setJobId\(''\); setUncertain\(false\)/);
+  assert.match(client, /\.dsc-expert-row>\.dsc-expert-meta\{width:100%\}/);
+  assert.match(client, /creationDescriptionTooLarge: '需求描述超过 4096 字节/);
+  assert.match(client, /creationDescriptionTooLarge: 'The description exceeds 4096 bytes/);
+});
+
+test('desktop main tab uses Experts without renaming the read-only asset inventory', async () => {
+  const client = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
+  const tabs = client.split("h('div', { className: 'dsc-panel-tabs', role: 'group'")[1]?.split("\n        panelSection === 'assets' ?")[0];
+  assert.ok(tabs);
+  assert.match(tabs, /'aria-label': t\('experts'\)/);
+  assert.match(tabs, /onClick: \(\) => setPanelSection\('assets'\) \}, t\('experts'\)\)/);
+  assert.doesNotMatch(tabs, /t\('assetInventory'\)/);
+  assert.match(client, /assetInventory: 'AI 资产'/);
+  assert.match(client, /assetInventoryTab: '本机资源盘点'/);
+});
 test('legacy expert Host command is absent while new generated Skill remains registered', async () => {
   const [legacy, host, client] = await Promise.all([
     readFile(new URL('../../dist/lib/experts/runtime.js', import.meta.url), 'utf8'),
@@ -81,7 +132,7 @@ test('AI asset inventory stays in a separate read-only Owner panel', async () =>
   assert.match(client, /assetWorkspaceLoading/);
   assert.match(client, /assetRetryWorkspaces/);
   assert.match(client, /assetStart/);
-  assert.match(client, /role: 'group', 'aria-label': t\('assetInventory'\)/);
+  assert.match(client, /role: 'group', 'aria-label': t\('experts'\)/);
   assert.match(client, /assetDiscoveryIncomplete/);
   assert.match(client, /不上传、不发布、不下载安装/);
   assert.doesNotMatch(client, /\['all', 'expert', 'skill', 'mcp'\]/);
