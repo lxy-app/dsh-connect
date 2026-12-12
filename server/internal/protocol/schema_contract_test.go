@@ -61,6 +61,22 @@ func TestSessionPresetSchemaKeepsUnknownDistinctFromStandard(t *testing.T) {
 	}
 }
 
+func TestMobileExpertDisplayIsOptionalAndStrict(t *testing.T) {
+	message := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileMessage")
+	for _, field := range message["required"].([]any) {
+		if field == "expert" {
+			t.Fatal("legacy transcript messages must be able to omit expert display metadata")
+		}
+	}
+	expert := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileExpertDisplay")
+	requireSchemaProperties(t, expert, "command", "displayName", "status")
+	if expert["additionalProperties"] != false {
+		t.Fatal("expert display metadata must reject extra fields")
+	}
+	requireSchemaEnum(t, readSchemaNode(t, "mobile.schema.json", "$defs", "MobileExpertDisplay", "properties", "status"),
+		"ready", "updated", "unavailable")
+}
+
 func TestMessageFeedbackSchemasKeepStrictV1Contract(t *testing.T) {
 	method := readSchemaNode(t, "commands.schema.json", "$defs", "Command", "properties", "method")
 	requireSchemaEnum(t, method, "session.feedback.list", "session.feedback.put", "session.feedback.delete")

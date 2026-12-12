@@ -9,12 +9,15 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/deepseek/dsh-connect/server/internal/protocol"
 	"github.com/deepseek/dsh-connect/server/internal/store"
@@ -435,6 +438,40 @@ func (s *Server) handleMobileSessionCreate(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, created)
 }
 
+var mobileExpertCommandPattern = regexp.MustCompile(`^/dshc-expert-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-([a-f0-9]{12})$`)
+
+func validMobileExpertDisplay(message protocol.MobileMessage) bool {
+	expert := message.Expert
+	if expert == nil {
+		return true
+	}
+	parts := mobileExpertCommandPattern.FindStringSubmatch(expert.Command)
+	if message.Role != "user" || len(parts) != 3 || len(parts[1]) > 64 || !strings.HasPrefix(message.Text, expert.Command) {
+		return false
+	}
+	if len(message.Text) > len(expert.Command) {
+		next := message.Text[len(expert.Command)]
+		if next != ' ' && next != '\t' && next != '\r' && next != '\n' {
+			return false
+		}
+	}
+	if expert.Status == "unavailable" {
+		return expert.DisplayName == ""
+	}
+	if expert.Status != "ready" && expert.Status != "updated" {
+		return false
+	}
+	if strings.TrimSpace(expert.DisplayName) != expert.DisplayName || expert.DisplayName == "" || utf8.RuneCountInString(expert.DisplayName) > 128 {
+		return false
+	}
+	for _, r := range expert.DisplayName {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
 type connectorTranscript struct {
 	Messages   []protocol.MobileMessage `json:"messages"`
 	HasMore    bool                     `json:"hasMore"`
@@ -490,11 +527,16 @@ func (s *Server) handleMobileSessionMessages(w http.ResponseWriter, r *http.Requ
 	if transcript.Messages == nil {
 		transcript.Messages = []protocol.MobileMessage{}
 	}
-	for _, message := range transcript.Messages {
+	for index, message := range transcript.Messages {
 		fallbackID := "message-" + strconv.FormatUint(message.Seq, 10)
 		if message.IDPersistent && (!validID(message.ID) || message.ID == fallbackID) {
 			writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "desktop marked a synthetic message id as persistent", false))
 			return
+		}
+		// Presentation metadata is optional and fail-open to the raw text. It can
+		// never make an otherwise valid transcript unreadable.
+		if !validMobileExpertDisplay(message) {
+			transcript.Messages[index].Expert = nil
 		}
 	}
 	// Learn every attachment the desktop declared, then overwrite the state with
