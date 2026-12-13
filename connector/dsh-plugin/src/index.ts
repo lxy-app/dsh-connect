@@ -27,6 +27,7 @@ import { ExpertGenerationJobs, type GenerationServices } from './lib/expert-gene
 import { GeneratedExpertSkillProvider, generatedExpertSkillName, type GeneratedExpertSkillControl } from './lib/generated-expert-skill-provider.js';
 import { generatedExpertPromptVerdict, type GeneratedExpertRejection } from './lib/generated-expert-prompt-guard.js';
 import { GeneratedExpertPresentation } from './lib/generated-expert-presentation.js';
+import { GeneratedExpertTitleFallback } from './lib/generated-expert-title-fallback.js';
 import { BuiltinExpertAvatars } from './lib/builtin-expert-avatars.js';
 
 export const name = 'dsh-connect-connector';
@@ -416,8 +417,17 @@ export function apply(ctx: HostContext): void {
     // It is prepended so its `next()` answer already carries DSH's own skill injections, which the
     // verdict requires before the step may reach the model.
     const guardReady = typeof ctx.on === 'function';
-    const workingDirectory = ctx.get?.('workingDirectory') as { get?: (session: object) => string } | undefined;
+    const titleFallback = new GeneratedExpertTitleFallback(expertPresentation,
+      (message, error) => logger.warn?.(message, error));
     if (guardReady) {
+      ctx.effect(() => {
+        const off = ctx.on!('session/event', titleFallback.handle as never);
+        return () => {
+          off();
+          titleFallback.dispose();
+        };
+      }, 'dsh-connect: readable generated expert fallback titles');
+      const workingDirectory = ctx.get?.('workingDirectory') as { get?: (session: object) => string } | undefined;
       ctx.effect(() => ctx.on!('agent/pre-step', (async (payload: { agent: { id?: string; session?: { id?: string; header?: { cwd?: string } } };
         messages: readonly unknown[]; signal: AbortSignal }, next: () => Promise<{ kind: 'reject' | 'enter'; messages?: readonly unknown[] }>) => {
         const decision = await next();
