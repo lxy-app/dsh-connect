@@ -222,6 +222,8 @@ function walk(input: unknown, out: Element[] = []): Element[] {
   if (Array.isArray(input)) { for (const item of input) walk(item, out); return out; }
   if (!input || typeof input !== 'object' || !('type' in input) || !('props' in input)) return out;
   const element = input as Element;
+  // Avatar hooks need component-local state and are exercised by expert-avatar-display.test.ts.
+  if (typeof element.type === 'function' && element.type.name === 'GeneratedExpertAvatar') return out;
   if (typeof element.type === 'function') return walk(element.type(element.props), out);
   out.push(element);
   return walk(element.props.children, out);

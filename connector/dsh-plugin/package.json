@@ -23,6 +23,7 @@
   },
   "files": [
     "dist",
+    "assets/expert-avatars",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

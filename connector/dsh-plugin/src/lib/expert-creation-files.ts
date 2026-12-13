@@ -1,12 +1,31 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { protocolError } from './request-cache.js';
+import { defaultExpertAvatar, type DefaultExpertAvatar } from './expert-avatar-default.js';
+import {
+  avatarDataUrl,
+  EXPERT_AVATAR_MAX_BYTES,
+  parseStoredExpertAvatar,
+  prepareExpertAvatar,
+  type ExpertAvatarInput,
+  type PreparedExpertAvatar,
+  type StoredExpertAvatarMetadata,
+} from './expert-avatar-codec.js';
 
 const MAX_METADATA = 16 * 1024;
 const MAX_AGENT_MD = 64 * 1024;
+const MAX_AVATAR_METADATA = 16 * 1024;
 const NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const AVATAR_DIRECTORY = 'avatar';
+const AVATAR_METADATA = 'avatar.json';
+const AVATAR_IMAGE = 'image.png';
+
+export type { ExpertAvatarInput } from './expert-avatar-codec.js';
+export type ExpertAvatarView =
+  | { readonly status: 'default' | 'fallback'; readonly avatar: DefaultExpertAvatar }
+  | { readonly status: 'ready'; readonly avatar: StoredExpertAvatarMetadata & { readonly dataUrl: string } };
 
 export interface CreatedExpert {
   readonly name: string;
@@ -87,8 +106,9 @@ export class ExpertCreationFiles {
     }
   }
 
-  async create(pluginJson: unknown, agentMd: unknown): Promise<CreatedExpert> {
+  async create(pluginJson: unknown, agentMd: unknown, avatar?: ExpertAvatarInput | null): Promise<CreatedExpert> {
     const value = parseCreatedExpert(pluginJson, agentMd);
+    const preparedAvatar = avatar ? prepareExpertAvatar(avatar) : undefined;
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const rootStat = await lstat(this.root);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw protocolError('invalid_request', 'Expert root must be a real directory');
@@ -99,18 +119,23 @@ export class ExpertCreationFiles {
       await mkdir(join(stage, 'agents'), { mode: 0o700 });
       await writeFile(join(stage, '.codebuddy-plugin', 'plugin.json'), metadata(value), { mode: 0o600, flag: 'wx' });
       await writeFile(join(stage, 'agents', 'agent.md'), value.agentMd, { mode: 0o600, flag: 'wx' });
+      if (preparedAvatar) await writePreparedAvatar(join(stage, AVATAR_DIRECTORY), preparedAvatar);
       // mkdir is the atomic name reservation; never replace someone else's directory.
       try { await mkdir(destination, { mode: 0o700 }); }
       catch (error) {
         if (isExisting(error)) {
           const prior = await this.read(value.name).catch(() => undefined);
-          if (prior && metadata(prior) === metadata(value) && prior.agentMd === value.agentMd) return prior;
+          const currentAvatarRevision = await this.#currentAvatarRevision(value.name);
+          const desiredAvatarRevision = preparedAvatar?.metadata.revision ?? null;
+          if (prior && metadata(prior) === metadata(value) && prior.agentMd === value.agentMd
+            && currentAvatarRevision === desiredAvatarRevision) return prior;
           throw protocolError('conflict', 'Expert name already exists');
         }
         throw error;
       }
       await rename(join(stage, '.codebuddy-plugin'), join(destination, '.codebuddy-plugin'));
       await rename(join(stage, 'agents'), join(destination, 'agents'));
+      if (preparedAvatar) await rename(join(stage, AVATAR_DIRECTORY), join(destination, AVATAR_DIRECTORY));
       await writeFile(join(destination, '.complete'), revision(value), { mode: 0o600, flag: 'wx' });
       this.#changed();
       return value;
@@ -194,18 +219,55 @@ export class ExpertCreationFiles {
     return { displayName: parsed.displayName, revision: storedRevision };
   }
 
-  async detail(name: string): Promise<{ pluginJson: string; agentMd: string; revision: string }> {
+  /** Avatar failures are display-only; a complete expert never becomes unavailable because of them. */
+  async avatar(name: string): Promise<ExpertAvatarView> {
+    const presentation = await this.presentation(name);
+    return this.#avatarView(name, presentation.displayName);
+  }
+
+  async #avatarView(name: string, displayName: string): Promise<ExpertAvatarView> {
+    const fallback = defaultExpertAvatar(name, displayName);
+    try {
+      const prepared = await readAvatarDirectory(join(this.root, name, AVATAR_DIRECTORY));
+      if (!prepared) return { status: 'default', avatar: fallback };
+      return { status: 'ready', avatar: { ...prepared.metadata, dataUrl: avatarDataUrl(prepared) } };
+    } catch {
+      return { status: 'fallback', avatar: fallback };
+    }
+  }
+
+  async #currentAvatarRevision(name: string): Promise<string | null> {
+    try { return (await readAvatarDirectory(join(this.root, name, AVATAR_DIRECTORY)))?.metadata.revision ?? null; }
+    catch { return null; }
+  }
+
+  async detail(name: string): Promise<{ pluginJson: string; agentMd: string; revision: string;
+    avatar: ExpertAvatarView; defaultAvatar: DefaultExpertAvatar }> {
     const value = await this.read(name);
-    return { pluginJson: metadata(value), agentMd: value.agentMd, revision: revision(value) };
+    // Read the avatar directly after the authoritative content read. A damaged avatar is only a view fallback.
+    const avatar = await this.#avatarView(name, value.displayName);
+    return { pluginJson: metadata(value), agentMd: value.agentMd, revision: revision(value),
+      avatar, defaultAvatar: defaultExpertAvatar(name, value.displayName) };
   }
 
   /** Replace one complete preview under a stable name; retain the old directory as a recovery backup. */
-  async update(name: string, expectedRevision: string, pluginJson: unknown, agentMd: unknown): Promise<{ revision: string }> {
+  async update(name: string, expectedRevision: string, pluginJson: unknown, agentMd: unknown,
+    options?: { avatar?: ExpertAvatarInput | null; expectedAvatarRevision?: string | null }):
+    Promise<{ revision: string; avatarRevision: string | null }> {
     if (!NAME.test(name) || name.length > 64 || !/^[a-f0-9]{64}$/.test(expectedRevision)) {
       throw protocolError('invalid_request', 'Valid expert name and revision required');
     }
+    const avatarInput = options?.avatar;
+    const avatarProvided = avatarInput !== undefined;
+    const expectedAvatarRevision = options?.expectedAvatarRevision;
+    if (avatarProvided !== (expectedAvatarRevision !== undefined)
+      || (avatarProvided && expectedAvatarRevision !== null
+        && (typeof expectedAvatarRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedAvatarRevision)))) {
+      throw protocolError('invalid_request', 'Avatar and its expected revision must be provided together');
+    }
     const value = parseCreatedExpert(pluginJson, agentMd);
     if (value.name !== name) throw protocolError('invalid_request', 'Expert identity cannot change');
+    const preparedAvatar = avatarProvided && avatarInput !== null ? prepareExpertAvatar(avatarInput) : undefined;
     const lockPath = join(this.root, `.lock-${name}`);
     const lock = await open(lockPath, 'wx', 0o600).catch((error: unknown) => {
       if (isExisting(error)) throw protocolError('conflict', 'Expert is already being edited');
@@ -214,26 +276,129 @@ export class ExpertCreationFiles {
     let stage: string | undefined;
     try {
       const previous = await this.read(name);
-      if (revision(previous) === revision(value)) return { revision: revision(previous) };
-      if (revision(previous) !== expectedRevision) throw protocolError('conflict', 'Expert changed since preview');
+      const previousRevision = revision(previous);
+      const nextRevision = revision(value);
+      const currentAvatarRevision = await this.#currentAvatarRevision(name);
+      if (avatarProvided) {
+        // An avatar-bearing no-op is still a CAS operation: stale previews must never be silently accepted.
+        if (previousRevision !== expectedRevision) throw protocolError('conflict', 'Expert changed since preview');
+        if (currentAvatarRevision !== expectedAvatarRevision) throw protocolError('conflict', 'Avatar changed since preview');
+        const nextAvatarRevision = preparedAvatar?.metadata.revision ?? null;
+        if (previousRevision === nextRevision && currentAvatarRevision === nextAvatarRevision) {
+          return { revision: previousRevision, avatarRevision: currentAvatarRevision };
+        }
+      } else {
+        // Preserve the legacy four-argument idempotency, including retries with their original content token.
+        if (previousRevision === nextRevision) {
+          return { revision: previousRevision, avatarRevision: currentAvatarRevision };
+        }
+        if (previousRevision !== expectedRevision) throw protocolError('conflict', 'Expert changed since preview');
+      }
+      const nextAvatarRevision = avatarProvided ? preparedAvatar?.metadata.revision ?? null : currentAvatarRevision;
       stage = await mkdtemp(join(this.root, '.edit-'));
+      const original = join(this.root, name);
       await mkdir(join(stage, '.codebuddy-plugin'), { mode: 0o700 });
       await mkdir(join(stage, 'agents'), { mode: 0o700 });
       await writeFile(join(stage, '.codebuddy-plugin', 'plugin.json'), metadata(value), { mode: 0o600, flag: 'wx' });
       await writeFile(join(stage, 'agents', 'agent.md'), value.agentMd, { mode: 0o600, flag: 'wx' });
-      await writeFile(join(stage, '.complete'), revision(value), { mode: 0o600, flag: 'wx' });
-      const original = join(this.root, name);
-      const backup = join(this.root, `.backup-${name}-${expectedRevision}`);
-      if (await lstat(backup).then(() => true, () => false)) throw protocolError('conflict', 'Recovery backup already exists');
+      if (avatarProvided) {
+        if (preparedAvatar) await writePreparedAvatar(join(stage, AVATAR_DIRECTORY), preparedAvatar);
+      } else {
+        // Avatar revisions are independent. Preserve exact resource files across a content edit;
+        // unreadable avatar data stays a display fallback and must not block the role update.
+        await copyAvatarForContentEdit(join(original, AVATAR_DIRECTORY), join(stage, AVATAR_DIRECTORY));
+      }
+      await writeFile(join(stage, '.complete'), nextRevision, { mode: 0o600, flag: 'wx' });
+      const backupBase = join(this.root, `.backup-${name}-${expectedRevision}`);
+      let backup = backupBase;
+      if (await lstat(backup).then(() => true, () => false)) {
+        // Avatar-only edits retain the content revision. Every later write needs its own recovery
+        // path, including a subsequent content-only edit that must not inherit the avatar backup.
+        backup = `${backupBase}-${basename(stage)}`;
+        if (await lstat(backup).then(() => true, () => false)) {
+          throw protocolError('conflict', 'Recovery backup already exists');
+        }
+      }
       // A crash between renames leaves an explicit lock and backup for manual recovery, not a silently mixed version.
       await rename(original, backup);
       try { await rename(stage, original); stage = undefined; }
       catch (error) { await rename(backup, original).catch(() => undefined); throw error; }
       this.#changed();
-      return { revision: revision(value) };
+      return { revision: nextRevision, avatarRevision: nextAvatarRevision };
     } finally {
       if (stage) await rm(stage, { recursive: true, force: true });
       await lock.close();
+      await unlink(lockPath).catch(() => undefined);
+    }
+  }
+
+  /** Replace or remove only the visual asset; the invocation revision and role files stay untouched. */
+  async updateAvatar(name: string, expectedRevision: string, expectedAvatarRevision: string | null,
+    avatar: ExpertAvatarInput | null): Promise<{ revision: string | null }> {
+    if (!NAME.test(name) || name.length > 64 || !/^[a-f0-9]{64}$/.test(expectedRevision)
+      || (expectedAvatarRevision !== null && !/^[a-f0-9]{64}$/.test(expectedAvatarRevision))) {
+      throw protocolError('invalid_request', 'Valid expert and avatar revisions required');
+    }
+    const prepared = avatar ? prepareExpertAvatar(avatar) : undefined;
+    const lockPath = join(this.root, `.lock-${name}`);
+    const lock = await open(lockPath, 'wx', 0o600).catch((error: unknown) => {
+      if (isExisting(error)) throw protocolError('conflict', 'Expert is already being edited');
+      throw error;
+    });
+    let stage: string | undefined;
+    let previousDirectory: string | undefined;
+    let previousMoved = false;
+    let nextMoved = false;
+    let committed = false;
+    let preserveStage = false;
+    const currentDirectory = join(this.root, name, AVATAR_DIRECTORY);
+    try {
+      const previous = await this.read(name);
+      if (revision(previous) !== expectedRevision) throw protocolError('conflict', 'Expert changed since preview');
+      const currentRevision = await this.#currentAvatarRevision(name);
+      if (currentRevision !== expectedAvatarRevision) throw protocolError('conflict', 'Avatar changed since preview');
+      const nextRevision = prepared?.metadata.revision ?? null;
+      if (currentRevision === nextRevision) {
+        if (nextRevision !== null) return { revision: currentRevision };
+        try { await lstat(currentDirectory); }
+        catch (error) {
+          if (isMissing(error)) return { revision: null };
+          throw error;
+        }
+        // A corrupt avatar already reads as the default, but an explicit reset still removes its residue.
+      }
+
+      stage = await mkdtemp(join(this.root, '.avatar-edit-'));
+      previousDirectory = join(stage, 'previous');
+      if (prepared) await writePreparedAvatar(join(stage, 'next'), prepared);
+      try {
+        await rename(currentDirectory, previousDirectory);
+        previousMoved = true;
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+      if (prepared) {
+        await rename(join(stage, 'next'), currentDirectory);
+        nextMoved = true;
+      }
+      committed = true;
+      this.#changed();
+      return { revision: nextRevision };
+    } catch (error) {
+      if (stage && previousDirectory && previousMoved && !committed) {
+        try {
+          if (nextMoved) await rename(currentDirectory, join(stage, 'failed'));
+          await rename(previousDirectory, currentDirectory);
+        } catch {
+          // Keep the hidden stage for manual recovery rather than deleting the only old avatar.
+          preserveStage = true;
+        }
+      }
+      throw error;
+    } finally {
+      // Cleanup must not skip the lock release or turn an already committed avatar into a reported failure.
+      if (stage && !preserveStage) await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+      await lock.close().catch(() => undefined);
       await unlink(lockPath).catch(() => undefined);
     }
   }
@@ -264,13 +429,64 @@ export class ExpertCreationFiles {
   }
 }
 
-async function readSafeFile(path: string, maximum: number): Promise<string> {
+async function writePreparedAvatar(directory: string, prepared: PreparedExpertAvatar): Promise<void> {
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(join(directory, AVATAR_METADATA), JSON.stringify(prepared.metadata, null, 2), { mode: 0o600, flag: 'wx' });
+  await writeFile(join(directory, AVATAR_IMAGE), prepared.data, { mode: 0o600, flag: 'wx' });
+}
+
+async function readAvatarDirectory(directory: string): Promise<PreparedExpertAvatar | undefined> {
+  let stat;
+  try { stat = await lstat(directory); }
+  catch (error) {
+    if (isMissing(error)) return undefined;
+    throw error;
+  }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw protocolError('invalid_request', 'Expert avatar is invalid');
+  const entries = await readdir(directory);
+  if (entries.sort().join(',') !== [AVATAR_METADATA, AVATAR_IMAGE].sort().join(',')) {
+    throw protocolError('invalid_request', 'Expert avatar is incomplete');
+  }
+  const [metadataText, data] = await Promise.all([
+    readSafeFile(join(directory, AVATAR_METADATA), MAX_AVATAR_METADATA),
+    readSafeBinary(join(directory, AVATAR_IMAGE), EXPERT_AVATAR_MAX_BYTES),
+  ]);
+  return parseStoredExpertAvatar(metadataText, data);
+}
+
+/** Best-effort exact copy for a content edit; the old directory also remains in the recovery backup. */
+async function copyAvatarForContentEdit(source: string, destination: string): Promise<void> {
+  try {
+    const stat = await lstat(source);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+    const entries = await readdir(source);
+    // Do not accidentally "repair" an invalid directory by dropping unexpected entries during a role edit.
+    if (entries.some((name) => name !== AVATAR_METADATA && name !== AVATAR_IMAGE)) return;
+  } catch { return; }
+  let created = false;
+  for (const [name, maximum] of [[AVATAR_METADATA, MAX_AVATAR_METADATA], [AVATAR_IMAGE, EXPERT_AVATAR_MAX_BYTES]] as const) {
+    let data: Buffer;
+    try { data = await readSafeBinary(join(source, name), maximum); }
+    catch { continue; }
+    if (!created) {
+      await mkdir(destination, { mode: 0o700 });
+      created = true;
+    }
+    await writeFile(join(destination, name), data, { mode: 0o600, flag: 'wx' });
+  }
+}
+
+async function readSafeBinary(path: string, maximum: number): Promise<Buffer> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.size > maximum) throw protocolError('invalid_request', 'Expert file is invalid');
-    return await file.readFile({ encoding: 'utf8' });
+    return await file.readFile();
   } finally { await file.close(); }
+}
+
+async function readSafeFile(path: string, maximum: number): Promise<string> {
+  return (await readSafeBinary(path, maximum)).toString('utf8');
 }
 
 function isExisting(error: unknown): boolean {
