@@ -35,9 +35,6 @@ function setup(options: SetupOptions = {}) {
       return { cursor: 0, records: [], hasMore: false };
     },
     async prompt() { return { accepted: true }; },
-    async modelCatalog() {
-      return { default: { provider: 'test', model: 'test' }, routableProviders: [], groups: [], failures: [] };
-    },
     async projections() { return { kind: 'sequenced' as const, asOfSeq: 0, values: {} }; },
     async resolveAgent(sessionId) { return { agent: { id: sessionId, model: { select() {} } } }; },
     cancel() { return { accepted: true }; },
@@ -51,6 +48,11 @@ function setup(options: SetupOptions = {}) {
   };
   const adapter = new HostSessionAdapter({
     controller,
+    modelController: {
+      async catalog() {
+        return { default: { provider: 'test', model: 'test' }, routableProviders: [], groups: [], failures: [] };
+      },
+    },
     workspaceRegistry,
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
     policy: new WorkspacePolicy({
@@ -72,6 +74,31 @@ function feedbackService(overrides: Partial<HostMessageFeedbackService> = {}): H
     async delete() { return { ok: true, value: { absent: true as const } }; },
     ...overrides,
   };
+}
+
+async function assertFeedbackRejection(
+  method: 'list' | 'put' | 'delete',
+  hostCode: string,
+  expectedCode: 'not_found' | 'conflict' | 'internal_error',
+): Promise<void> {
+  const hostFailure = (): never => {
+    throw Object.assign(new Error('secret Host persistence detail'), { code: hostCode });
+  };
+  const { adapter } = setup({ feedback: feedbackService({
+    async list() { return hostFailure(); },
+    async put() { return hostFailure(); },
+    async delete() { return hostFailure(); },
+  }) });
+  const params = method === 'list'
+    ? { sessionId: 's1', workspaceId: 'ws-1' }
+    : method === 'put'
+      ? { sessionId: 's1', workspaceId: 'ws-1', messageId: item.messageId, rating: 'negative', ifVersion: item.version }
+      : { sessionId: 's1', workspaceId: 'ws-1', messageId: item.messageId, ifVersion: item.version };
+  await assert.rejects(adapter[`feedback.${method}`](params as never, context), (error: unknown) => {
+    assert.equal((error as { code?: unknown }).code, expectedCode);
+    assert.doesNotMatch(String((error as Error).message), /secret Host persistence detail/);
+    return true;
+  });
 }
 
 const context = { signal: new AbortController().signal, requestId: 'req-feedback-context' };
@@ -161,6 +188,27 @@ test('Host business failures map to stable Connector error codes without leaking
       sessionId: 's1', workspaceId: 'ws-1', messageId: item.messageId, rating: 'negative', ifVersion: item.version,
     }, { ...context, requestId: `req-${failure.hostCode}` }), { code: failure.code });
   }
+});
+
+test('feedback.list maps 0.3 Session resolution rejections to stable safe errors', async () => {
+  await assertFeedbackRejection('list', 'session/not-found', 'not_found');
+  await assertFeedbackRejection('list', 'session/agent-busy', 'conflict');
+  await assertFeedbackRejection('list', 'session/writer-held', 'conflict');
+  await assertFeedbackRejection('list', 'gateway/internal', 'internal_error');
+});
+
+test('feedback.put maps 0.3 Session resolution rejections to stable safe errors', async () => {
+  await assertFeedbackRejection('put', 'session/not-found', 'not_found');
+  await assertFeedbackRejection('put', 'session/agent-busy', 'conflict');
+  await assertFeedbackRejection('put', 'session/writer-held', 'conflict');
+  await assertFeedbackRejection('put', 'gateway/internal', 'internal_error');
+});
+
+test('feedback.delete maps 0.3 Session resolution rejections to stable safe errors', async () => {
+  await assertFeedbackRejection('delete', 'session/not-found', 'not_found');
+  await assertFeedbackRejection('delete', 'session/agent-busy', 'conflict');
+  await assertFeedbackRejection('delete', 'session/writer-held', 'conflict');
+  await assertFeedbackRejection('delete', 'gateway/internal', 'internal_error');
 });
 
 test('missing or partial Host messageFeedback service degrades every operation explicitly', async () => {

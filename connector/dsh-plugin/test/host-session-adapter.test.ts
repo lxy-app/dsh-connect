@@ -75,9 +75,6 @@ function setup(overrides: SetupOverrides = {}) {
       return { cursor: 1, records: [{ type: 'event', event: { type: 'turn/end', seq: 1, time: 1_000, data: {} } }], hasMore: false };
     },
     async prompt(request, signal) { calls.push(['prompt', request, signal]); return { accepted: true }; },
-    async modelCatalog() {
-      return { default: { provider: 'deepseek', model: 'deepseek-chat' }, routableProviders: [], groups: [], failures: [] };
-    },
     async projections() { return { kind: 'sequenced' as const, asOfSeq: 1, values: {} }; },
     async resolveAgent(sessionId) { return { agent: { id: sessionId, model: { select() {} } } }; },
     cancel(request) { calls.push(['cancel', request]); return { accepted: true }; },
@@ -113,7 +110,13 @@ function setup(overrides: SetupOverrides = {}) {
     async resolveCallConfig(selection) { return selection; },
   };
   const adapter = new HostSessionAdapter({
-    controller, llm, workspaceRegistry, policy, deviceId: 'dev-1', emit: (event) => emitted.push(event),
+    controller,
+    modelController: {
+      async catalog() {
+        return { default: { provider: 'deepseek', model: 'deepseek-chat' }, routableProviders: [], groups: [], failures: [] };
+      },
+    },
+    llm, workspaceRegistry, policy, deviceId: 'dev-1', emit: (event) => emitted.push(event),
     logger: { warn() {} },
     ...(overrides.attachments ? { attachments: overrides.attachments } : {}),
     ...(overrides.promptAttachments ? { promptAttachments: overrides.promptAttachments } : {}),
@@ -138,12 +141,12 @@ test('list derives workspace ownership from workspaceRegistry and filters grants
   });
 });
 
-test('list forwards only granted workspace candidates and still filters old Host results', async () => {
+test('list sends only the supported cursor and filters workspace ownership locally', async () => {
   const { adapter, calls } = setup();
   const signal = new AbortController().signal;
   const result = await adapter.list({ workspaceIds: ['ws-a', 'ws-b'] }, { signal });
   assert.deepEqual(result.sessions.map((session) => session.sessionId), ['s1']);
-  assert.deepEqual(calls.find(([method]) => method === 'list'), ['list', { cursor: undefined, workspaceIds: ['ws-a'] }, signal]);
+  assert.deepEqual(calls.find(([method]) => method === 'list'), ['list', { cursor: undefined }, signal]);
 
   const previous = calls.length;
   assert.deepEqual(await adapter.list({ workspaceIds: ['ws-b'] }, { signal }), { sessions: [] });

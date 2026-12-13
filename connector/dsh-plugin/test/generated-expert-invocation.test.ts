@@ -18,7 +18,6 @@ function controller(): SessionController {
   return { async list() { return { items: [] }; }, async create() { return { sessionId: 'unused' }; },
     async events() { return { cursor: 0, records: [], hasMore: false }; },
     async prompt() { return { accepted: true }; },
-    async modelCatalog() { return { default: { provider: 'test', model: 'test-model' }, routableProviders: [], groups: [], failures: [] }; },
     async projections() { return null; },
     async resolveAgent() { return { error: { code: 'session/not-found', message: 'not found' } }; },
     cancel() { return { accepted: true }; }, async *follow(): AsyncGenerator<SessionFollowFrame, void, unknown> {},
@@ -76,6 +75,11 @@ async function host(t: TestContext, options: { skills: boolean; listen: boolean 
   };
   const ctx: HostContext = {
     sessionController: controller(),
+    modelController: {
+      async catalog() {
+        return { default: { provider: 'test', model: 'test-model' }, routableProviders: [], groups: [], failures: [] };
+      },
+    },
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
     workspaceRegistry: { list: () => [] },
     connection: { admit(req) { return { peer: { principal: { kind: (req as unknown as { principal: string }).principal } } }; } },

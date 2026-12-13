@@ -165,9 +165,11 @@ interface UiConversationCapability {
   };
 }
 
-type ReferenceChipComponent = ReactTypes.ComponentType<{
-  readonly appearance: 'session'; readonly label: string; readonly title?: string;
-}>;
+type ColorScheme = 'light' | 'dark';
+interface ThemeSnapshot {
+  readonly active: { readonly colorScheme: ColorScheme };
+}
+type UseTheme = <T>(selector: (snapshot: ThemeSnapshot) => T) => T;
 
 type GeneratedExpertPresentationState =
   | { readonly status: 'loading' | 'unavailable' }
@@ -219,13 +221,6 @@ window.__ModuleLoader__.load({
   id: '@lxyapp/dsh-connect',
   factory(require) {
     const React = require('react') as ReactApi;
-    // This optional module is already supplied by DSH's conversation UI. Never
-    // make it a hard package dependency: old Hosts must retain the whole Client.
-    const ReferenceChip = ((): ReferenceChipComponent | undefined => {
-      try {
-        return (require('@deepseek-ai/dsh-client-ui-primitives') as { ReferenceChip?: ReferenceChipComponent }).ReferenceChip;
-      } catch { return undefined; }
-    })();
     const h = React.createElement;
     const { useCallback, useEffect, useRef, useState } = React;
     const NS = 'dsh-connect';
@@ -1003,6 +998,7 @@ window.__ModuleLoader__.load({
       .dsc-expert-main{display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0}.dsc-expert-list-avatar{display:inline-grid;place-items:center;width:40px;height:40px;flex:0 0 40px;border-radius:10px;object-fit:cover;font-size:16px}.dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-row>.dsc-button{flex:0 0 auto;min-width:104px;white-space:nowrap}.dsc-expert-meta{flex:1;min-width:0}.dsc-expert-name{font-weight:680;overflow-wrap:anywhere}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
       .dsc-expert-picker{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:min(100%,520px);font:11px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-expert-picker select,.dsc-expert-picker button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:4px 7px}.dsc-expert-picker small{font-size:10px;overflow-wrap:anywhere}.dsc-expert-picker textarea{width:100%;min-height:44px;resize:vertical;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
       .dsc-generated-expert-reference{position:relative;display:inline-flex;align-items:center;gap:4px;max-width:100%}.dsc-generated-expert-visual,.dsc-generated-expert-state{user-select:none}.dsc-generated-expert-state{font-size:.85em;opacity:.72}.dsc-generated-expert-copy-source{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;user-select:text}
+      .dsc-reference-chip{display:inline;max-width:100%;margin:0 2px;color:var(--dsw-alias-state-business-primary);font-weight:500;white-space:inherit;overflow-wrap:anywhere;text-align:inherit}.dsc-reference-icon{width:1em;height:1em;margin-right:4px;vertical-align:-.125em}
       .dsc-generated-quick-pick{display:inline-flex;flex:none;align-items:center;gap:7px;flex-wrap:nowrap;font:13px/1.4 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-generated-quick-pick button,.dsc-generated-quick-pick select{font:inherit;font-weight:500;min-height:28px;white-space:nowrap;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:3px 10px}.dsc-generated-quick-pick button:focus-visible,.dsc-generated-quick-pick select:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;align-items:center;gap:10px;width:100%;min-height:64px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-avatar{display:inline-grid;place-items:center;width:40px;height:40px;flex:0 0 40px;border-radius:10px;object-fit:cover;font-size:16px}.dsc-generated-dialog-text{display:grid;gap:2px;flex:1;min-width:0}.dsc-generated-dialog-text strong{color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}.dsc-generated-dialog-text>span{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}.dsc-generated-dialog-check{flex:0 0 auto;font-size:15px!important;font-weight:700;color:var(--dsw-alias-label-primary)!important}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-creation-avatar{margin:0 0 16px;padding:14px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}.dsc-creation-avatar-main{display:flex;align-items:center;gap:14px;min-width:0}.dsc-creation-avatar-image{width:96px;height:96px;flex:0 0 96px;border-radius:20px;object-fit:cover}.dsc-creation-avatar-copy{display:grid;gap:4px;min-width:0;flex:1;overflow-wrap:anywhere}.dsc-creation-avatar-copy>span{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-creation-avatar-state{font-size:11px!important}.dsc-creation-avatar-small{display:grid;justify-items:center;gap:4px;flex:0 0 56px;color:var(--dsw-alias-label-secondary);font-size:10px}.dsc-creation-avatar-small-image{width:40px;height:40px;border-radius:10px;object-fit:cover}.dsc-creation-avatar .dsc-copy{margin:10px 0 0}.dsc-creation-avatar .dsc-actions{margin-top:10px}@media(max-width:480px){.dsc-creation-avatar-main{align-items:flex-start;flex-wrap:wrap}.dsc-creation-avatar-copy{flex-basis:calc(100% - 110px)}.dsc-creation-avatar-small{display:none}}
@@ -1023,6 +1019,19 @@ window.__ModuleLoader__.load({
     function Icon({ size = 22 }: IconProps): ReactTypes.ReactElement {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
         h('rect', { x: 3, y: 4, width: 18, height: 13, rx: 2 }), h('path', { d: 'M8 21h8M12 17v4M7 9l2 2-2 2M11 13h5' }));
+    }
+
+    /** Display-only session reference, kept local instead of importing another Client package. */
+    function ExpertReferenceChip({ label, title }: { readonly label: string; readonly title: string }): ReactTypes.ReactElement {
+      return h('span', { className: 'dsc-reference-chip', 'data-ref-chip': 'session', title },
+        h('svg', { width: 16, height: 16, className: 'dsc-reference-icon', viewBox: '0 0 16 16', fill: 'none',
+          'aria-hidden': true, strokeWidth: 1 },
+          h('path', { vectorEffect: 'non-scaling-stroke', d: 'M5 6.75H11', stroke: 'currentColor' }),
+          h('path', { vectorEffect: 'non-scaling-stroke', d: 'M5 9H8', stroke: 'currentColor' }),
+          h('path', { vectorEffect: 'non-scaling-stroke',
+            d: 'M2.37067 11.2497C1.5872 9.89252 1.32042 8.29798 1.61945 6.7597C1.91847 5.22141 2.76317 3.84293 3.99801 2.87809C5.23285 1.91325 6.7747 1.427 8.33964 1.50888C9.90458 1.59076 11.3873 2.23526 12.5147 3.32369C13.6422 4.41232 14.3384 5.8717 14.4751 7.43304C14.6118 8.99438 14.1797 10.5525 13.2585 11.8205C12.3372 13.0885 10.9889 13.9809 9.4617 14.3334C8.18666 14.6277 6.8587 14.529 5.64964 14.0601C5.17095 13.8745 4.76937 13.4929 4.26509 13.3963C3.67389 13.2832 2.95232 13.5595 2.0377 14.3334',
+            stroke: 'currentColor' })),
+        label);
     }
 
     type ButtonProps = ReactTypes.ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -1048,7 +1057,9 @@ window.__ModuleLoader__.load({
     }
 
     /** A per-session projection of the same Connector pending map as the phone and main panel. */
-    function SessionApprovalDock({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
+    function SessionApprovalDock({ ctx, t, sessionId, colorScheme }: ConnectorProps & {
+      readonly sessionId: string; readonly colorScheme: ColorScheme;
+    }): ReactTypes.ReactElement | null {
       const activeSession = useRef(sessionId);
       activeSession.current = sessionId;
       const inflightDecision = useRef<string | null>(null);
@@ -1197,7 +1208,7 @@ window.__ModuleLoader__.load({
       const visible = currentItems.length > 0 || currentFeedback.length > 0 || fetchError?.sessionId === sessionId;
       return h(React.Fragment, null,
         h('div', { className: 'dsc-sr-only', role: 'status', 'aria-live': 'polite' }, announcement),
-        visible && h('div', { className: 'dsc-session-dock-axis' }, h('section', { className: 'dsc-session-dock', 'data-theme': hostIsDark() ? 'dark' : 'light',
+        visible && h('div', { className: 'dsc-session-dock-axis' }, h('section', { className: 'dsc-session-dock', 'data-theme': colorScheme,
         'aria-label': t('pendingTitle'), 'data-session-id': sessionId },
       h('div', { className: 'dsc-session-dock-heading' }, t('pendingTitle')),
       fetchError?.sessionId === sessionId && h('div', { className: 'dsc-session-dock-alert', role: 'status' }, fetchError.text),
@@ -1810,7 +1821,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsc-expert-copy' }, `${item.kind} · ${item.source} · ${item.scope} · ${item.state}${item.detail ? ` · ${item.detail}` : ''}`))))));
     }
 
-    function Connector({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
+    function Connector({ ctx, t, colorScheme }: ConnectorProps & { readonly colorScheme: ColorScheme }): ReactTypes.ReactElement {
       const [panelSection, setPanelSection] = useState<'connection' | 'assets'>('connection');
       const [assetView, setAssetView] = useState<'creation' | 'inventory'>('creation');
       const [status, setStatus] = useState<ConnectorStatus | null>(null);
@@ -2214,7 +2225,7 @@ window.__ModuleLoader__.load({
               }, busy === 'pair' ? t('connecting') : t('savePair')))));
       }
 
-      return h('div', { className: 'dsc-root', 'data-theme': hostIsDark() ? 'dark' : 'light' }, h('main', { className: 'dsc-wrap' },
+      return h('div', { className: 'dsc-root', 'data-theme': colorScheme }, h('main', { className: 'dsc-wrap' },
         h('header', { className: 'dsc-brand' }, h('div', { className: 'dsc-logo' }, h(Icon)), h('div', null, h('div', { className: 'dsc-title' }, t('title')), h('div', { className: 'dsc-sub' }, t('subtitle')))),
         h('div', { className: 'dsc-panel-tabs', role: 'group', 'aria-label': t('experts') },
           h('button', { type: 'button', 'aria-pressed': panelSection === 'connection', className: `dsc-panel-tab ${panelSection === 'connection' ? 'on' : ''}`, onClick: () => setPanelSection('connection') }, t('expertConnection')),
@@ -2232,7 +2243,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'connection', 'inputTriggers', 'sessions', 'conversation'],
+      inject: ['slots', 'locale', 'connection', 'inputTriggers', 'sessions', 'conversation', 'theme'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, 'zh', DICTS.zh));
         ctx.effect(() => ctx.locale.register(NS, 'en', DICTS.en));
@@ -2240,7 +2251,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.inputTriggers.registerSource(sourceFor(t)));
         ctx.effect(() => ctx.inputTriggers.registerSource(generatedExpertReferenceSource(ctx, t)));
         const uiConversation = ctx.get?.('uiConversation') as UiConversationCapability | undefined;
-        if (uiConversation?.userText && ReferenceChip) {
+        if (uiConversation?.userText) {
           const subscribePresentation = expertPresentationSubscriptions(ctx);
           function GeneratedExpertUserTextReference({ node, raw }: { readonly node: GeneratedExpertUserTextNode; readonly raw: string }): ReactTypes.ReactElement {
             const [presentation, setPresentation] = useState<GeneratedExpertPresentationState>({ status: 'loading' });
@@ -2255,7 +2266,7 @@ window.__ModuleLoader__.load({
             const title = unavailable ? `${t('newExpertUnreadable')}\n${raw}` : raw;
             return h('span', { className: 'dsc-generated-expert-reference' },
               h('span', { className: 'dsc-generated-expert-visual' },
-                h(ReferenceChip!, { appearance: 'session', label, title }),
+                h(ExpertReferenceChip, { label, title }),
                 unavailable && h('span', { className: 'dsc-generated-expert-state' }, t('newExpertUnreadable'))),
               // Selection/copy exposes the Session Log spelling, never the friendly label.
               h('span', { className: 'dsc-generated-expert-copy-source', 'aria-hidden': true }, raw));
@@ -2271,13 +2282,15 @@ window.__ModuleLoader__.load({
         style.textContent = CSS;
         document.head.appendChild(style);
         ctx.effect(() => () => style.remove());
-        function Root(): ReactTypes.ReactElement {
+        function Root({ useTheme }: { readonly useTheme: UseTheme }): ReactTypes.ReactElement {
+          const colorScheme = useTheme(snapshot => snapshot.active.colorScheme);
           const [, revision] = useState(0);
           useEffect(() => ctx.locale.subscribe(() => revision((value) => value + 1)), []);
-          return h(Connector, { ctx, t });
+          return h(Connector, { ctx, t, colorScheme });
         }
-        function SessionRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
-          return h(SessionApprovalDock, { key: sessionId, ctx, t, sessionId });
+        function SessionRoot({ sessionId, useTheme }: { readonly sessionId: string; readonly useTheme: UseTheme }): ReactTypes.ReactElement | null {
+          const colorScheme = useTheme(snapshot => snapshot.active.colorScheme);
+          return h(SessionApprovalDock, { key: sessionId, ctx, t, sessionId, colorScheme });
         }
         function ExpertWarningRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
           return h(ExpertSessionWarning, { key: sessionId, ctx, t, sessionId });
@@ -2316,13 +2329,6 @@ window.__ModuleLoader__.load({
     };
   },
 });
-
-/** Follow the host's selected theme, which can differ from the OS preference. */
-function hostIsDark(): boolean {
-  const match = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(getComputedStyle(document.body).backgroundColor);
-  if (!match) return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  return 0.299 * Number(match[1]) + 0.587 * Number(match[2]) + 0.114 * Number(match[3]) < 128;
-}
 
 /** Order-insensitive comparison so reordered grants are not "dirty". */
 function sameSet(left: readonly string[], right: readonly string[]): boolean {

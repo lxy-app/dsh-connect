@@ -1,6 +1,6 @@
 import { ExpertCreationFiles } from './expert-creation-files.js';
 
-/** DSH 0.2.2-rc.5 `skills.registerProvider` contract, kept local until Host integration. */
+/** The DSH `skills.registerProvider` contract used by this plugin. */
 export interface GeneratedExpertSkillControl {
   readonly signal: AbortSignal;
   readonly invalidate: () => void;

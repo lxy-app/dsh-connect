@@ -966,6 +966,27 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
       get(name) {
         return name === 'messageFeedback' && feedbackAvailable ? messageFeedback : undefined;
       },
+      modelController: {
+        async catalog() {
+          return {
+            default: defaultModel,
+            routableProviders: ['deepseek'],
+            groups: [{
+              id: 'deepseek',
+              name: 'DeepSeek',
+              models: [
+                { id: 'deepseek-chat', name: 'DeepSeek Chat' },
+                {
+                  id: 'deepseek-reasoner',
+                  name: 'DeepSeek Reasoner',
+                  reasoning: { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' },
+                },
+              ],
+            }],
+            failures: [],
+          };
+        },
+      },
       on(name, listener) {
         interactionListeners.set(name, listener);
         return () => { if (interactionListeners.get(name) === listener) interactionListeners.delete(name); };
@@ -1086,25 +1107,6 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
             follow.push({ type: 'event', event: { type: 'turn/end', seq: 3, time: 3_000, data: { reason: 'completed' } } });
           }
           return { accepted: true };
-        },
-        async modelCatalog() {
-          return {
-            default: defaultModel,
-            routableProviders: ['deepseek'],
-            groups: [{
-              id: 'deepseek',
-              name: 'DeepSeek',
-              models: [
-                { id: 'deepseek-chat', name: 'DeepSeek Chat' },
-                {
-                  id: 'deepseek-reasoner',
-                  name: 'DeepSeek Reasoner',
-                  reasoning: { efforts: [{ id: 'high', name: 'High' }], defaultEffort: 'high' },
-                },
-              ],
-            }],
-            failures: [],
-          };
         },
         async projections() {
           return {

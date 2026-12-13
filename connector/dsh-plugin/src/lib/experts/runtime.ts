@@ -49,7 +49,7 @@ export class ExpertRuntime {
       // A retired Session may already have reached the Host via native Send.
       // Do not let its old role or an unclassified input reach the model.
       const historical = this.state(agent.session);
-      if (!legacyExpertSessionSafe(historical, this.#native ? this.preselectState(agent.session) : undefined)) {
+      if (!legacyExpertSessionSafe(historical, this.preselectState(agent.session))) {
         return { kind: 'reject' };
       }
       return original;
@@ -79,10 +79,15 @@ export class ExpertRuntime {
     const actualWorkspace = this.requireWorkspace(sessionId, workspaceId);
     const projection = await this.ctx.sessionController.projections({ sessionId }, signal ?? new AbortController().signal);
     const result = sessionProjectionResult(sessionId, actualWorkspace, projection);
-    if (!this.#native || result.status !== 'ready') return result;
+    if (result.status !== 'ready') return result;
     try {
       if (!projection || projection.kind !== 'sequenced') throw new Error('Unsequenced projection');
       const native = readPreselectState(projection.values[PRESELECT_PROJECTION]);
+      if (!this.#native) {
+        return hasRetiredPreselectHistory(native)
+          ? { ...result, status: 'unknown', error: 'legacy_expert_retired' }
+          : result;
+      }
       return { ...result, native: { available: true, selected: native.selected?.expert ?? null,
         selectionSeq: native.selected?.seq ?? null, required: native.requiredGuardIds.includes(EXPERT_GUARD_ID),
         unknown: native.unknown || Object.keys(native.malformedRuns).length > 0
@@ -107,7 +112,7 @@ export class ExpertRuntime {
     let historical: ExpertProjectionFact;
     try { historical = this.state(agent.session); }
     catch { throw protocolError('expert_selection_unknown', 'Cannot read retired Expert Session facts'); }
-    if (!legacyExpertSessionSafe(historical, this.#native ? this.preselectState(agent.session) : undefined)) {
+    if (!legacyExpertSessionSafe(historical, this.preselectState(agent.session))) {
       throw protocolError('legacy_expert_retired', 'This Session contains retired Expert facts; start a new ordinary Session');
     }
     signal.throwIfAborted();
@@ -178,11 +183,12 @@ export class ExpertRuntime {
       ]);
       if (this.#disposed) { await Promise.all([store.close(), projection.dispose()]); return; }
       this.#store = store; this.#projection = projection;
+      // History remains authoritative even when 0.3 removed the retired guard APIs.
+      this.#preselectProjection = await this.ctx.sessionProjections.register(preselectProjectionDefinition());
       const loop = this.ctx.get?.('agentLoop') as HostExpertAgentLoop | undefined;
       const controller = this.ctx.sessionController;
       if (typeof controller.registerPromptGuard === 'function' && typeof controller.setRequiredPromptGuards === 'function'
         && typeof loop?.registerClaimGuard === 'function' && typeof loop.wakePending === 'function') {
-        this.#preselectProjection = await this.ctx.sessionProjections.register(preselectProjectionDefinition());
         this.ctx.effect(() => controller.registerPromptGuard!(EXPERT_GUARD_ID, (agent) => this.checkNative(agent)), 'dsh-connect: expert prompt guard');
         this.ctx.effect(() => loop.registerClaimGuard(EXPERT_GUARD_ID, (agent) => this.checkNative(agent)), 'dsh-connect: expert claim guard');
         this.#native = true;
@@ -219,8 +225,13 @@ export function legacyExpertSessionSafe(historical: ExpertProjectionFact, native
   // Even an unknown/failed request with no selected/built wire view is a retired Session.
   if (Object.keys(historical.requests).length || historical.view.selected || historical.view.built) return false;
   if (!native) return true;
-  return !native.unknown && !native.requiredGuardIds.includes(EXPERT_GUARD_ID) && !native.selected
-    && Object.keys(native.requests).length === 0 && Object.keys(native.malformedRuns).length === 0;
+  return !hasRetiredPreselectHistory(native);
+}
+
+function hasRetiredPreselectHistory(native: PreselectState): boolean {
+  return native.unknown || native.requiredGuardIds.includes(EXPERT_GUARD_ID) || native.selected !== null
+    || Object.keys(native.requests).length > 0 || Object.keys(native.runs).length > 0
+    || Object.keys(native.malformedRuns).length > 0;
 }
 
 export function sessionProjectionResult(

@@ -73,10 +73,6 @@ function setup(options: SetupOptions = {}) {
       if (options.prompt) return options.prompt(request, signal);
       return { accepted: true as const };
     },
-    async modelCatalog() {
-      calls.push('modelCatalog');
-      return catalog;
-    },
     async projections(request, signal) {
       calls.push('projections');
       if (options.projections) return options.projections(request, signal);
@@ -128,6 +124,12 @@ function setup(options: SetupOptions = {}) {
   };
   const adapter = new HostSessionAdapter({
     controller,
+    modelController: {
+      async catalog() {
+        calls.push('modelCatalog');
+        return catalog;
+      },
+    },
     llm,
     workspaceRegistry,
     policy: new WorkspacePolicy({

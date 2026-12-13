@@ -32,7 +32,7 @@ import { BuiltinExpertAvatars } from './lib/builtin-expert-avatars.js';
 export const name = 'dsh-connect-connector';
 export const inject = [
   'sessionController', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads',
-  'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
+  'modelController', 'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
 ];
 
 const VERSION = '0.2.2';
@@ -163,7 +163,7 @@ function creationRpcFailure(error: unknown): { code: string; message: string } {
 
 async function readCreationModelCatalog(ctx: HostContext) {
   try {
-    return await ctx.sessionController.modelCatalog();
+    return await ctx.modelController.catalog();
   } catch {
     throw protocolError('model_unavailable', 'Available DSH models could not be read');
   }

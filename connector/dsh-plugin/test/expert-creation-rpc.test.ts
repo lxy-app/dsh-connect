@@ -6,15 +6,24 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { apply } from '../src/index.js';
-import type { HostContext, SessionController, SessionFollowFrame, WebRoute } from '../src/host-api.js';
+import type { HostContext, HostModelController, SessionController, SessionFollowFrame, WebRoute } from '../src/host-api.js';
 
 const metadata = JSON.stringify({ name: 'quality-mentor', expertType: 'agent', displayName: '质量导师',
   description: '审阅方案', profession: '质量顾问' });
 
-function controller(catalogFailure: () => unknown = () => undefined, defaultAvailable: () => boolean = () => true): SessionController {
+function controller(): SessionController {
   return { async list() { return { items: [] }; }, async create() { return { sessionId: 'unused' }; },
     async events() { return { cursor: 0, records: [], hasMore: false }; },
-    async prompt() { return { accepted: true }; }, async modelCatalog() {
+    async prompt() { return { accepted: true }; },
+    async projections() { return null; },
+    async resolveAgent() { return { error: { code: 'session/not-found', message: 'not found' } }; },
+    cancel() { return { accepted: true }; }, async *follow(): AsyncGenerator<SessionFollowFrame, void, unknown> {},
+  };
+}
+
+function modelController(catalogFailure: () => unknown = () => undefined, defaultAvailable: () => boolean = () => true): HostModelController {
+  return {
+    async catalog() {
       const failure = catalogFailure();
       if (failure) throw failure;
       return { default: { provider: 'test', model: 'test-model', reasoningEffort: 'high' },
@@ -22,9 +31,7 @@ function controller(catalogFailure: () => unknown = () => undefined, defaultAvai
           ...(defaultAvailable() ? [{ id: 'test-model', name: 'Test model' }] : []),
           { id: 'other-model', name: 'Other model' },
         ] }], failures: [{ id: 'broken', name: 'Broken provider', message: 'secret provider detail' }] };
-    }, async projections() { return null; },
-    async resolveAgent() { return { error: { code: 'session/not-found', message: 'not found' } }; },
-    cancel() { return { accepted: true }; }, async *follow(): AsyncGenerator<SessionFollowFrame, void, unknown> {},
+    },
   };
 }
 
@@ -60,7 +67,8 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
   const warnings: string[] = [];
   const selections: { provider: string; model: string; reasoningEffort?: string }[] = [];
   const ctx: HostContext = {
-    sessionController: controller(() => catalogFailure, () => defaultAvailable),
+    sessionController: controller(),
+    modelController: modelController(() => catalogFailure, () => defaultAvailable),
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
     workspaceRegistry: { list: () => [] },
     connection: { admit(req) { return { peer: { principal: { kind: (req as unknown as { principal: string }).principal } } }; } },
