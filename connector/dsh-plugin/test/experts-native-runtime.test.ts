@@ -9,7 +9,7 @@ import { foldLog } from '../src/lib/experts/projection.js';
 
 const expert = { expertId: 'legacy', version: '1', sha256: 'a'.repeat(64) };
 const intent = { v: 1, sessionId: 's1', workspaceId: 'ws1', requestId: 'req-1', expert };
-function fixture() {
+function fixture({ native = true }: { readonly native?: boolean } = {}) {
   const events: SessionWireEvent[] = [];
   const session: ExpertHostSession = { id: 's1', inheritedEventCount: 0, snapshotEvents: () => events };
   const agent: ExpertHostAgent = { id: 's1', session, status: 'idle',
@@ -20,19 +20,26 @@ function fixture() {
   const registeredCommands: string[] = [];
   const preselectState = (): PreselectState => events.reduce<PreselectState>(foldPreselect, emptyPreselectState());
   const append = (type: string, data: unknown) => events.push({ type, data, seq: events.length, time: Date.now() });
+  let preStepListener: ((payload: { agent: ExpertHostAgent }, next: () => Promise<{ readonly kind: 'enter' }>) => Promise<unknown>) | undefined;
   const ctx = {
     sessionController: {
       resolveAgent: async () => ({ agent }),
       projections: async () => ({ kind: 'sequenced', asOfSeq: events.length - 1,
         values: { dshConnectExpert: foldLog(events).view, dshConnectExpertPreselect: preselectState() } }),
-      registerPromptGuard: (id: string, guard: (a: ExpertHostAgent) => void) => { prompt.set(id, guard); return () => prompt.delete(id); },
-      setRequiredPromptGuards: () => {},
+      ...native ? {
+        registerPromptGuard: (id: string, guard: (a: ExpertHostAgent) => void) => { prompt.set(id, guard); return () => prompt.delete(id); },
+        setRequiredPromptGuards: () => {},
+      } : {},
     },
     workspaceRegistry: { list: () => [{ id: 'ws1', path: '/work', title: 'work', sessionIds: ['s1'], createdAt: '', updatedAt: '' }] },
     commands: { register: (definition: { name: string }) => { registeredCommands.push(definition.name); return () => {}; } },
-    get: (name: string) => name === 'agentLoop' ? { registerClaimGuard: (id: string, guard: (a: ExpertHostAgent) => void) => {
+    get: (name: string) => native && name === 'agentLoop' ? { registerClaimGuard: (id: string, guard: (a: ExpertHostAgent) => void) => {
       claim.set(id, guard); return () => claim.delete(id);
     }, wakePending: () => {} } : undefined,
+    on: (name: string, listener: typeof preStepListener) => {
+      if (name === 'agent/pre-step') preStepListener = listener;
+      return () => { preStepListener = undefined; };
+    },
     sessionProjections: { register: async (definition: { key: string }) => ({
       stateOf: () => definition.key === 'dshConnectExpertPreselect' ? preselectState() : foldLog(events), dispose: async () => {},
     }) },
@@ -42,7 +49,11 @@ function fixture() {
   } as unknown as ExpertHostContext;
   const runtime = new ExpertRuntime(ctx, ctx.workspaceRegistry);
   return { runtime, append, events, registeredCommands,
-    prompt: () => prompt.get(EXPERT_GUARD_ID)?.(agent), claim: () => claim.get(EXPERT_GUARD_ID)?.(agent) };
+    prompt: () => prompt.get(EXPERT_GUARD_ID)?.(agent), claim: () => claim.get(EXPERT_GUARD_ID)?.(agent),
+    preStep: async () => {
+      assert.ok(preStepListener);
+      return preStepListener({ agent }, async () => ({ kind: 'enter' as const }));
+    } };
 }
 
 test('retired native preselection command is absent but historical prompt and claim guards remain', async () => {
@@ -66,4 +77,21 @@ test('orphan malformed preselection remains closed even without a required guard
   assert.throws(f.claim, { code: 'expert_selection_unknown' });
   assert.equal((await f.runtime.getSession('s1')).status, 'ready');
   await f.runtime.dispose();
+});
+
+test('0.3 without retired guard APIs still refuses preselect history', async () => {
+  for (const history of ['guard', 'command'] as const) {
+    const f = fixture({ native: false });
+    await f.runtime.ready();
+    if (history === 'guard') f.append('session/prompt-guard', { requiredGuardIds: [EXPERT_GUARD_ID] });
+    else f.append('command/run', { name: 'expert-preselect', commandId: `legacy-${history}`, args: JSON.stringify(intent) });
+    await assert.rejects(f.runtime.assertOrdinaryPromptAllowed('s1', 'ws1', new AbortController().signal), {
+      code: 'legacy_expert_retired',
+    });
+    assert.deepEqual(await f.preStep(), { kind: 'reject' });
+    assert.deepEqual(await f.runtime.getSession('s1'), {
+      sessionId: 's1', workspaceId: 'ws1', status: 'unknown', error: 'legacy_expert_retired',
+    });
+    await f.runtime.dispose();
+  }
 });

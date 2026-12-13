@@ -114,12 +114,14 @@ test('registered RPC preserves the Connection response envelope', async () => {
 
 test('Connection admission rejection is preserved', async () => {
   const state = setup();
-  const req = request('', { admission: { rejection: 401 } });
-  const res = response();
-  assert.ok(state.route);
-  await state.route.handler(req, serverResponse(res));
-  assert.equal(res.status, 401);
-  assert.equal(res.body, 'unauthorized');
+  for (const [rejection, body] of [[401, 'unauthorized'], [403, 'forbidden'], [503, 'unavailable']] as const) {
+    const req = request('', { admission: { rejection } });
+    const res = response();
+    assert.ok(state.route);
+    await state.route.handler(req, serverResponse(res));
+    assert.equal(res.status, rejection);
+    assert.equal(res.body, body);
+  }
 });
 
 test('Host-admitted Peer bypasses connection admission', async () => {

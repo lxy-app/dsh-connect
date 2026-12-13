@@ -43,11 +43,11 @@
     "prepack": "npm run build"
   },
   "engines": {
-    "node": ">=24",
-    "dsh": "^0.2.1"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0 || ~4.2.0-0"
+    "@deepseek-ai/cordis": "~4.2.0"
   },
   "dependencies": {
     "ws": "^8.22.0"
@@ -73,7 +73,8 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-api-session-controller": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-api-session-controller": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-settings-controller": "0.3.0-rc.1",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/ws": "^8.18.2",

@@ -7,7 +7,7 @@ import { emptyPreselectState, EXPERT_GUARD_ID } from '../src/lib/experts/presele
 
 test('legacy Host pre-step refuses model dispatch even for native user input', async () => {
   const runtime = await readFile(new URL('../../src/lib/experts/runtime.ts', import.meta.url), 'utf8');
-  assert.match(runtime, /if \(!legacyExpertSessionSafe\(historical, this\.#native/);
+  assert.match(runtime, /if \(!legacyExpertSessionSafe\(historical, this\.preselectState\(agent\.session\)\)\)/);
   assert.match(runtime, /return \{ kind: 'reject' \}/);
   assert.doesNotMatch(runtime, /register\(\{\s*name: EXPERT_COMMAND/);
 });

@@ -19,6 +19,7 @@ async function harness(result: { ok: true; value: unknown } | { ok: false }) {
   const disposers: (() => void)[] = [];
   const dictionaries: Record<string, string> = {};
   const calls: unknown[] = [];
+  const requestedModules: string[] = [];
   const react = {
     createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Element =>
       ({ type, props: { ...(props ?? {}), children } }),
@@ -37,8 +38,8 @@ async function harness(result: { ok: true; value: unknown } | { ok: false }) {
   };
   const loader = { load(definition: { factory(require: (id: string) => unknown): { apply(ctx: unknown): void } }) {
     definition.factory((id) => {
+      requestedModules.push(id);
       if (id === 'react') return react;
-      if (id === '@deepseek-ai/dsh-client-ui-primitives') return { ReferenceChip: 'ReferenceChip' };
       throw new Error('unexpected module');
     }).apply({
       get: (name: string) => name === 'uiConversation' ? { userText: {
@@ -67,26 +68,35 @@ async function harness(result: { ok: true; value: unknown } | { ok: false }) {
     createElement: () => ({ textContent: '', remove: () => {} }), head: { appendChild: () => {} },
   }, localStorage: { getItem: () => null }, AbortSignal, console, setInterval, clearInterval });
   assert.ok(rule && component);
+  assert.deepEqual(requestedModules, ['react']);
   return {
     rule: rule!, component: component!, calls,
     dispose() { effectCleanup?.(); for (const dispose of disposers) dispose(); },
   };
 }
 
-function chip(tree: Element): { label: string; title: string } {
-  if (tree.type === 'ReferenceChip') return tree.props as unknown as { label: string; title: string };
+function findChip(tree: Element): Element | undefined {
+  if (typeof tree.type === 'function' && tree.type.name === 'ExpertReferenceChip') {
+    return findChip((tree.type as (props: Element['props']) => Element)(tree.props));
+  }
+  if (tree.props.className === 'dsc-reference-chip') return tree;
   for (const child of tree.props.children ?? []) {
-    if (Array.isArray(child)) {
-      for (const nested of child) {
-        if (nested && typeof nested === 'object') {
-          const found = chip(nested as Element); if (found) return found;
-        }
-      }
-    } else if (child && typeof child === 'object') {
-      const found = chip(child as Element); if (found) return found;
+    for (const nested of Array.isArray(child) ? child : [child]) {
+      if (!nested || typeof nested !== 'object') continue;
+      const found = findChip(nested as Element);
+      if (found) return found;
     }
   }
-  throw new Error('ReferenceChip not found');
+  return undefined;
+}
+
+function chip(tree: Element): { label: string; title: string; tag: unknown; className: unknown } {
+  const found = findChip(tree);
+  assert.ok(found, 'local ExpertReferenceChip markup not found');
+  return {
+    label: (found.props.children ?? []).filter((child): child is string => typeof child === 'string').join(''),
+    title: String(found.props.title), tag: found.type, className: found.props.className,
+  };
 }
 
 const command = `/dshc-expert-quality-mentor-${'a'.repeat(12)}`;
@@ -113,6 +123,8 @@ test('desktop chip starts neutral, resolves a friendly label and retains a raw s
   const tree = value.component(props);
   assert.equal(chip(tree).label, '专家 · 质量导师');
   assert.equal(chip(tree).title, command);
+  assert.equal(chip(tree).tag, 'span');
+  assert.equal(chip(tree).className, 'dsc-reference-chip');
   assert.equal(JSON.stringify(tree).includes('dsc-generated-expert-copy-source'), true);
   assert.equal(JSON.stringify(tree).includes(command), true);
   assert.equal(value.calls.length, 1);

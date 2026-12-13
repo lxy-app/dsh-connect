@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Logger, UnknownRecord } from './types.js';
 
-/** The DSH Host surface consumed by this connector (baseline 0.2.2-rc.5, declared range ^0.2.1). */
+/** The DSH 0.3.0-rc.1 Host surface consumed by this connector. */
 export interface SessionAddress {
   readonly kind: 'session';
   readonly sessionId: string;
@@ -32,7 +32,6 @@ export interface SessionWireHeader {
   readonly createdAt: number;
   readonly version: number;
   readonly isSeeded: boolean;
-  readonly [key: string]: unknown;
 }
 
 export interface SessionProjectionBaseline {
@@ -72,8 +71,6 @@ export type SessionFollowFrame =
 
 export interface SessionListRequest {
   readonly cursor?: string;
-  /** Optional Host-side candidate filter; older DSH versions ignore this field. */
-  readonly workspaceIds?: readonly string[];
 }
 
 export interface SessionCreateRequest {
@@ -145,7 +142,7 @@ export type HostMessageFeedbackResult<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: HostMessageFeedbackFailure };
 
-/** Optional DSH Cordis service resolved with ctx.get() (0.2.2-rc.5 baseline, declared range ^0.2.1). */
+/** Optional DSH Cordis service resolved with ctx.get(). */
 export interface HostMessageFeedbackService {
   list(request: { readonly sessionId: string }): Promise<HostMessageFeedbackResult<{ readonly items: readonly HostMessageFeedbackItem[] }>>;
   put(request: {
@@ -276,13 +273,17 @@ export interface SessionController {
   create(request: SessionCreateRequest): Promise<SessionCreateValue>;
   events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionPage>;
   prompt(request: SessionPromptRequest, signal: AbortSignal): Promise<{ readonly accepted: boolean }>;
-  modelCatalog(): Promise<ModelCatalog>;
   projections(request: { readonly sessionId: string }, signal: AbortSignal): Promise<SessionProjectionsValue>;
   resolveAgent(sessionId: string): Promise<SessionAgentResult>;
   cancel(request: { readonly sessionId: string }): { readonly accepted: boolean };
   follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame>;
   registerPromptGuard?(id: string, guard: (agent: ExpertHostAgent, message: unknown) => void): () => void;
   setRequiredPromptGuards?(agent: ExpertHostAgent, requiredGuardIds: readonly string[]): void;
+}
+
+/** Global model catalog moved here from SessionController in DSH 0.2.3-alpha.3. */
+export interface HostModelController {
+  catalog(): Promise<ModelCatalog>;
 }
 
 export interface HostWorkspace {
@@ -302,7 +303,7 @@ export interface Peer {
   readonly principal: { readonly kind: string };
 }
 
-export type PeerAdmission = { readonly peer: Peer } | { readonly rejection: 401 | 403 };
+export type PeerAdmission = { readonly peer: Peer } | { readonly rejection: 401 | 403 | 503 };
 
 export interface WebRoute {
   readonly kind: 'exact' | 'prefix';
@@ -499,6 +500,7 @@ export interface HostExpertPrompt {
 
 export interface HostContext {
   readonly sessionController: SessionController;
+  readonly modelController: HostModelController;
   readonly llm: LlmRuntime;
   readonly workspaceRegistry: WorkspaceRegistry;
   readonly connection: HostConnection;
@@ -531,7 +533,7 @@ export interface HostContext {
   on?(name: string, listener: (...args: never[]) => unknown, options?: { readonly prepend?: boolean }): () => void;
 }
 
-export type RuntimeHostContext = Pick<HostContext, 'sessionController' | 'llm' | 'workspaceRegistry' | 'on' | 'get' | 'workspaceFiles' | 'attachments' | 'fileUploads'>;
+export type RuntimeHostContext = Pick<HostContext, 'sessionController' | 'modelController' | 'llm' | 'workspaceRegistry' | 'on' | 'get' | 'workspaceFiles' | 'attachments' | 'fileUploads'>;
 
 /** Minimal agent identity carried by DSH interaction requests. */
 export interface InteractionAgent {

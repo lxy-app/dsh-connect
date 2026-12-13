@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type {
   HostFileUploads,
+  HostModelController,
   HostMessageFeedbackFailure,
   HostMessageFeedbackItem,
   HostMessageFeedbackService,
@@ -219,6 +220,7 @@ export interface SessionSummaryView {
 
 export interface HostSessionAdapterOptions {
   readonly controller: SessionController;
+  readonly modelController: HostModelController;
   readonly llm: LlmRuntime;
   readonly workspaceRegistry: WorkspaceRegistry;
   readonly policy: WorkspacePolicy;
@@ -263,9 +265,10 @@ interface ExternalSessionEvent {
   readonly data: TransportEnvelope;
 }
 
-/** DSH 0.2.x Host adapter. All version-specific Session calls stay in this file. */
+/** DSH 0.3 Host adapter. All version-specific Session calls stay in this file. */
 export class HostSessionAdapter {
   readonly #controller: SessionController;
+  readonly #modelController: HostModelController;
   readonly #llm: LlmRuntime;
   readonly #workspaceRegistry: WorkspaceRegistry;
   readonly #policy: WorkspacePolicy;
@@ -287,6 +290,7 @@ export class HostSessionAdapter {
 
   constructor({
     controller,
+    modelController,
     llm,
     workspaceRegistry,
     policy,
@@ -301,6 +305,7 @@ export class HostSessionAdapter {
     expertDisplay,
   }: HostSessionAdapterOptions) {
     this.#controller = controller;
+    this.#modelController = modelController;
     this.#llm = llm;
     this.#workspaceRegistry = workspaceRegistry;
     this.#policy = policy;
@@ -358,9 +363,9 @@ export class HostSessionAdapter {
           && this.#sessions.get(summary.sessionId) === summary.workspaceId, params.pageBytes);
     }
     if (allowed.size === 0) return { sessions: [] };
-    // Host releases before the workspace filter still return a full list. Keep
-    // Connector-side ownership and grant checks even when Host filters early.
-    const page = await this.#controller.list({ cursor: params.cursor, workspaceIds: [...allowed] }, signal);
+    // DSH 0.3's SessionListRequest only accepts cursor. Filter the complete
+    // Host result here so an unsupported hint never broadens the query.
+    const page = await this.#controller.list({ cursor: params.cursor }, signal);
     signal.throwIfAborted();
     const items = page.items.map((summary) => this.#remember(summary))
       .filter((summary): summary is SessionSummaryView => summary !== null
@@ -607,12 +612,12 @@ export class HostSessionAdapter {
     if (input.sessionId === undefined) {
       this.#policy.authorize(input.workspaceId, 'read');
       workspaceId = input.workspaceId;
-      catalog = await this.#controller.modelCatalog();
+      catalog = await this.#modelController.catalog();
       projectionKind = 'new-session';
     } else {
       workspaceId = await this.#authorizeSession(input.sessionId, 'read', input.workspaceId);
       const [sessionCatalog, projections] = await Promise.all([
-        this.#controller.modelCatalog(),
+        this.#modelController.catalog(),
         this.#controller.projections({ sessionId: input.sessionId }, signal),
       ]);
       if (projections === null) throw protocolError('not_found', `Session "${input.sessionId}" was not found`);
@@ -754,7 +759,7 @@ export class HostSessionAdapter {
     await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
     const service = this.#requireMessageFeedback('list');
     signal.throwIfAborted();
-    const result: unknown = await service.list({ sessionId: input.sessionId });
+    const result = await invokeMessageFeedback(() => service.list({ sessionId: input.sessionId }));
     signal.throwIfAborted();
     if (!isRecord(result) || result.ok !== true) throwMessageFeedbackResult(result);
     if (!isRecord(result.value) || !Array.isArray(result.value.items)) invalidMessageFeedbackResponse();
@@ -771,14 +776,14 @@ export class HostSessionAdapter {
       await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
       const service = this.#requireMessageFeedback('put');
       signal.throwIfAborted();
-      const result: unknown = await service.put({
+      const result = await invokeMessageFeedback(() => service.put({
         sessionId: input.sessionId,
         messageId: input.messageId,
         rating: input.rating,
         ...input.category === undefined ? {} : { category: input.category },
         ...input.note === undefined ? {} : { note: input.note },
         ifVersion: input.ifVersion,
-      });
+      }));
       signal.throwIfAborted();
       if (!isRecord(result) || result.ok !== true) throwMessageFeedbackResult(result);
       return projectMessageFeedbackItem(result.value);
@@ -795,11 +800,11 @@ export class HostSessionAdapter {
       await this.#authorizeSession(input.sessionId, 'prompt', input.workspaceId);
       const service = this.#requireMessageFeedback('delete');
       signal.throwIfAborted();
-      const result: unknown = await service.delete({
+      const result = await invokeMessageFeedback(() => service.delete({
         sessionId: input.sessionId,
         messageId: input.messageId,
         ifVersion: input.ifVersion,
-      });
+      }));
       signal.throwIfAborted();
       if (!isRecord(result) || result.ok !== true) throwMessageFeedbackResult(result);
       if (!isRecord(result.value) || result.value.absent !== true || Object.keys(result.value).length !== 1) {
@@ -823,7 +828,7 @@ export class HostSessionAdapter {
     }
     const sessionId = sessionAddress(params.sessionId).sessionId;
     await this.#authorizeSession(sessionId, 'cancel', params.workspaceId);
-    // Host cancel is intentionally synchronous in DSH 0.2.x and has no signal.
+    // Host cancel is intentionally synchronous in DSH 0.3 and has no signal.
     return this.#controller.cancel({ sessionId });
   }
 
@@ -1439,6 +1444,24 @@ function throwMessageFeedbackResult(result: unknown): never {
     }
   }
   invalidMessageFeedbackResponse();
+}
+
+/** DSH 0.3 rejects Session-resolution failures instead of returning a feedback business result. */
+async function invokeMessageFeedback(operation: () => Promise<unknown>): Promise<unknown> {
+  try {
+    return await operation();
+  } catch (error) {
+    switch (errorCode(error, '')) {
+      case 'session/not-found':
+        throw protocolError('not_found', 'The Session was not found');
+      case 'session/agent-busy':
+      case 'session/writer-held':
+        throw protocolError('conflict', 'The Session is busy or being written by another Host');
+      case 'gateway/internal':
+      default:
+        throw protocolError('internal_error', 'Host message feedback operation failed');
+    }
+  }
 }
 
 function invalidMessageFeedbackResponse(): never {
