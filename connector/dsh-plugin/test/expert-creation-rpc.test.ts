@@ -6,15 +6,24 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { apply } from '../src/index.js';
-import type { HostContext, SessionController, SessionFollowFrame, WebRoute } from '../src/host-api.js';
+import type { HostContext, HostModelController, SessionController, SessionFollowFrame, WebRoute } from '../src/host-api.js';
 
 const metadata = JSON.stringify({ name: 'quality-mentor', expertType: 'agent', displayName: '质量导师',
   description: '审阅方案', profession: '质量顾问' });
 
-function controller(catalogFailure: () => unknown = () => undefined, defaultAvailable: () => boolean = () => true): SessionController {
+function controller(): SessionController {
   return { async list() { return { items: [] }; }, async create() { return { sessionId: 'unused' }; },
     async events() { return { cursor: 0, records: [], hasMore: false }; },
-    async prompt() { return { accepted: true }; }, async modelCatalog() {
+    async prompt() { return { accepted: true }; },
+    async projections() { return null; },
+    async resolveAgent() { return { error: { code: 'session/not-found', message: 'not found' } }; },
+    cancel() { return { accepted: true }; }, async *follow(): AsyncGenerator<SessionFollowFrame, void, unknown> {},
+  };
+}
+
+function modelController(catalogFailure: () => unknown = () => undefined, defaultAvailable: () => boolean = () => true): HostModelController {
+  return {
+    async catalog() {
       const failure = catalogFailure();
       if (failure) throw failure;
       return { default: { provider: 'test', model: 'test-model', reasoningEffort: 'high' },
@@ -22,9 +31,7 @@ function controller(catalogFailure: () => unknown = () => undefined, defaultAvai
           ...(defaultAvailable() ? [{ id: 'test-model', name: 'Test model' }] : []),
           { id: 'other-model', name: 'Other model' },
         ] }], failures: [{ id: 'broken', name: 'Broken provider', message: 'secret provider detail' }] };
-    }, async projections() { return null; },
-    async resolveAgent() { return { error: { code: 'session/not-found', message: 'not found' } }; },
-    cancel() { return { accepted: true }; }, async *follow(): AsyncGenerator<SessionFollowFrame, void, unknown> {},
+    },
   };
 }
 
@@ -43,20 +50,25 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
   t.after(() => rm(root, { recursive: true, force: true }));
   const previousHome = process.env.DSH_HOME;
   const previousState = process.env.DSH_CONNECT_STATE_FILE;
+  const previousAvatarRoot = process.env.DSH_CONNECT_EXPERT_AVATAR_ROOT;
   t.after(() => {
     if (previousHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = previousHome;
     if (previousState === undefined) delete process.env.DSH_CONNECT_STATE_FILE;
     else process.env.DSH_CONNECT_STATE_FILE = previousState;
+    if (previousAvatarRoot === undefined) delete process.env.DSH_CONNECT_EXPERT_AVATAR_ROOT;
+    else process.env.DSH_CONNECT_EXPERT_AVATAR_ROOT = previousAvatarRoot;
   });
   process.env.DSH_HOME = root;
   process.env.DSH_CONNECT_STATE_FILE = join(root, 'connector.json');
+  process.env.DSH_CONNECT_EXPERT_AVATAR_ROOT = join(process.cwd(), 'assets', 'expert-avatars', 'v1');
   let route: WebRoute | undefined;
   let catalogFailure: unknown;
   let defaultAvailable = true;
   const warnings: string[] = [];
   const selections: { provider: string; model: string; reasoningEffort?: string }[] = [];
   const ctx: HostContext = {
-    sessionController: controller(() => catalogFailure, () => defaultAvailable),
+    sessionController: controller(),
+    modelController: modelController(() => catalogFailure, () => defaultAvailable),
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
     workspaceRegistry: { list: () => [] },
     connection: { admit(req) { return { peer: { principal: { kind: (req as unknown as { principal: string }).principal } } }; } },
@@ -141,6 +153,25 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
   }
   assert.deepEqual(selections, [{ provider: 'test', model: 'other-model' },
     { provider: 'test', model: 'test-model', reasoningEffort: 'high' }]);
+  const defaultPreview = await invoke(route, 'expert.avatar.default.get', {
+    name: 'quality-mentor', displayName: '质量导师',
+  }, 'owner');
+  assert.equal(defaultPreview.ok, true);
+  assert.deepEqual(defaultPreview.value, {
+    source: 'default', revision: (defaultPreview.value as { revision: string }).revision,
+    text: '质', backgroundColor: (defaultPreview.value as { backgroundColor: string }).backgroundColor,
+    foregroundColor: (defaultPreview.value as { foregroundColor: string }).foregroundColor,
+    genderPresentation: 'unspecified',
+  });
+  assert.match((defaultPreview.value as { revision: string }).revision, /^default-1-[0-9a-f]{16}$/);
+  assert.equal((await invoke(route, 'expert.avatar.default.get', {
+    name: 'quality-mentor', displayName: '质量导师',
+  }, 'remote')).error?.code, 'remote-access/denied');
+  for (const input of [{ name: 'quality-mentor' }, { name: 'Quality', displayName: '质量导师' },
+    { name: 'quality-mentor', displayName: ' ' }, { name: 'quality-mentor', displayName: '质量导师', extra: true }]) {
+    assert.equal((await invoke(route, 'expert.avatar.default.get', input, 'owner')).error?.code, 'invalid_request');
+  }
+
   const payload = { pluginJson: metadata, agentMd: '# Role' };
   const rejected = await invoke(route, 'expert.creation.save', payload, 'remote');
   assert.equal(rejected.ok, false);
@@ -150,6 +181,8 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
   const saved = await invoke(route, 'expert.creation.save', payload, 'owner');
   assert.equal(saved.ok, true);
   assert.equal((saved.value as { name: string }).name, 'quality-mentor');
+  assert.equal((saved.value as { avatar: { status: string } }).avatar.status, 'default');
+  assert.deepEqual((saved.value as { defaultAvatar: unknown }).defaultAvatar, defaultPreview.value);
   const listed = await invoke(route, 'expert.creation.list', {}, 'owner');
   assert.equal((listed.value as { items: unknown[] }).items.length, 1);
   const role = await readFile(join(root, 'dsh-connect', 'generated-experts', 'quality-mentor', 'agents', 'agent.md'), 'utf8');
@@ -170,4 +203,191 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
   }
   const detail = await invoke(route, 'expert.creation.get', { name: 'quality-mentor' }, 'owner');
   assert.equal((detail.value as { agentMd: string }).agentMd, '# Role');
+  assert.equal((detail.value as { avatar: { status: string } }).avatar.status, 'default');
+  assert.deepEqual((detail.value as { defaultAvatar: unknown }).defaultAvatar, defaultPreview.value);
+
+  const defaultAvatar = await invoke(route, 'expert.avatar.get', { name: 'quality-mentor' }, 'owner');
+  assert.equal(defaultAvatar.ok, true);
+  assert.equal((defaultAvatar.value as { status: string }).status, 'default');
+  const avatarValue = (defaultAvatar.value as { status: string; avatar: Record<string, unknown> }).avatar;
+  assert.equal(avatarValue.source, 'default');
+  assert.equal(avatarValue.text, '质');
+  assert.equal(avatarValue.genderPresentation, 'unspecified');
+  assert.match(String(avatarValue.revision), /^default-1-[0-9a-f]{16}$/);
+  assert.equal(JSON.stringify(defaultAvatar).includes('# Role'), false);
+  assert.equal(JSON.stringify(defaultAvatar).includes(root), false);
+  assert.equal((await invoke(route, 'expert.avatar.get', { name: 'quality-mentor' }, 'remote')).error?.code, 'remote-access/denied');
+  for (const payload of [{}, { name: 'Quality' }, { name: 'quality-mentor', extra: true }]) {
+    assert.equal((await invoke(route, 'expert.avatar.get', payload, 'owner')).error?.code, 'invalid_request');
+  }
+  assert.equal((await invoke(route, 'expert.avatar.get', { name: 'missing-expert' }, 'owner')).error?.code, 'not_found');
+
+  const builtin = await invoke(route, 'expert.avatar.builtin.list', {}, 'owner');
+  assert.equal(builtin.ok, true);
+  const catalog = builtin.value as { catalogRevision: string; items: { assetId: string; revision: string; genderPresentation: string; dataUrl: string }[]; unavailable: string[] };
+  assert.match(catalog.catalogRevision, /^[a-f0-9]{64}$/);
+  assert.equal(catalog.items.length, 24);
+  assert.equal(catalog.items.filter((item) => item.genderPresentation === 'male').length, 12);
+  assert.equal(catalog.items.filter((item) => item.genderPresentation === 'female').length, 12);
+  assert.deepEqual(catalog.unavailable, []);
+  assert.ok(catalog.items.every((item) => item.dataUrl.startsWith('data:image/png;base64,')));
+  assert.equal(JSON.stringify(builtin).includes(root), false);
+  assert.equal((await invoke(route, 'expert.avatar.builtin.list', {}, 'remote')).error?.code, 'remote-access/denied');
+  assert.equal((await invoke(route, 'expert.avatar.builtin.list', { extra: true }, 'owner')).error?.code, 'invalid_request');
+
+  const first = catalog.items[0]!;
+  const second = catalog.items[1]!;
+  const firstDraft = { source: 'builtin', assetId: first.assetId, revision: first.revision };
+  const secondDraft = { source: 'builtin', assetId: second.assetId, revision: second.revision };
+  const avatarPluginJson = metadata.replace('quality-mentor', 'avatar-mentor');
+  const avatarDefaultPreview = await invoke(route, 'expert.avatar.default.get', {
+    name: 'avatar-mentor', displayName: '质量导师',
+  }, 'owner');
+  assert.equal(avatarDefaultPreview.ok, true);
+  const defaultDraft = { source: 'default',
+    revision: (avatarDefaultPreview.value as { revision: string }).revision };
+
+  for (const invalidAvatar of [null, {}, { source: 'upload', revision: 'x' }, { source: 'default' },
+    { source: 'default', revision: defaultDraft.revision, assetId: first.assetId },
+    { source: 'builtin', assetId: first.assetId },
+    { source: 'builtin', assetId: first.assetId, revision: first.revision, extra: true },
+    { source: 'builtin', assetId: '../quality-male', revision: first.revision }]) {
+    const result = await invoke(route, 'expert.creation.save', {
+      pluginJson: avatarPluginJson, agentMd: '# Avatar role', avatar: invalidAvatar,
+    }, 'owner');
+    assert.equal(result.error?.code, 'invalid_request');
+    assert.equal(JSON.stringify(result).includes(root), false);
+  }
+  const unknownAvatar = await invoke(route, 'expert.creation.save', {
+    pluginJson: avatarPluginJson, agentMd: '# Avatar role',
+    avatar: { source: 'builtin', assetId: 'unknown-avatar', revision: first.revision },
+  }, 'owner');
+  assert.equal(unknownAvatar.error?.code, 'not_found');
+  assert.equal(JSON.stringify(unknownAvatar).includes(root), false);
+  const changedPreview = await invoke(route, 'expert.creation.save', {
+    pluginJson: avatarPluginJson, agentMd: '# Avatar role',
+    avatar: { ...firstDraft, revision: '0'.repeat(64) },
+  }, 'owner');
+  assert.equal(changedPreview.error?.code, 'conflict');
+  assert.equal(changedPreview.error?.message, 'Avatar changed since preview');
+  assert.equal((await invoke(route, 'expert.creation.save', {
+    pluginJson: avatarPluginJson, agentMd: '# Avatar role', avatar: firstDraft,
+  }, 'remote')).error?.code, 'remote-access/denied');
+
+  const avatarSaved = await invoke(route, 'expert.creation.save', {
+    pluginJson: avatarPluginJson, agentMd: '# Avatar role', avatar: firstDraft,
+  }, 'owner');
+  assert.equal(avatarSaved.ok, true);
+  const avatarSavedValue = avatarSaved.value as {
+    avatar: { status: string; avatar: { revision: string; assetId?: string } }; defaultAvatar: unknown;
+  };
+  assert.equal(avatarSavedValue.avatar.status, 'ready');
+  assert.equal(avatarSavedValue.avatar.avatar.assetId, first.assetId);
+  assert.equal(avatarSavedValue.avatar.avatar.revision, first.revision);
+  assert.deepEqual(avatarSavedValue.defaultAvatar, avatarDefaultPreview.value);
+
+  const avatarDetail = await invoke(route, 'expert.creation.get', { name: 'avatar-mentor' }, 'owner');
+  assert.equal(avatarDetail.ok, true);
+  const avatarDetailValue = avatarDetail.value as {
+    revision: string; agentMd: string;
+    avatar: { status: string; avatar: { revision: string; assetId?: string } }; defaultAvatar: unknown;
+  };
+  assert.equal(avatarDetailValue.agentMd, '# Avatar role');
+  assert.equal(avatarDetailValue.avatar.status, 'ready');
+  assert.equal(avatarDetailValue.avatar.avatar.revision, first.revision);
+  assert.deepEqual(avatarDetailValue.defaultAvatar, avatarDefaultPreview.value);
+
+  const updateBase = {
+    name: 'avatar-mentor', expectedRevision: avatarDetailValue.revision,
+    pluginJson: avatarPluginJson, agentMd: '# Revised avatar role',
+  };
+  for (const invalidUpdate of [
+    { ...updateBase, avatar: secondDraft },
+    { ...updateBase, expectedAvatarRevision: first.revision },
+    { ...updateBase, avatar: secondDraft, expectedAvatarRevision: 'not-a-revision' },
+    { ...updateBase, avatar: secondDraft, expectedAvatarRevision: first.revision, extra: true },
+  ]) {
+    assert.equal((await invoke(route, 'expert.creation.update', invalidUpdate, 'owner')).error?.code, 'invalid_request');
+  }
+
+  // Omitting avatar preserves it byte-for-byte and advances only the content revision/token.
+  const contentUpdated = await invoke(route, 'expert.creation.update', updateBase, 'owner');
+  assert.equal(contentUpdated.ok, true);
+  const contentUpdatedValue = contentUpdated.value as {
+    revision: string; avatarRevision: string | null;
+    avatar: { status: string; avatar: { revision: string; assetId?: string } }; defaultAvatar: unknown;
+  };
+  assert.notEqual(contentUpdatedValue.revision, avatarDetailValue.revision);
+  assert.equal(contentUpdatedValue.avatarRevision, first.revision);
+  assert.equal(contentUpdatedValue.avatar.avatar.revision, first.revision);
+  assert.equal(contentUpdatedValue.avatar.avatar.assetId, first.assetId);
+  assert.deepEqual(contentUpdatedValue.defaultAvatar, avatarDefaultPreview.value);
+
+  const avatarOnly = await invoke(route, 'expert.creation.update', {
+    ...updateBase, expectedRevision: contentUpdatedValue.revision,
+    avatar: secondDraft, expectedAvatarRevision: first.revision,
+  }, 'owner');
+  assert.equal(avatarOnly.ok, true);
+  const avatarOnlyValue = avatarOnly.value as {
+    revision: string; avatarRevision: string | null; avatar: { status: string };
+  };
+  assert.equal(avatarOnlyValue.revision, contentUpdatedValue.revision);
+  assert.equal(avatarOnlyValue.avatarRevision, second.revision);
+  assert.equal(avatarOnlyValue.avatar.status, 'ready');
+
+  const staleAvatar = await invoke(route, 'expert.creation.update', {
+    ...updateBase, expectedRevision: contentUpdatedValue.revision,
+    avatar: secondDraft, expectedAvatarRevision: first.revision,
+  }, 'owner');
+  assert.equal(staleAvatar.error?.code, 'conflict');
+  assert.equal(staleAvatar.error?.message, 'Avatar changed since preview');
+
+  const restored = await invoke(route, 'expert.creation.update', {
+    ...updateBase, expectedRevision: contentUpdatedValue.revision,
+    avatar: defaultDraft, expectedAvatarRevision: second.revision,
+  }, 'owner');
+  assert.equal(restored.ok, true);
+  const restoredValue = restored.value as {
+    revision: string; avatarRevision: string | null;
+    avatar: { status: string; avatar: unknown }; defaultAvatar: unknown;
+  };
+  assert.equal(restoredValue.revision, contentUpdatedValue.revision);
+  assert.equal(restoredValue.avatarRevision, null);
+  assert.equal(restoredValue.avatar.status, 'default');
+  assert.deepEqual(restoredValue.avatar.avatar, avatarDefaultPreview.value);
+  assert.deepEqual(restoredValue.defaultAvatar, avatarDefaultPreview.value);
+
+  const combined = await invoke(route, 'expert.creation.update', {
+    ...updateBase, expectedRevision: contentUpdatedValue.revision, agentMd: '# Combined role',
+    avatar: firstDraft, expectedAvatarRevision: null,
+  }, 'owner');
+  assert.equal(combined.ok, true);
+  const combinedValue = combined.value as {
+    revision: string; avatarRevision: string | null;
+    avatar: { status: string; avatar: { revision: string; assetId?: string } };
+  };
+  assert.notEqual(combinedValue.revision, contentUpdatedValue.revision);
+  assert.equal(combinedValue.avatarRevision, first.revision);
+  assert.equal(combinedValue.avatar.status, 'ready');
+  assert.equal(combinedValue.avatar.avatar.assetId, first.assetId);
+
+  const staleContent = await invoke(route, 'expert.creation.update', {
+    ...updateBase, expectedRevision: contentUpdatedValue.revision, agentMd: '# Combined role',
+    avatar: firstDraft, expectedAvatarRevision: first.revision,
+  }, 'owner');
+  assert.equal(staleContent.error?.code, 'conflict');
+  assert.equal(staleContent.error?.message, 'Expert changed since preview');
+  const idempotent = await invoke(route, 'expert.creation.update', {
+    ...updateBase, expectedRevision: combinedValue.revision, agentMd: '# Combined role',
+    avatar: firstDraft, expectedAvatarRevision: first.revision,
+  }, 'owner');
+  assert.equal(idempotent.ok, true);
+  assert.equal((idempotent.value as { revision: string }).revision, combinedValue.revision);
+  assert.equal((idempotent.value as { avatarRevision: string }).avatarRevision, first.revision);
+  assert.equal((await invoke(route, 'expert.creation.update', {
+    ...updateBase, expectedRevision: combinedValue.revision, agentMd: '# Combined role',
+    avatar: firstDraft, expectedAvatarRevision: first.revision,
+  }, 'remote')).error?.code, 'remote-access/denied');
+  assert.equal(await readFile(join(root, 'dsh-connect', 'generated-experts', 'avatar-mentor',
+    'agents', 'agent.md'), 'utf8'), '# Combined role');
 });

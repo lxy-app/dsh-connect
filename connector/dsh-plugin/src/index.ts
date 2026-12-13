@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { HostContext, Peer, RpcResult } from './host-api.js';
 import type {
   ConnectorStatus,
@@ -19,19 +20,23 @@ import { normalizeServerUrl, normalizeSettings } from './lib/settings.js';
 import { ExpertRuntime } from './lib/experts/runtime.js';
 import { expertLocalRpc } from './lib/experts/local-rpc.js';
 import { listLocalAssets } from './lib/asset-inventory.js';
-import { ExpertCreationFiles } from './lib/expert-creation-files.js';
+import { ExpertCreationFiles, type ExpertAvatarInput } from './lib/expert-creation-files.js';
+import { prepareExpertAvatar } from './lib/expert-avatar-codec.js';
+import { defaultExpertAvatar } from './lib/expert-avatar-default.js';
 import { ExpertGenerationJobs, type GenerationServices } from './lib/expert-generation-jobs.js';
 import { GeneratedExpertSkillProvider, generatedExpertSkillName, type GeneratedExpertSkillControl } from './lib/generated-expert-skill-provider.js';
 import { generatedExpertPromptVerdict, type GeneratedExpertRejection } from './lib/generated-expert-prompt-guard.js';
 import { GeneratedExpertPresentation } from './lib/generated-expert-presentation.js';
+import { GeneratedExpertTitleFallback } from './lib/generated-expert-title-fallback.js';
+import { BuiltinExpertAvatars } from './lib/builtin-expert-avatars.js';
 
 export const name = 'dsh-connect-connector';
 export const inject = [
   'sessionController', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads',
-  'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
+  'modelController', 'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
 ];
 
-const VERSION = '0.2.2';
+const VERSION = '0.3.0';
 
 export interface StartPairingRequest extends StartPairingInput {
   readonly serverUrl: string;
@@ -119,9 +124,13 @@ export function localInteractionRpc(
   return success({ accepted: true, interactionId });
 }
 
-function creationPayload(input: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!input || typeof input !== 'object' || Array.isArray(input)
-    || Object.keys(input).sort().join(',') !== [...keys].sort().join(',')) {
+function creationPayload(input: unknown, requiredKeys: readonly string[], optionalKeys: readonly string[] = []): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw protocolError('invalid_request', 'Unexpected AI expert request fields');
+  }
+  const keys = Object.keys(input);
+  const allowed = new Set([...requiredKeys, ...optionalKeys]);
+  if (requiredKeys.some((key) => !Object.hasOwn(input, key)) || keys.some((key) => !allowed.has(key))) {
     throw protocolError('invalid_request', 'Unexpected AI expert request fields');
   }
   return input as Record<string, unknown>;
@@ -155,7 +164,7 @@ function creationRpcFailure(error: unknown): { code: string; message: string } {
 
 async function readCreationModelCatalog(ctx: HostContext) {
   try {
-    return await ctx.sessionController.modelCatalog();
+    return await ctx.modelController.catalog();
   } catch {
     throw protocolError('model_unavailable', 'Available DSH models could not be read');
   }
@@ -169,6 +178,8 @@ export function apply(ctx: HostContext): void {
   const logger = ctx.logger ?? console;
   const expertRuntime = new ExpertRuntime(ctx, ctx.workspaceRegistry);
   const creationFiles = new ExpertCreationFiles(join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-connect', 'generated-experts'));
+  const builtinAvatars = new BuiltinExpertAvatars(process.env.DSH_CONNECT_EXPERT_AVATAR_ROOT
+    ?? fileURLToPath(new URL('../assets/expert-avatars/v1/', import.meta.url)));
   const expertPresentation = new GeneratedExpertPresentation(creationFiles);
   ctx.effect(() => expertPresentation.dispose(), 'dsh-connect: release generated expert presentation cache');
   // Latest model-boundary refusal per Session; the browser dock reads it to explain a blocked expert message.
@@ -196,6 +207,31 @@ export function apply(ctx: HostContext): void {
         (await ctx.sessionController.projections({ sessionId }, new AbortController().signal)) !== null,
     } as GenerationServices);
     return creationJobs;
+  };
+  const resolveAvatarDraft = async (value: unknown): Promise<ExpertAvatarInput | null> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw protocolError('invalid_request', 'Invalid expert avatar selection');
+    }
+    const draft = value as Record<string, unknown>;
+    const keys = Object.keys(draft).sort().join(',');
+    if (draft.source === 'default') {
+      if (keys !== 'revision,source' || typeof draft.revision !== 'string'
+        || draft.revision.length === 0 || draft.revision.length > 128) {
+        throw protocolError('invalid_request', 'Invalid default expert avatar selection');
+      }
+      return null;
+    }
+    if (draft.source !== 'builtin' || keys !== 'assetId,revision,source'
+      || typeof draft.assetId !== 'string' || typeof draft.revision !== 'string'
+      || draft.revision.length === 0 || draft.revision.length > 128) {
+      throw protocolError('invalid_request', 'Invalid built-in expert avatar selection');
+    }
+    // Re-read authoritative bytes at confirmation time; the preview revision is only a CAS token.
+    const input = await builtinAvatars.input(draft.assetId);
+    if (prepareExpertAvatar(input).metadata.revision !== draft.revision) {
+      throw protocolError('conflict', 'Avatar changed since preview');
+    }
+    return input;
   };
   const environmentServerUrl = process.env.DSH_CONNECT_URL ?? process.env.DSH_CONNECT_SERVER_URL;
   const recordHostStage = (stage: string, extra: Readonly<Record<string, unknown>> = {}): void => {
@@ -381,8 +417,17 @@ export function apply(ctx: HostContext): void {
     // It is prepended so its `next()` answer already carries DSH's own skill injections, which the
     // verdict requires before the step may reach the model.
     const guardReady = typeof ctx.on === 'function';
-    const workingDirectory = ctx.get?.('workingDirectory') as { get?: (session: object) => string } | undefined;
+    const titleFallback = new GeneratedExpertTitleFallback(expertPresentation,
+      (message, error) => logger.warn?.(message, error));
     if (guardReady) {
+      ctx.effect(() => {
+        const off = ctx.on!('session/event', titleFallback.handle as never);
+        return () => {
+          off();
+          titleFallback.dispose();
+        };
+      }, 'dsh-connect: readable generated expert fallback titles');
+      const workingDirectory = ctx.get?.('workingDirectory') as { get?: (session: object) => string } | undefined;
       ctx.effect(() => ctx.on!('agent/pre-step', (async (payload: { agent: { id?: string; session?: { id?: string; header?: { cwd?: string } } };
         messages: readonly unknown[]; signal: AbortSignal }, next: () => Promise<{ kind: 'reject' | 'enter'; messages?: readonly unknown[] }>) => {
         const decision = await next();
@@ -473,10 +518,13 @@ export function apply(ctx: HostContext): void {
             return success(getCreationJobs().status('owner', input.jobId));
           }
           case 'expert.creation.save': {
-            const input = creationPayload(payload, ['pluginJson', 'agentMd']);
-            const saved = await creationFiles.create(input.pluginJson, input.agentMd);
+            const input = creationPayload(payload, ['pluginJson', 'agentMd'], ['avatar']);
+            const avatar = Object.hasOwn(input, 'avatar') ? await resolveAvatarDraft(input.avatar) : undefined;
+            const saved = await creationFiles.create(input.pluginJson, input.agentMd, avatar);
+            const detail = await creationFiles.detail(saved.name);
             return success({ name: saved.name, displayName: saved.displayName,
-              description: saved.description, profession: saved.profession });
+              description: saved.description, profession: saved.profession,
+              avatar: detail.avatar, defaultAvatar: detail.defaultAvatar });
           }
           case 'expert.presentation.get': {
             const input = creationPayload(payload, ['name', 'revision']);
@@ -486,17 +534,57 @@ export function apply(ctx: HostContext): void {
             }
             return success(await expertPresentation.display(input.name, input.revision));
           }
+          case 'expert.avatar.default.get': {
+            const input = creationPayload(payload, ['name', 'displayName']);
+            if (typeof input.name !== 'string' || input.name.length > 64 || !EXPERT_NAME.test(input.name)
+              || typeof input.displayName !== 'string' || input.displayName.length > 128
+              || Buffer.byteLength(input.displayName, 'utf8') > 128 || !input.displayName.trim()
+              || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(input.displayName)) {
+              throw protocolError('invalid_request', 'Valid expert name and displayName required');
+            }
+            return success(defaultExpertAvatar(input.name, input.displayName.trim()));
+          }
+          case 'expert.avatar.get': {
+            const input = creationPayload(payload, ['name']);
+            if (typeof input.name !== 'string' || input.name.length > 64 || !EXPERT_NAME.test(input.name)) {
+              throw protocolError('invalid_request', 'Valid expert name required');
+            }
+            try { return success(await creationFiles.avatar(input.name)); }
+            catch { throw protocolError('not_found', 'Expert avatar is unavailable'); }
+          }
+          case 'expert.avatar.builtin.list': {
+            creationPayload(payload ?? {}, []);
+            try { return success(await builtinAvatars.catalog()); }
+            catch { throw protocolError('avatar_unavailable', 'Built-in avatar library is unavailable'); }
+          }
           case 'expert.creation.get': {
             const input = creationPayload(payload, ['name']);
             if (typeof input.name !== 'string') throw protocolError('invalid_request', 'Expert name required');
             return success(await creationFiles.detail(input.name));
           }
           case 'expert.creation.update': {
-            const input = creationPayload(payload, ['name', 'expectedRevision', 'pluginJson', 'agentMd']);
+            const input = creationPayload(payload, ['name', 'expectedRevision', 'pluginJson', 'agentMd'],
+              ['avatar', 'expectedAvatarRevision']);
             if (typeof input.name !== 'string' || typeof input.expectedRevision !== 'string') {
               throw protocolError('invalid_request', 'Expert identity and revision required');
             }
-            return success(await creationFiles.update(input.name, input.expectedRevision, input.pluginJson, input.agentMd));
+            const hasAvatar = Object.hasOwn(input, 'avatar');
+            if (hasAvatar !== Object.hasOwn(input, 'expectedAvatarRevision')) {
+              throw protocolError('invalid_request', 'Avatar and expectedAvatarRevision must be provided together');
+            }
+            let options: { avatar: ExpertAvatarInput | null; expectedAvatarRevision: string | null } | undefined;
+            if (hasAvatar) {
+              const expectedAvatarRevision = input.expectedAvatarRevision;
+              if (expectedAvatarRevision !== null && (typeof expectedAvatarRevision !== 'string'
+                || !EXPERT_REVISION.test(expectedAvatarRevision))) {
+                throw protocolError('invalid_request', 'Valid expectedAvatarRevision required');
+              }
+              options = { avatar: await resolveAvatarDraft(input.avatar), expectedAvatarRevision };
+            }
+            const updated = await creationFiles.update(input.name, input.expectedRevision,
+              input.pluginJson, input.agentMd, options);
+            const detail = await creationFiles.detail(input.name);
+            return success({ ...updated, avatar: detail.avatar, defaultAvatar: detail.defaultAvatar });
           }
           case 'expert.creation.list':
             creationPayload(payload ?? {}, []); return success(await creationFiles.inventory());

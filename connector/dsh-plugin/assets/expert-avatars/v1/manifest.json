@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "packId": "core-professional",
+  "assets": [
+    {
+      "assetId": "builtin-v1-engineering-male",
+      "theme": "engineering",
+      "genderPresentation": "male",
+      "file": "engineering-male.png"
+    },
+    {
+      "assetId": "builtin-v1-engineering-female",
+      "theme": "engineering",
+      "genderPresentation": "female",
+      "file": "engineering-female.png"
+    },
+    {
+      "assetId": "builtin-v1-product-male",
+      "theme": "product",
+      "genderPresentation": "male",
+      "file": "product-male.png"
+    },
+    {
+      "assetId": "builtin-v1-product-female",
+      "theme": "product",
+      "genderPresentation": "female",
+      "file": "product-female.png"
+    },
+    {
+      "assetId": "builtin-v1-design-male",
+      "theme": "design",
+      "genderPresentation": "male",
+      "file": "design-male.png"
+    },
+    {
+      "assetId": "builtin-v1-design-female",
+      "theme": "design",
+      "genderPresentation": "female",
+      "file": "design-female.png"
+    },
+    {
+      "assetId": "builtin-v1-data-male",
+      "theme": "data",
+      "genderPresentation": "male",
+      "file": "data-male.png"
+    },
+    {
+      "assetId": "builtin-v1-data-female",
+      "theme": "data",
+      "genderPresentation": "female",
+      "file": "data-female.png"
+    },
+    {
+      "assetId": "builtin-v1-architecture-male",
+      "theme": "architecture",
+      "genderPresentation": "male",
+      "file": "architecture-male.png"
+    },
+    {
+      "assetId": "builtin-v1-architecture-female",
+      "theme": "architecture",
+      "genderPresentation": "female",
+      "file": "architecture-female.png"
+    },
+    {
+      "assetId": "builtin-v1-quality-male",
+      "theme": "quality",
+      "genderPresentation": "male",
+      "file": "quality-male.png"
+    },
+    {
+      "assetId": "builtin-v1-quality-female",
+      "theme": "quality",
+      "genderPresentation": "female",
+      "file": "quality-female.png"
+    },
+    {
+      "assetId": "builtin-v1-research-male",
+      "theme": "research",
+      "genderPresentation": "male",
+      "file": "research-male.png"
+    },
+    {
+      "assetId": "builtin-v1-research-female",
+      "theme": "research",
+      "genderPresentation": "female",
+      "file": "research-female.png"
+    },
+    {
+      "assetId": "builtin-v1-operations-male",
+      "theme": "operations",
+      "genderPresentation": "male",
+      "file": "operations-male.png"
+    },
+    {
+      "assetId": "builtin-v1-operations-female",
+      "theme": "operations",
+      "genderPresentation": "female",
+      "file": "operations-female.png"
+    },
+    {
+      "assetId": "builtin-v1-security-male",
+      "theme": "security",
+      "genderPresentation": "male",
+      "file": "security-male.png"
+    },
+    {
+      "assetId": "builtin-v1-security-female",
+      "theme": "security",
+      "genderPresentation": "female",
+      "file": "security-female.png"
+    },
+    {
+      "assetId": "builtin-v1-writing-male",
+      "theme": "writing",
+      "genderPresentation": "male",
+      "file": "writing-male.png"
+    },
+    {
+      "assetId": "builtin-v1-writing-female",
+      "theme": "writing",
+      "genderPresentation": "female",
+      "file": "writing-female.png"
+    },
+    {
+      "assetId": "builtin-v1-support-male",
+      "theme": "support",
+      "genderPresentation": "male",
+      "file": "support-male.png"
+    },
+    {
+      "assetId": "builtin-v1-support-female",
+      "theme": "support",
+      "genderPresentation": "female",
+      "file": "support-female.png"
+    },
+    {
+      "assetId": "builtin-v1-leadership-male",
+      "theme": "leadership",
+      "genderPresentation": "male",
+      "file": "leadership-male.png"
+    },
+    {
+      "assetId": "builtin-v1-leadership-female",
+      "theme": "leadership",
+      "genderPresentation": "female",
+      "file": "leadership-female.png"
+    }
+  ]
+}

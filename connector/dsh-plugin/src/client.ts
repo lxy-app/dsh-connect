@@ -165,13 +165,49 @@ interface UiConversationCapability {
   };
 }
 
-type ReferenceChipComponent = ReactTypes.ComponentType<{
-  readonly appearance: 'session'; readonly label: string; readonly title?: string;
-}>;
+type ColorScheme = 'light' | 'dark';
+interface ThemeSnapshot {
+  readonly active: { readonly colorScheme: ColorScheme };
+}
+type UseTheme = <T>(selector: (snapshot: ThemeSnapshot) => T) => T;
 
 type GeneratedExpertPresentationState =
   | { readonly status: 'loading' | 'unavailable' }
   | { readonly status: 'ready' | 'updated'; readonly displayName: string };
+
+type ExpertAvatarGender = 'male' | 'female' | 'unspecified';
+type ExpertAvatarDraft =
+  | { readonly source: 'default'; readonly revision: string }
+  | { readonly source: 'builtin'; readonly assetId: string; readonly revision: string };
+interface BuiltinExpertAvatarItem {
+  readonly assetId: string;
+  readonly theme: string;
+  readonly genderPresentation: ExpertAvatarGender;
+  readonly revision: string;
+  readonly dataUrl: string;
+}
+interface BuiltinExpertAvatarCatalog {
+  readonly catalogRevision: string;
+  readonly items: readonly BuiltinExpertAvatarItem[];
+  readonly unavailable: readonly string[];
+}
+interface DefaultExpertAvatarPreview {
+  readonly revision: string;
+  readonly text: string;
+  readonly backgroundColor: string;
+  readonly foregroundColor: string;
+}
+type ExpertAvatarReadView =
+  | { readonly status: 'default' | 'fallback'; readonly avatar: DefaultExpertAvatarPreview & { readonly source: 'default' } }
+  | { readonly status: 'ready'; readonly avatar: { readonly source: 'builtin' | 'ai' | 'upload'; readonly assetId: string;
+    readonly revision: string; readonly dataUrl: string } };
+interface ExpertCreationDetail {
+  readonly pluginJson: string;
+  readonly agentMd: string;
+  readonly revision: string;
+  readonly avatar: ExpertAvatarReadView;
+  readonly defaultAvatar: DefaultExpertAvatarPreview;
+}
 
 declare global {
   interface Window {
@@ -185,13 +221,6 @@ window.__ModuleLoader__.load({
   id: '@lxyapp/dsh-connect',
   factory(require) {
     const React = require('react') as ReactApi;
-    // This optional module is already supplied by DSH's conversation UI. Never
-    // make it a hard package dependency: old Hosts must retain the whole Client.
-    const ReferenceChip = ((): ReferenceChipComponent | undefined => {
-      try {
-        return (require('@deepseek-ai/dsh-client-ui-primitives') as { ReferenceChip?: ReferenceChipComponent }).ReferenceChip;
-      } catch { return undefined; }
-    })();
     const h = React.createElement;
     const { useCallback, useEffect, useRef, useState } = React;
     const NS = 'dsh-connect';
@@ -210,8 +239,11 @@ window.__ModuleLoader__.load({
       return { jobId: '', requestId: '' };
     })();
     const creationDraft: { description: string; pluginJson: string; agentMd: string;
-      editing: { name: string; revision: string } | null } = {
+      editing: { name: string; revision: string; avatarRevision: string | null } | null;
+      avatarDraft: ExpertAvatarDraft | null; defaultPreview: DefaultExpertAvatarPreview | null;
+      avatarPreviewUrl: string; avatarDirty: boolean } = {
       description: '', pluginJson: '', agentMd: '', editing: null,
+      avatarDraft: null, defaultPreview: null, avatarPreviewUrl: '', avatarDirty: false,
     };
     const persistCreationResume = (): void => {
       try {
@@ -353,6 +385,96 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    interface ExpertAvatarLoadResult {
+      readonly view: ExpertAvatarReadView;
+      readonly defaultAvatar: DefaultExpertAvatarPreview;
+    }
+    interface ExpertAvatarCacheEntry {
+      readonly expiresAt: number;
+      readonly value: ExpertAvatarLoadResult;
+    }
+    const expertAvatarCache = new Map<string, ExpertAvatarCacheEntry>();
+    const expertAvatarPending = new Map<string, Promise<ExpertAvatarLoadResult>>();
+    const expertAvatarListeners = new Set<() => void>();
+    let expertAvatarGeneration = 0;
+    const fallbackAvatarPreview = (displayName: string): DefaultExpertAvatarPreview => ({
+      revision: 'default-pending', text: Array.from(displayName).find((character) => /[\p{L}\p{N}]/u.test(character))?.toUpperCase() ?? '●',
+      backgroundColor: '#E8EAF6', foregroundColor: '#1A237E',
+    });
+    function invalidateExpertAvatars(name?: string): void {
+      expertAvatarGeneration += 1;
+      if (!name) { expertAvatarCache.clear(); expertAvatarPending.clear(); }
+      else {
+        for (const key of expertAvatarCache.keys()) {
+          if (key.startsWith(`${name}\0`)) expertAvatarCache.delete(key);
+        }
+        for (const key of expertAvatarPending.keys()) {
+          if (key.startsWith(`${name}\0`)) expertAvatarPending.delete(key);
+        }
+      }
+      for (const listener of expertAvatarListeners) {
+        try { listener(); } catch { /* One view cannot block avatar invalidation for the others. */ }
+      }
+    }
+    function cacheExpertAvatar(key: string, value: ExpertAvatarLoadResult, ttl: number): void {
+      expertAvatarCache.delete(key);
+      expertAvatarCache.set(key, { value, expiresAt: Date.now() + ttl });
+      while (expertAvatarCache.size > 256) {
+        const oldest = expertAvatarCache.keys().next().value;
+        if (oldest === undefined) break;
+        expertAvatarCache.delete(oldest);
+      }
+    }
+    function loadExpertAvatar(ctx: ClientContext, name: string, displayName: string): Promise<ExpertAvatarLoadResult> {
+      const key = `${name}\0${displayName}`;
+      const generation = expertAvatarGeneration;
+      const cached = expertAvatarCache.get(key);
+      if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
+      const pending = expertAvatarPending.get(key);
+      if (pending) return pending;
+      const loading = Promise.all([
+        call<ExpertAvatarReadView>(ctx, 'expert.avatar.get', { name }),
+        call<DefaultExpertAvatarPreview>(ctx, 'expert.avatar.default.get', { name, displayName }),
+      ]).then(([view, defaultAvatar]): ExpertAvatarLoadResult => {
+        const value: ExpertAvatarLoadResult = { view, defaultAvatar };
+        if (generation === expertAvatarGeneration) cacheExpertAvatar(key, value, 30_000);
+        return value;
+      }).catch((): ExpertAvatarLoadResult => {
+        const fallback = fallbackAvatarPreview(displayName);
+        const value: ExpertAvatarLoadResult = {
+          view: { status: 'fallback', avatar: { ...fallback, source: 'default' as const } }, defaultAvatar: fallback,
+        };
+        if (generation === expertAvatarGeneration) cacheExpertAvatar(key, value, 5_000);
+        return value;
+      }).finally(() => { if (expertAvatarPending.get(key) === loading) expertAvatarPending.delete(key); });
+      expertAvatarPending.set(key, loading);
+      return loading;
+    }
+    function subscribeExpertAvatarInvalidations(listener: () => void): Disposable {
+      expertAvatarListeners.add(listener);
+      return () => { expertAvatarListeners.delete(listener); };
+    }
+    function GeneratedExpertAvatar({ ctx, t, name, displayName, className }: ConnectorProps & {
+      readonly name: string; readonly displayName: string; readonly className: string;
+    }): ReactTypes.ReactElement {
+      const requestKey = `${name}\0${displayName}`;
+      const [generation, setGeneration] = useState(expertAvatarGeneration);
+      const [loaded, setLoaded] = useState<{ key: string; generation: number; value: ExpertAvatarLoadResult } | null>(null);
+      useEffect(() => subscribeExpertAvatarInvalidations(() => setGeneration(expertAvatarGeneration)), []);
+      useEffect(() => {
+        let active = true;
+        setLoaded(null);
+        void loadExpertAvatar(ctx, name, displayName).then((value) => {
+          if (active && generation === expertAvatarGeneration) setLoaded({ key: requestKey, generation, value });
+        });
+        return () => { active = false; };
+      }, [ctx, name, displayName, generation, requestKey]);
+      const current = loaded?.key === requestKey && loaded.generation === generation ? loaded.value : null;
+      const defaultPreview = current?.defaultAvatar ?? fallbackAvatarPreview(displayName);
+      const url = current?.view.status === 'ready' ? current.view.avatar.dataUrl : undefined;
+      return h(ExpertAvatarPreview, { t, displayName, url, defaultPreview, className, decorative: true });
+    }
+
     /** A one-message insertion control, not a persistent session role switch. */
     function GeneratedExpertQuickPick({ ctx, t, sessionId, useInput, inputActions }: ConnectorProps & {
       readonly sessionId: string;
@@ -416,6 +538,7 @@ window.__ModuleLoader__.load({
         try { dialogRef.current?.showModal(); searchRef.current?.focus(); }
         catch (reason) { setOpen(false); setBusy(false); refuse(describeError(reason)); return; }
         try {
+          invalidateExpertAvatars();
           const result = await call<{ items: readonly { name: string; displayName: string;
             description: string; profession: string }[]; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {});
           setItems(result.items);
@@ -500,8 +623,12 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsc-generated-dialog-list' }, visibleItems.map((item) =>
             h('button', { type: 'button', key: item.name, className: 'dsc-generated-dialog-item',
               'aria-pressed': selected === item.name, onClick: () => setSelected(item.name) },
-              h('strong', null, item.displayName),
-              h('span', null, item.profession, ' · ', item.description)))),
+              h(GeneratedExpertAvatar, { ctx, t, name: item.name, displayName: item.displayName,
+                className: 'dsc-generated-dialog-avatar' }),
+              h('span', { className: 'dsc-generated-dialog-text' },
+                h('strong', null, item.displayName),
+                h('span', null, item.profession, ' · ', item.description)),
+              selected === item.name && h('span', { className: 'dsc-generated-dialog-check', 'aria-hidden': true }, '✓')))),
           h('div', { className: 'dsc-generated-dialog-actions' },
             existingChip && h(Button, { disabled: busy, onClick: removeExpert }, t('newExpertRemove')),
             h(Button, { onClick: closeDialog }, t('newExpertCancel')),
@@ -704,6 +831,19 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: '全局层已读取', assetDiscoveryIncomplete: '全局层读取未完成', assetDiscoveryUnavailable: '暂无法读取', assetDiscoveryGlobal: '仅全局管理器',
         assetPartial: '盘点范围有限：Skill {skills}，MCP {mcp}。状态是本机观察，不是工具授权。', assetTruncated: '条目超过 200 项，只显示前 200 项；筛选为空也可能是被截断。',
         assetNone: '先选择一个工作区以盘点本机资产。', assetLoading: '正在盘点本机资产…',
+        avatarPickerTitle: '选择专家头像', avatarSource: '头像来源', avatarSourceBuiltin: '内置头像', avatarSourceAi: 'AI 生成', avatarSourceUpload: '本地上传', avatarSourceFuture: '后续支持',
+        avatarGenderFilter: '人物形象筛选', avatarFilter_all: '全部', avatarFilter_male: '男性', avatarFilter_female: '女性',
+        avatarPreviewAlt: '{name} 的头像预览', avatarDraftPending: '待保存头像草稿', avatarSelectPrompt: '请选择头像', avatarDefault: '默认头像',
+        avatarLibraryLoading: '正在读取内置头像…', avatarLibraryUnavailable: '内置头像库暂不可用，可使用默认头像或稍后重试。', avatarDialogUnavailable: '无法打开头像选择器，请稍后重试。',
+        avatarCandidates: '内置头像候选', avatarUnavailable: '暂不可用', avatarDisplayOnly: '形象仅用于展示，不改变专家能力、角色设定或既有调用。', avatarRestoreDefault: '恢复默认', avatarApply: '选用头像',
+        avatarGender_male: '男性', avatarGender_female: '女性', avatarGender_unspecified: '不指定',
+        avatarTheme_engineering: '工程开发', avatarTheme_product: '产品策划', avatarTheme_design: '创意设计', avatarTheme_data: '数据分析',
+        avatarTheme_architecture: '系统架构', avatarTheme_quality: '质量保障', avatarTheme_research: '研究洞察', avatarTheme_operations: '运营增长',
+        avatarTheme_security: '安全防护', avatarTheme_writing: '内容写作', avatarTheme_support: '协作支持', avatarTheme_leadership: '团队领导',
+        creationAvatarTitle: '专家形象', creationAvatarPending: '头像待保存', creationAvatarCurrent: '当前头像', creationAvatarSmall: '小尺寸预览',
+        creationAvatarChoose: '选择头像', creationAvatarChange: '更换头像', avatarPreviewUnavailable: '默认头像预览暂不可用，仍可使用默认头像保存。',
+        creationSaveConflict: '专家或头像已在其他位置更新。当前文字和头像草稿均已保留，请重新核对后再保存，不会自动覆盖。',
+        creationCancelEdit: '取消编辑', creationCancelEditConfirm: '将放弃当前未保存的文字和头像修改，并返回专家列表。本机正式专家和头像不会改变，继续吗？',
         creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertPlaceholder: '专家', newExpertUpdated: ' · 已更新', newExpertUnreadable: '无法读取该专家', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertBlocked_busy: '正在发送或执行命令，完成后可选择专家；草稿和附件保持不变。', newExpertBlocked_reference: '草稿含 @ 引用（文件、文件夹或会话），暂不能与专家同用；请先移除引用，附件和文本保留。', newExpertBlocked_command: '草稿以其他 / 命令开头，暂不能与专家同用；请先移除该命令，附件和文本保留。', newExpertBlocked_quote: '草稿含引用文本（Quote），暂不能与专家同用；请先移除引用文本，附件和文本保留。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertSendAborted: '发送已取消；草稿和附件已保留。', newExpertSendInvalid: '专家引用无效，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendChanged: '专家版本已变化或已被删除，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendUnavailable: '当前无法确认专家可用，未发送；草稿和附件已保留。请稍后重试或重新选择专家。', newExpertRisk: '仅对当前消息生效。发送前会再次核对专家版本，核对失败时保留草稿和附件，不会发送。若消息已被接受后专家才失效或无法注入，模型请求会被拒绝：消息和附件留在会话记录中但不会执行，也不会按普通助手发送。插件完全缺席时 / 指令仍可能按普通文本发送。', expertRejectedTitle: '上一条专家消息没有被执行', expertRejectedBody: '消息文本和附件仍保留在会话记录中，但模型没有运行，也不会按普通助手发送。请核对专家后重新选择并发送。', expertRejected_legacy: '旧专家指令已退役。', expertRejected_malformed: '消息中的专家指令格式无效。', expertRejected_ambiguous: '同一条消息里出现了多个专家指令。', expertRejected_unavailable: '专家已失效、版本已变化，或被同名条目覆盖。', 'expertRejected_not-injected': '当前会话没有加载专家指令的注入能力。', expertRejectedDismiss: '知道了', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
         creationDescription: '专家需求描述', creationDescriptionTooLarge: '需求描述超过 4096 字节，请精简后再生成；当前内容仍保留。', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
         creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。',
@@ -717,7 +857,7 @@ window.__ModuleLoader__.load({
         creationError_method_not_supported: '当前 DSH 环境不支持专家生成。请检查 Connector 与 DSH 版本及模型服务配置。', creationError_generation_failed: '模型服务或生成流程发生未分类错误。请检查所选模型是否可用，稍后重试；持续失败时请复制技术详情反馈。',
         creationError_status_unavailable: '暂时无法查询原任务状态，已暂停自动查询。请点击“重新查询生成结果”，不要新建任务。',
         creationExistingSessionUnknown: '原请求已关联到既有 DSH 会话，无法在这里自动恢复结果。请在 DSH 会话历史中人工核对，不要新建任务；核对后可明确停止跟踪，停止跟踪不会取消模型侧任务。',
-        creationDiscard: '将覆盖当前未保存的专家预览，继续吗？', creationStatusPending: '无法确认生成进度；原请求仍保留，请稍后重试查询，勿新建任务。', creationCheckAgain: '重新查询生成结果', creationAbandon: '停止跟踪原请求（任务可能继续运行）', creationAbandonConfirm: '原生成任务可能仍在模型侧执行并产生费用。停止跟踪后若重新生成，可能再次计费。确定吗？',
+        creationDiscard: '将覆盖当前未保存的专家预览和头像草稿，继续吗？', creationStatusPending: '无法确认生成进度；原请求仍保留，请稍后重试查询，勿新建任务。', creationCheckAgain: '重新查询生成结果', creationAbandon: '停止跟踪原请求（任务可能继续运行）', creationAbandonConfirm: '原生成任务可能仍在模型侧执行并产生费用。停止跟踪后若重新生成，可能再次计费。确定吗？',
         expertSessionWarning: '历史专家状态可能仍作用于后续普通发送。插件完全缺席或浏览器 Client 半加载时可能误发；后续已选角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话。旧请求请在下方恢复区核对原稿，勿盲目重发。',
         expertStatusUnavailable: '无法确认此会话专家状态。插件完全缺席或浏览器 Client 半加载时可能误发；后续角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话；先核对下方旧请求恢复区。',
         expertUncertainBackup: '存在无法读取的请求备份；已停止本会话专家提交，请人工检查。', expertFrozenBackup: '原请求 {id} 未确定；请勿重复发送。下方保留原始纯文本供复制；人工核对后重发，不会自动恢复。', expertReconcile: '对账', expertReconciling: '正在对账…', expertRecoveryTitle: '旧专家请求备份（仅供核对）', expertStatusChecking: '正在核对旧专家状态；核对前请勿向旧会话发送，如需普通助手请新建会话。', expertBackupLabel: '原始纯文本备份 {id}',
@@ -774,6 +914,19 @@ window.__ModuleLoader__.load({
         assetDiscoveryComplete: 'global layer read', assetDiscoveryIncomplete: 'global layer incomplete', assetDiscoveryUnavailable: 'unavailable', assetDiscoveryGlobal: 'global manager only',
         assetPartial: 'Limited discovery: skills {skills}, MCP {mcp}. Local status does not grant tool access.', assetTruncated: 'Showing only the first 200 entries; a filter may appear empty because of truncation.',
         assetNone: 'Select a workspace to inspect assets on this device.', assetLoading: 'Inspecting local assets…',
+        avatarPickerTitle: 'Choose an expert avatar', avatarSource: 'Avatar source', avatarSourceBuiltin: 'Built-in', avatarSourceAi: 'AI generate', avatarSourceUpload: 'Upload', avatarSourceFuture: 'Coming later',
+        avatarGenderFilter: 'Avatar presentation', avatarFilter_all: 'All', avatarFilter_male: 'Male', avatarFilter_female: 'Female',
+        avatarPreviewAlt: 'Avatar preview for {name}', avatarDraftPending: 'Unsaved avatar draft', avatarSelectPrompt: 'Choose an avatar', avatarDefault: 'Default avatar',
+        avatarLibraryLoading: 'Loading built-in avatars…', avatarLibraryUnavailable: 'The built-in avatar library is unavailable. Use the default avatar or try again later.', avatarDialogUnavailable: 'The avatar picker could not open. Try again later.',
+        avatarCandidates: 'Built-in avatar candidates', avatarUnavailable: 'Unavailable', avatarDisplayOnly: 'Avatars are visual only. They do not change expert capabilities, role instructions or existing invocation.', avatarRestoreDefault: 'Use default', avatarApply: 'Use avatar',
+        avatarGender_male: 'Male', avatarGender_female: 'Female', avatarGender_unspecified: 'Unspecified',
+        avatarTheme_engineering: 'Engineering', avatarTheme_product: 'Product', avatarTheme_design: 'Design', avatarTheme_data: 'Data',
+        avatarTheme_architecture: 'Architecture', avatarTheme_quality: 'Quality', avatarTheme_research: 'Research', avatarTheme_operations: 'Operations',
+        avatarTheme_security: 'Security', avatarTheme_writing: 'Writing', avatarTheme_support: 'Support', avatarTheme_leadership: 'Leadership',
+        creationAvatarTitle: 'Expert identity', creationAvatarPending: 'Unsaved avatar', creationAvatarCurrent: 'Current avatar', creationAvatarSmall: 'Small preview',
+        creationAvatarChoose: 'Choose avatar', creationAvatarChange: 'Change avatar', avatarPreviewUnavailable: 'The default preview is unavailable. You can still save with the default avatar.',
+        creationSaveConflict: 'The expert or avatar changed elsewhere. Your text and avatar draft are preserved. Review them before saving again; nothing will be overwritten automatically.',
+        creationCancelEdit: 'Cancel editing', creationCancelEditConfirm: 'Discard your unsaved text and avatar changes and return to the expert list? The saved expert and avatar will not change.',
         creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertPlaceholder: 'Expert', newExpertUpdated: ' · Updated', newExpertUnreadable: 'Expert unavailable', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertBlocked_busy: 'A send or command is in progress. Choose an expert after it finishes; the draft and attachments stay.', newExpertBlocked_reference: 'The draft has an @ reference (file, folder or session), which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_command: 'The draft starts with another / command, which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_quote: 'The draft has quoted text (Quote), which cannot be combined with an expert yet. Remove the quote first; attachments and text stay.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertSendAborted: 'Send cancelled; your draft and attachments are kept.', newExpertSendInvalid: 'The expert reference is invalid and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendChanged: 'The expert revision changed or was deleted and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendUnavailable: 'The expert could not be confirmed available and nothing was sent; your draft and attachments are kept. Try again later or choose an expert again.', newExpertRisk: 'Applies only to this message. The expert revision is checked again before sending; a failed check keeps the draft and attachments and sends nothing. If the expert becomes unavailable or cannot be injected only after the message was accepted, the model request is denied: the message and attachments stay in the session history without running, and they are not sent as the ordinary assistant. With the plugin entirely absent, an unavailable / command may still be sent as ordinary text.', expertRejectedTitle: 'The previous expert message was not executed', expertRejectedBody: 'Its text and attachments remain in the session history, but the model did not run and it was not sent as the ordinary assistant. Check the expert, choose again, and send.', expertRejected_legacy: 'The retired expert command was used.', expertRejected_malformed: 'The expert command in the message is malformed.', expertRejected_ambiguous: 'The message carries more than one expert command.', expertRejected_unavailable: 'The expert is no longer available, its revision changed, or another entry shadows it.', 'expertRejected_not-injected': 'This session cannot inject expert instructions.', expertRejectedDismiss: 'Dismiss', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
         creationDescription: 'Expert description', creationDescriptionTooLarge: 'The description exceeds 4096 bytes. Shorten it before generating; your current text is preserved.', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
         creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.',
@@ -787,7 +940,7 @@ window.__ModuleLoader__.load({
         creationError_method_not_supported: 'This DSH environment does not support expert generation. Check Connector and DSH versions and model services.', creationError_generation_failed: 'An unclassified model or generation error occurred. Check the selected model and try again later; copy the technical details if the problem persists.',
         creationError_status_unavailable: 'The original task status cannot be read. Automatic checks are paused; use Check generation again and do not start another task.',
         creationExistingSessionUnknown: 'The original request already has a DSH Session, so its result cannot be recovered here. Review that Session history manually and do not start another task. You can then explicitly stop tracking; this does not cancel the model-side task.',
-        creationDiscard: 'Replace your unsaved expert preview?', creationStatusPending: 'Generation status is unconfirmed. Keep the original request and query again; do not start a new one.', creationCheckAgain: 'Check generation again', creationAbandon: 'Stop tracking original request (it may keep running)', creationAbandonConfirm: 'The original generation may still run and incur charges. A new generation may charge again. Stop tracking?',
+        creationDiscard: 'Replace your unsaved expert preview and avatar draft?', creationStatusPending: 'Generation status is unconfirmed. Keep the original request and query again; do not start a new one.', creationCheckAgain: 'Check generation again', creationAbandon: 'Stop tracking original request (it may keep running)', creationAbandonConfirm: 'The original generation may still run and incur charges. A new generation may charge again. Stop tracking?',
         expertSessionWarning: 'Historical expert state may still affect later ordinary sends. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant. Review old requests in the recovery area below instead of blindly resending.',
         expertStatusUnavailable: 'Cannot verify this session’s expert state. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant, and review old requests below.',
         expertUncertainBackup: 'An unreadable request backup exists. Further expert sends are blocked; inspect manually.', expertFrozenBackup: 'Original request {id} is unconfirmed. Do not resend blindly. Copy the original text below and verify manually before resending; there is no automatic recovery.', expertReconcile: 'Reconcile', expertReconciling: 'Checking…', expertRecoveryTitle: 'Legacy Expert request backups (review only)', expertStatusChecking: 'Checking legacy Expert status. Do not send in an old session yet; start a new session for the standard assistant.', expertBackupLabel: 'Original plain-text backup {id}',
@@ -842,11 +995,15 @@ window.__ModuleLoader__.load({
       .dsc-panel-tabs{display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--dsw-alias-border-l1);overflow-x:auto}.dsc-panel-tab{border:0;border-bottom:2px solid transparent;padding:9px 13px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font-weight:650;white-space:nowrap}.dsc-panel-tab.on{border-color:var(--dsc-brand);color:var(--dsc-brand)}
       .dsc-asset-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:16px 0}.dsc-asset-controls select{max-width:100%;padding:7px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-asset-controls button:focus-visible,.dsc-panel-tab:focus-visible,.dsc-asset-controls select:focus-visible{outline:2px solid var(--dsc-brand);outline-offset:2px}
       .dsc-expert-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.dsc-expert-wide{grid-column:1/-1}.dsc-textarea{width:100%;min-height:74px;resize:vertical;padding:9px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}
-      .dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-row>.dsc-button{flex:0 0 auto;min-width:104px;white-space:nowrap}.dsc-expert-meta{flex:1;min-width:0}.dsc-expert-name{font-weight:680;overflow-wrap:anywhere}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
+      .dsc-expert-main{display:flex;align-items:flex-start;gap:10px;flex:1;min-width:0}.dsc-expert-list-avatar{display:inline-grid;place-items:center;width:40px;height:40px;flex:0 0 40px;border-radius:10px;object-fit:cover;font-size:16px}.dsc-expert-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l1)}.dsc-expert-row:first-child{border-top:0}.dsc-expert-row>.dsc-button{flex:0 0 auto;min-width:104px;white-space:nowrap}.dsc-expert-meta{flex:1;min-width:0}.dsc-expert-name{font-weight:680;overflow-wrap:anywhere}.dsc-expert-copy{font-size:11px;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-ref{font:10px/1.5 "SFMono-Regular",Consolas,monospace;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}.dsc-expert-buttons{display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end}.dsc-expert-avatar{display:inline-grid;place-items:center;width:30px;height:30px;flex:0 0 30px;border-radius:10px;background:var(--dsc-brand-soft);color:var(--dsc-brand);font-size:14px}
       .dsc-expert-picker{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:min(100%,520px);font:11px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-expert-picker select,.dsc-expert-picker button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:4px 7px}.dsc-expert-picker small{font-size:10px;overflow-wrap:anywhere}.dsc-expert-picker textarea{width:100%;min-height:44px;resize:vertical;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
       .dsc-generated-expert-reference{position:relative;display:inline-flex;align-items:center;gap:4px;max-width:100%}.dsc-generated-expert-visual,.dsc-generated-expert-state{user-select:none}.dsc-generated-expert-state{font-size:.85em;opacity:.72}.dsc-generated-expert-copy-source{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;user-select:text}
+      .dsc-reference-chip{display:inline;max-width:100%;margin:0 2px;color:var(--dsw-alias-state-business-primary);font-weight:500;white-space:inherit;overflow-wrap:anywhere;text-align:inherit}.dsc-reference-icon{width:1em;height:1em;margin-right:4px;vertical-align:-.125em}
       .dsc-generated-quick-pick{display:inline-flex;flex:none;align-items:center;gap:7px;flex-wrap:nowrap;font:13px/1.4 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--dsw-alias-label-secondary)}.dsc-generated-quick-pick button,.dsc-generated-quick-pick select{font:inherit;font-weight:500;min-height:28px;white-space:nowrap;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:3px 10px}.dsc-generated-quick-pick button:focus-visible,.dsc-generated-quick-pick select:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
-       .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:52px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
+       .dsc-generated-dialog{box-sizing:border-box;width:min(520px,calc(100vw - 32px));max-height:min(70dvh,620px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-generated-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-generated-dialog h2{margin:0 0 6px;font-size:17px}.dsc-generated-dialog-copy{margin:0 0 15px;color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-generated-dialog input[type=search]{box-sizing:border-box;width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit}.dsc-generated-dialog-list{display:grid;gap:6px;max-height:42dvh;overflow-y:auto;margin:12px 0}.dsc-generated-dialog .dsc-generated-dialog-item{display:flex;align-items:center;gap:10px;width:100%;min-height:64px;padding:10px 12px;text-align:left;white-space:normal;overflow-wrap:anywhere;cursor:pointer}.dsc-generated-dialog-avatar{display:inline-grid;place-items:center;width:40px;height:40px;flex:0 0 40px;border-radius:10px;object-fit:cover;font-size:16px}.dsc-generated-dialog-text{display:grid;gap:2px;flex:1;min-width:0}.dsc-generated-dialog-text strong{color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}.dsc-generated-dialog-text>span{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2}.dsc-generated-dialog-check{flex:0 0 auto;font-size:15px!important;font-weight:700;color:var(--dsw-alias-label-primary)!important}.dsc-generated-dialog-item span{font-size:11px;color:var(--dsw-alias-label-secondary)}.dsc-generated-dialog-item[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-generated-dialog-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.dsc-generated-dialog button:focus-visible,.dsc-generated-dialog input:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
+       .dsc-creation-avatar{margin:0 0 16px;padding:14px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}.dsc-creation-avatar-main{display:flex;align-items:center;gap:14px;min-width:0}.dsc-creation-avatar-image{width:96px;height:96px;flex:0 0 96px;border-radius:20px;object-fit:cover}.dsc-creation-avatar-copy{display:grid;gap:4px;min-width:0;flex:1;overflow-wrap:anywhere}.dsc-creation-avatar-copy>span{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-creation-avatar-state{font-size:11px!important}.dsc-creation-avatar-small{display:grid;justify-items:center;gap:4px;flex:0 0 56px;color:var(--dsw-alias-label-secondary);font-size:10px}.dsc-creation-avatar-small-image{width:40px;height:40px;border-radius:10px;object-fit:cover}.dsc-creation-avatar .dsc-copy{margin:10px 0 0}.dsc-creation-avatar .dsc-actions{margin-top:10px}@media(max-width:480px){.dsc-creation-avatar-main{align-items:flex-start;flex-wrap:wrap}.dsc-creation-avatar-copy{flex-basis:calc(100% - 110px)}.dsc-creation-avatar-small{display:none}}
+       .dsc-avatar-dialog{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-height:min(86dvh,760px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-avatar-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-avatar-dialog h2{margin:0 0 14px;font-size:18px}.dsc-avatar-dialog button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:9px;cursor:pointer}.dsc-avatar-dialog button:disabled{cursor:not-allowed;opacity:.48}.dsc-avatar-dialog button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}.dsc-avatar-sources,.dsc-avatar-filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.dsc-avatar-sources button,.dsc-avatar-filters button{min-height:30px;padding:4px 11px}.dsc-avatar-source-active,.dsc-avatar-sources button[aria-pressed=true],.dsc-avatar-filters button[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-avatar-preview{display:flex;align-items:center;gap:14px;min-height:112px;margin:12px 0;padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}.dsc-avatar-preview-image{width:88px;height:88px;flex:0 0 88px;border-radius:18px;object-fit:cover}.dsc-avatar-default{display:inline-grid;place-items:center;overflow:hidden;font-weight:680;user-select:none}.dsc-avatar-preview-copy{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}.dsc-avatar-preview-copy span{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-avatar-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;max-height:42dvh;overflow-y:auto;padding:2px}.dsc-avatar-choice{display:grid;place-items:center;gap:5px;min-width:0;padding:7px 4px}.dsc-avatar-choice[aria-pressed=true]{border-color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);box-shadow:0 0 0 1px var(--dsw-alias-label-primary)}.dsc-avatar-choice-image{width:64px;max-width:100%;height:64px;border-radius:14px;object-fit:cover;font-size:20px}.dsc-avatar-choice>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}.dsc-avatar-note{margin:12px 0 0;color:var(--dsw-alias-label-secondary);font-size:11px}.dsc-avatar-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:16px}.dsc-avatar-actions .dsc-button{white-space:nowrap}@media(max-width:600px){.dsc-avatar-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.dsc-avatar-choice-image{width:56px;height:56px}.dsc-avatar-preview-image{width:72px;height:72px;flex-basis:72px}}@media(max-width:390px){.dsc-avatar-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.dsc-avatar-actions{justify-content:stretch}.dsc-avatar-actions .dsc-button{flex:1}}
+       @media(max-width:420px){.dsc-generated-dialog-actions{flex-direction:column;align-items:stretch}.dsc-generated-dialog-actions .dsc-button{width:100%;white-space:normal}}
        .dsc-expert-recovery{width:min(100%,920px);max-height:min(40vh,420px);overflow:auto;overscroll-behavior:contain;margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-recovery-item{min-width:0;border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0}.dsc-expert-recovery-item p{margin:5px 0}.dsc-expert-recovery textarea{display:block;width:100%;min-height:70px;resize:vertical;margin-top:8px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}.dsc-expert-recovery button{padding:5px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-expert-recovery button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-expert-rejected{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:min(100%,920px);margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-rejected-copy{min-width:0}.dsc-expert-rejected-copy p{margin:5px 0 0}.dsc-expert-rejected .dsc-button{flex:0 0 auto;white-space:nowrap}
         .dsc-expert-warning{box-sizing:border-box;width:100%;max-width:var(--dsh-chat-content-width,920px);margin:0 auto 12px;padding:10px 16px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,transparent);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}
@@ -864,10 +1021,25 @@ window.__ModuleLoader__.load({
         h('rect', { x: 3, y: 4, width: 18, height: 13, rx: 2 }), h('path', { d: 'M8 21h8M12 17v4M7 9l2 2-2 2M11 13h5' }));
     }
 
-    type ButtonProps = ReactTypes.ButtonHTMLAttributes<HTMLButtonElement> & { readonly primary?: boolean };
+    /** Display-only session reference, kept local instead of importing another Client package. */
+    function ExpertReferenceChip({ label, title }: { readonly label: string; readonly title: string }): ReactTypes.ReactElement {
+      return h('span', { className: 'dsc-reference-chip', 'data-ref-chip': 'session', title },
+        h('svg', { width: 16, height: 16, className: 'dsc-reference-icon', viewBox: '0 0 16 16', fill: 'none',
+          'aria-hidden': true, strokeWidth: 1 },
+          h('path', { vectorEffect: 'non-scaling-stroke', d: 'M5 6.75H11', stroke: 'currentColor' }),
+          h('path', { vectorEffect: 'non-scaling-stroke', d: 'M5 9H8', stroke: 'currentColor' }),
+          h('path', { vectorEffect: 'non-scaling-stroke',
+            d: 'M2.37067 11.2497C1.5872 9.89252 1.32042 8.29798 1.61945 6.7597C1.91847 5.22141 2.76317 3.84293 3.99801 2.87809C5.23285 1.91325 6.7747 1.427 8.33964 1.50888C9.90458 1.59076 11.3873 2.23526 12.5147 3.32369C13.6422 4.41232 14.3384 5.8717 14.4751 7.43304C14.6118 8.99438 14.1797 10.5525 13.2585 11.8205C12.3372 13.0885 10.9889 13.9809 9.4617 14.3334C8.18666 14.6277 6.8587 14.529 5.64964 14.0601C5.17095 13.8745 4.76937 13.4929 4.26509 13.3963C3.67389 13.2832 2.95232 13.5595 2.0377 14.3334',
+            stroke: 'currentColor' })),
+        label);
+    }
 
-    function Button({ children, primary = false, ...props }: ButtonProps): ReactTypes.ReactElement {
-      return h('button', { type: 'button', className: `dsc-button ${primary ? 'dsc-primary' : ''}`, ...props }, children);
+    type ButtonProps = ReactTypes.ButtonHTMLAttributes<HTMLButtonElement> & {
+      readonly primary?: boolean; readonly buttonRef?: ReactTypes.Ref<HTMLButtonElement>;
+    };
+
+    function Button({ children, primary = false, buttonRef, ...props }: ButtonProps): ReactTypes.ReactElement {
+      return h('button', { ref: buttonRef, type: 'button', className: `dsc-button ${primary ? 'dsc-primary' : ''}`, ...props }, children);
     }
 
     type FieldProps = ReactTypes.InputHTMLAttributes<HTMLInputElement> & { readonly label: string };
@@ -885,7 +1057,9 @@ window.__ModuleLoader__.load({
     }
 
     /** A per-session projection of the same Connector pending map as the phone and main panel. */
-    function SessionApprovalDock({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
+    function SessionApprovalDock({ ctx, t, sessionId, colorScheme }: ConnectorProps & {
+      readonly sessionId: string; readonly colorScheme: ColorScheme;
+    }): ReactTypes.ReactElement | null {
       const activeSession = useRef(sessionId);
       activeSession.current = sessionId;
       const inflightDecision = useRef<string | null>(null);
@@ -1034,7 +1208,7 @@ window.__ModuleLoader__.load({
       const visible = currentItems.length > 0 || currentFeedback.length > 0 || fetchError?.sessionId === sessionId;
       return h(React.Fragment, null,
         h('div', { className: 'dsc-sr-only', role: 'status', 'aria-live': 'polite' }, announcement),
-        visible && h('div', { className: 'dsc-session-dock-axis' }, h('section', { className: 'dsc-session-dock', 'data-theme': hostIsDark() ? 'dark' : 'light',
+        visible && h('div', { className: 'dsc-session-dock-axis' }, h('section', { className: 'dsc-session-dock', 'data-theme': colorScheme,
         'aria-label': t('pendingTitle'), 'data-session-id': sessionId },
       h('div', { className: 'dsc-session-dock-heading' }, t('pendingTitle')),
       fetchError?.sessionId === sessionId && h('div', { className: 'dsc-session-dock-alert', role: 'status' }, fetchError.text),
@@ -1110,6 +1284,157 @@ window.__ModuleLoader__.load({
           `${ref ? `${ref.expertId}@${ref.version} · ` : ''}${t(projection === 'unavailable' ? 'expertStatusUnavailable' : 'expertSessionWarning')}`));
     }
 
+    /** Reusable draft-only avatar picker. #125 mounts it into creation/editing and owns persistence. */
+    function ExpertAvatarPicker({ ctx, t, displayName, defaultPreview, initialDraft, currentPreviewUrl, onApply, onCancel }: ConnectorProps & {
+      readonly displayName: string;
+      readonly defaultPreview: DefaultExpertAvatarPreview;
+      readonly initialDraft: ExpertAvatarDraft;
+      readonly currentPreviewUrl?: string;
+      readonly onApply: (draft: ExpertAvatarDraft, previewUrl?: string) => void;
+      readonly onCancel: () => void;
+    }): ReactTypes.ReactElement {
+      const [loading, setLoading] = useState(true);
+      const [items, setItems] = useState<readonly BuiltinExpertAvatarItem[]>([]);
+      const [unavailable, setUnavailable] = useState<readonly string[]>([]);
+      const [error, setError] = useState('');
+      const [dialogError, setDialogError] = useState('');
+      const [filter, setFilter] = useState<'all' | 'male' | 'female'>('all');
+      const [selected, setSelected] = useState<ExpertAvatarDraft | null>(initialDraft.source === 'default'
+        ? { source: 'default', revision: defaultPreview.revision } : initialDraft);
+      const [broken, setBroken] = useState<ReadonlySet<string>>(new Set());
+      const dialogRef = useRef<HTMLDialogElement | null>(null);
+      const actionRef = useRef(false);
+      useEffect(() => {
+        const dialog = dialogRef.current;
+        try { dialog?.showModal(); } catch { setDialogError(t('avatarDialogUnavailable')); }
+        return () => { if (dialog?.open) dialog.close(); };
+      }, [t]);
+      useEffect(() => {
+        let active = true;
+        void call<BuiltinExpertAvatarCatalog>(ctx, 'expert.avatar.builtin.list', {}).then((result) => {
+          if (!active) return;
+          setItems(result.items); setUnavailable(result.unavailable); setError('');
+          setSelected((current) => {
+            if (current?.source !== 'builtin') return current;
+            const currentItem = result.items.find((item) => item.assetId === current.assetId);
+            return currentItem?.revision === current.revision ? current : null;
+          });
+        }).catch(() => { if (active) setError(t('avatarLibraryUnavailable')); })
+          .finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
+      }, [ctx, t]);
+      useEffect(() => {
+        if (loading) return;
+        const target = dialogRef.current?.querySelector<HTMLElement>('[data-avatar-selected="true"]')
+          ?? dialogRef.current?.querySelector<HTMLElement>('[data-avatar-choice]');
+        target?.focus();
+        target?.scrollIntoView?.({ block: 'nearest' });
+      }, [loading, items, unavailable]);
+      const finish = (action: () => void): void => {
+        if (actionRef.current) return;
+        actionRef.current = true; action();
+      };
+      const markBroken = (url: string): void => {
+        setBroken((current) => current.has(url) ? current : new Set([...current, url]));
+      };
+      const image = (url: string | undefined, alt: string, className: string): ReactTypes.ReactElement => {
+        if (url && !broken.has(url)) {
+          return h('img', { className, src: url, alt, draggable: false, onError: () => markBroken(url) });
+        }
+        return h('span', {
+          className: `${className} dsc-avatar-default`, role: 'img', 'aria-label': alt || t('avatarDefault'),
+          style: { backgroundColor: defaultPreview.backgroundColor, color: defaultPreview.foregroundColor },
+        }, defaultPreview.text);
+      };
+      const selectedItem = selected?.source === 'builtin'
+        ? items.find((item) => item.assetId === selected.assetId && item.revision === selected.revision) : undefined;
+      const previewUrl = selected?.source === 'builtin' ? selectedItem?.dataUrl ?? currentPreviewUrl
+        : selected?.source === 'default' || initialDraft.source === 'default' ? undefined : currentPreviewUrl;
+      const genderOf = (assetId: string): ExpertAvatarGender => assetId.endsWith('-male') ? 'male'
+        : assetId.endsWith('-female') ? 'female' : 'unspecified';
+      const themeOf = (assetId: string): string => assetId.split('-').slice(2, -1).join('-') || 'support';
+      const themeLabel = (theme: string): string => t(`avatarTheme_${theme}`);
+      const genderLabel = (gender: ExpertAvatarGender): string => t(`avatarGender_${gender}`);
+      const visibleItems = items.filter((item) => filter === 'all' || item.genderPresentation === filter);
+      const visibleUnavailable = unavailable.filter((assetId) => filter === 'all' || genderOf(assetId) === filter);
+      const apply = (): void => {
+        if (!selected) return;
+        if (selected.source === 'builtin' && !selectedItem) return;
+        const draft: ExpertAvatarDraft = selected.source === 'default'
+          ? { source: 'default', revision: defaultPreview.revision } : selected;
+        finish(() => onApply(draft, draft.source === 'builtin' ? selectedItem?.dataUrl : undefined));
+      };
+      return h('dialog', {
+        ref: dialogRef, className: 'dsc-avatar-dialog', 'aria-labelledby': 'dsc-avatar-dialog-title',
+        onClose: () => { if (!actionRef.current) onCancel(); },
+        onCancel: (event: ReactTypes.SyntheticEvent) => { event.preventDefault(); finish(onCancel); },
+        onClick: (event: ReactTypes.MouseEvent<HTMLDialogElement>) => {
+          if (event.target === event.currentTarget) finish(onCancel);
+        },
+      },
+        h('h2', { id: 'dsc-avatar-dialog-title' }, t('avatarPickerTitle')),
+        h('div', { className: 'dsc-avatar-sources', role: 'group', 'aria-label': t('avatarSource') },
+          h('button', { type: 'button', className: 'dsc-avatar-source-active', 'aria-pressed': true }, t('avatarSourceBuiltin')),
+          h('button', { type: 'button', disabled: true, title: t('avatarSourceFuture') }, t('avatarSourceAi')),
+          h('button', { type: 'button', disabled: true, title: t('avatarSourceFuture') }, t('avatarSourceUpload'))),
+        h('div', { className: 'dsc-avatar-filters', role: 'group', 'aria-label': t('avatarGenderFilter') },
+          (['all', 'male', 'female'] as const).map((value) => h('button', {
+            type: 'button', key: value, 'aria-pressed': filter === value,
+            onClick: () => setFilter(value),
+          }, t(`avatarFilter_${value}`)))),
+        h('div', { className: 'dsc-avatar-preview' },
+          image(previewUrl, t('avatarPreviewAlt').replace('{name}', displayName), 'dsc-avatar-preview-image'),
+          h('div', { className: 'dsc-avatar-preview-copy' },
+            h('strong', null, displayName),
+            h('span', null, selected ? t('avatarDraftPending') : t('avatarSelectPrompt')))),
+        loading && h('p', { role: 'status' }, t('avatarLibraryLoading')),
+        dialogError && h('p', { className: 'dsc-error', role: 'alert' }, dialogError),
+        error && h('p', { className: 'dsc-error', role: 'alert' }, error),
+        !loading && !error && h('div', { className: 'dsc-avatar-grid', role: 'group', 'aria-label': t('avatarCandidates') },
+          visibleItems.map((item) => {
+            const isSelected = selected?.source === 'builtin' && selected.assetId === item.assetId
+              && selected.revision === item.revision;
+            const label = `${themeLabel(item.theme)} · ${genderLabel(item.genderPresentation)}`;
+            return h('button', {
+              type: 'button', key: item.assetId, className: 'dsc-avatar-choice', 'aria-label': label,
+              'aria-pressed': isSelected, 'data-avatar-choice': true, 'data-avatar-selected': isSelected,
+              onClick: () => setSelected({ source: 'builtin', assetId: item.assetId, revision: item.revision }),
+            }, image(item.dataUrl, '', 'dsc-avatar-choice-image'), h('span', null, themeLabel(item.theme)));
+          }),
+          visibleUnavailable.map((assetId) => h('button', {
+            type: 'button', key: assetId, className: 'dsc-avatar-choice', disabled: true,
+            'aria-label': `${themeLabel(themeOf(assetId))} · ${genderLabel(genderOf(assetId))} · ${t('avatarUnavailable')}`,
+            title: t('avatarUnavailable'),
+          }, image(undefined, '', 'dsc-avatar-choice-image'), h('span', null, t('avatarUnavailable'))))),
+        h('p', { className: 'dsc-avatar-note' }, t('avatarDisplayOnly')),
+        h('div', { className: 'dsc-avatar-actions' },
+          h(Button, { onClick: () => finish(() => onApply({ source: 'default', revision: defaultPreview.revision })) }, t('avatarRestoreDefault')),
+          h(Button, { onClick: () => finish(onCancel) }, t('cancel')),
+          h(Button, { primary: true, disabled: !selected || (selected.source === 'builtin' && !selectedItem), onClick: apply }, t('avatarApply'))));
+    }
+    function readCreationPresentation(pluginJson: string): { name: string; displayName: string; profession: string } | null {
+      try {
+        const value = JSON.parse(pluginJson) as { name?: unknown; displayName?: unknown; profession?: unknown };
+        if (typeof value.name !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value.name)
+          || typeof value.displayName !== 'string' || !value.displayName.trim()
+          || typeof value.profession !== 'string' || !value.profession.trim()) return null;
+        return { name: value.name, displayName: value.displayName.trim(), profession: value.profession.trim() };
+      } catch { return null; }
+    }
+
+    function ExpertAvatarPreview({ t, displayName, url, defaultPreview, className, decorative = false }: {
+      readonly t: Translate; readonly displayName: string; readonly url?: string;
+      readonly defaultPreview: DefaultExpertAvatarPreview; readonly className: string; readonly decorative?: boolean;
+    }): ReactTypes.ReactElement {
+      const [failed, setFailed] = useState(false);
+      useEffect(() => setFailed(false), [url]);
+      const alt = decorative ? '' : t('avatarPreviewAlt').replace('{name}', displayName);
+      if (url && !failed) return h('img', { className, src: url, alt, draggable: false, onError: () => setFailed(true) });
+      return h('span', { className: `${className} dsc-avatar-default`, role: decorative ? undefined : 'img',
+        'aria-label': decorative ? undefined : alt, 'aria-hidden': decorative ? true : undefined,
+        style: { backgroundColor: defaultPreview.backgroundColor, color: defaultPreview.foregroundColor } }, defaultPreview.text);
+    }
+
     function ExpertCreationManager({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
       const [description, setDescription] = useState(creationDraft.description);
       const [pluginJson, setPluginJson] = useState(creationDraft.pluginJson);
@@ -1127,14 +1452,26 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(Boolean(creationResume.jobId));
       const [error, setError] = useState<ExpertCreationError | null>(null);
       const [notice, setNotice] = useState('');
-      const [editing, setEditing] = useState<{ name: string; revision: string } | null>(creationDraft.editing);
+      const [editing, setEditing] = useState<{ name: string; revision: string; avatarRevision: string | null } | null>(creationDraft.editing);
+      const [avatarDraft, setAvatarDraft] = useState<ExpertAvatarDraft | null>(creationDraft.avatarDraft);
+      const [defaultPreview, setDefaultPreview] = useState<DefaultExpertAvatarPreview | null>(creationDraft.defaultPreview);
+      const [avatarPreviewUrl, setAvatarPreviewUrl] = useState(creationDraft.avatarPreviewUrl);
+      const [avatarDirty, setAvatarDirty] = useState(creationDraft.avatarDirty);
+      const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+      const [avatarError, setAvatarError] = useState('');
+      const avatarTriggerRef = useRef<HTMLButtonElement | null>(null);
       const requestId = useRef(creationResume.requestId);
       const statusInFlight = useRef(false);
       const descriptionTooLarge = new TextEncoder().encode(description).byteLength > 4096;
+      const presentation = readCreationPresentation(pluginJson);
+      const displayName = presentation?.displayName ?? t('newExpertPlaceholder');
+      const fallbackPreview = defaultPreview ?? fallbackAvatarPreview(displayName);
       useEffect(() => {
         creationDraft.description = description; creationDraft.pluginJson = pluginJson;
         creationDraft.agentMd = agentMd; creationDraft.editing = editing;
-      }, [description, pluginJson, agentMd, editing]);
+        creationDraft.avatarDraft = avatarDraft; creationDraft.defaultPreview = defaultPreview;
+        creationDraft.avatarPreviewUrl = avatarPreviewUrl; creationDraft.avatarDirty = avatarDirty;
+      }, [description, pluginJson, agentMd, editing, avatarDraft, defaultPreview, avatarPreviewUrl, avatarDirty]);
       useEffect(() => {
         let active = true;
         setModelLoading(true); setModelError(''); setModel(null); setModelOptions([]); setUnavailableProviders([]);
@@ -1153,11 +1490,33 @@ window.__ModuleLoader__.load({
       }, [ctx, modelRevision, t]);
       useEffect(() => {
         let active = true;
+        invalidateExpertAvatars();
         void call<{ items: typeof items; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {}).then((result) => {
           if (active) { setItems(result.items); setUnavailable(result.unavailable.length); }
         }).catch((reason: unknown) => { if (active) setError({ message: describeError(reason) }); });
         return () => { active = false; };
       }, [ctx]);
+      useEffect(() => {
+        if (!avatarDirty) return;
+        const warn = (event: BeforeUnloadEvent): void => { event.preventDefault(); event.returnValue = ''; };
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
+      }, [avatarDirty]);
+      useEffect(() => {
+        if (!presentation) return;
+        let active = true;
+        const timer = setTimeout(() => {
+          void call<DefaultExpertAvatarPreview>(ctx, 'expert.avatar.default.get', {
+            name: presentation.name, displayName: presentation.displayName,
+          }).then((result) => {
+            if (!active) return;
+            setDefaultPreview(result); setAvatarError('');
+            setAvatarDraft((current) => current?.source === 'default'
+              ? { source: 'default', revision: result.revision } : current);
+          }).catch(() => { if (active) setAvatarError(t('avatarPreviewUnavailable')); });
+        }, 150);
+        return () => { active = false; clearTimeout(timer); };
+      }, [ctx, presentation?.name, presentation?.displayName, t]);
       useEffect(() => {
         if (!jobId || uncertain) return;
         let active = true;
@@ -1182,6 +1541,7 @@ window.__ModuleLoader__.load({
             }
             creationDraft.pluginJson = result.pluginJson; creationDraft.agentMd = result.agentMd; creationDraft.editing = null;
             setPluginJson(result.pluginJson); setAgentMd(result.agentMd); setEditing(null); setError(null);
+            prepareNewAvatar();
           }).catch((reason: unknown) => {
             if (active) {
               setBusy(false); setUncertain(true);
@@ -1192,11 +1552,30 @@ window.__ModuleLoader__.load({
         check(); const timer = setInterval(check, 2_000);
         return () => { active = false; clearInterval(timer); };
       }, [ctx, jobId, uncertain, t]);
+      const clearAvatar = (): void => {
+        creationDraft.avatarDraft = null; creationDraft.defaultPreview = null;
+        creationDraft.avatarPreviewUrl = ''; creationDraft.avatarDirty = false;
+        setAvatarDraft(null); setDefaultPreview(null); setAvatarPreviewUrl(''); setAvatarDirty(false);
+        setAvatarPickerOpen(false); setAvatarError('');
+      };
+      const prepareNewAvatar = (): void => {
+        clearAvatar();
+        setAvatarDraft({ source: 'default', revision: 'default-pending' });
+      };
+      const showAvatarDetail = (detail: ExpertCreationDetail): void => {
+        setDefaultPreview(detail.defaultAvatar);
+        setAvatarPreviewUrl(detail.avatar.status === 'ready' ? detail.avatar.avatar.dataUrl : '');
+        setAvatarDraft(detail.avatar.status === 'ready' && detail.avatar.avatar.source === 'builtin'
+          ? { source: 'builtin', assetId: detail.avatar.avatar.assetId, revision: detail.avatar.avatar.revision }
+          : { source: 'default', revision: detail.defaultAvatar.revision });
+        setAvatarDirty(false); setAvatarPickerOpen(false); setAvatarError('');
+      };
       const generate = async (): Promise<void> => {
         if (!description.trim() || descriptionTooLarge || busy || jobId || !model?.available) return;
         if ((pluginJson || agentMd) && !window.confirm(t('creationDiscard'))) return;
         creationDraft.pluginJson = ''; creationDraft.agentMd = ''; creationDraft.editing = null;
         setBusy(true); setUncertain(false); setError(null); setNotice(''); setPluginJson(''); setAgentMd(''); setEditing(null);
+        clearAvatar();
         requestId.current ||= `expertcreate_${crypto.randomUUID()}`;
         creationResume.requestId = requestId.current;
         creationResume.jobId = `expert-generation-${requestId.current}`;
@@ -1224,33 +1603,52 @@ window.__ModuleLoader__.load({
       };
       const save = async (): Promise<void> => {
         setBusy(true); setError(null); setNotice('');
+        const avatar = avatarDraft ? (avatarDraft.source === 'default'
+          ? { source: 'default', revision: avatarDraft.revision }
+          : { source: 'builtin', assetId: avatarDraft.assetId, revision: avatarDraft.revision }) : undefined;
         try {
           if (editing) {
-            await call(ctx, 'expert.creation.update', { name: editing.name, expectedRevision: editing.revision, pluginJson, agentMd });
+            await call(ctx, 'expert.creation.update', {
+              name: editing.name, expectedRevision: editing.revision, pluginJson, agentMd,
+              ...(avatarDirty && avatar ? { avatar, expectedAvatarRevision: editing.avatarRevision } : {}),
+            });
           } else {
-            await call(ctx, 'expert.creation.save', { pluginJson, agentMd });
+            await call(ctx, 'expert.creation.save', { pluginJson, agentMd, ...(avatar ? { avatar } : {}) });
           }
           creationDraft.pluginJson = ''; creationDraft.agentMd = ''; creationDraft.description = ''; creationDraft.editing = null;
-          setPluginJson(''); setAgentMd(''); setDescription(''); setEditing(null); requestId.current = '';
+          setPluginJson(''); setAgentMd(''); setDescription(''); setEditing(null); clearAvatar(); requestId.current = '';
           creationResume.requestId = ''; creationResume.jobId = ''; persistCreationResume();
           setNotice(t('creationSaved'));
+          invalidateExpertAvatars();
           await call<{ items: typeof items; unavailable: readonly string[] }>(ctx, 'expert.creation.list', {})
             .then((result) => { setItems(result.items); setUnavailable(result.unavailable.length); })
             .catch((reason: unknown) => setError({ message: describeError(reason) }));
-        } catch (reason) { setError({ message: describeError(reason) }); }
-        finally { setBusy(false); }
+        } catch (reason) {
+          const code = typeof reason === 'object' && reason !== null && 'code' in reason && reason.code === 'conflict'
+            ? 'conflict' : creationErrorCode(reason);
+          setError({ message: code === 'conflict' ? t('creationSaveConflict') : describeError(reason),
+            ...(code === 'conflict' ? {} : { code }) });
+        } finally { setBusy(false); }
+      };
+      const cancelEditing = (): void => {
+        if (!editing || !window.confirm(t('creationCancelEditConfirm'))) return;
+        creationDraft.pluginJson = ''; creationDraft.agentMd = ''; creationDraft.editing = null;
+        setPluginJson(''); setAgentMd(''); setEditing(null); clearAvatar();
       };
       const editExisting = async (name: string): Promise<void> => {
         if (busy || jobId) return;
         if ((pluginJson || agentMd) && !window.confirm(t('creationDiscard'))) return;
         setBusy(true); setError(null); setNotice('');
         try {
-          const detail = await call<{ pluginJson: string; agentMd: string; revision: string }>(ctx, 'expert.creation.get', { name });
+          const detail = await call<ExpertCreationDetail>(ctx, 'expert.creation.get', { name });
+          const nextEditing = { name, revision: detail.revision,
+            avatarRevision: detail.avatar.status === 'ready' ? detail.avatar.avatar.revision : null };
           creationDraft.pluginJson = detail.pluginJson; creationDraft.agentMd = detail.agentMd;
           creationResume.jobId = ''; creationResume.requestId = ''; persistCreationResume();
-          creationDraft.editing = { name, revision: detail.revision };
+          creationDraft.editing = nextEditing;
           setJobId(''); setUncertain(false);
-          setPluginJson(detail.pluginJson); setAgentMd(detail.agentMd); setEditing({ name, revision: detail.revision });
+          setPluginJson(detail.pluginJson); setAgentMd(detail.agentMd); setEditing(nextEditing);
+          showAvatarDetail(detail);
         } catch (reason) { setError({ message: describeError(reason) }); }
         finally { setBusy(false); }
       };
@@ -1302,6 +1700,40 @@ window.__ModuleLoader__.load({
         notice && h('p', { className: 'dsc-notice', role: 'status' }, notice),
         pluginJson && h('div', { className: 'dsc-section' },
           h('h3', null, t('creationPreview')),
+          h('div', { className: 'dsc-creation-avatar', role: 'group', 'aria-label': t('creationAvatarTitle') },
+            h('div', { className: 'dsc-creation-avatar-main' },
+              h(ExpertAvatarPreview, { t, displayName, url: avatarPreviewUrl || undefined,
+                defaultPreview: fallbackPreview, className: 'dsc-creation-avatar-image' }),
+              h('div', { className: 'dsc-creation-avatar-copy' },
+                h('strong', null, displayName),
+                h('span', null, presentation?.profession ?? ''),
+                h('span', { className: 'dsc-creation-avatar-state' },
+                  avatarDirty ? t('creationAvatarPending') : t('creationAvatarCurrent'))),
+              h('div', { className: 'dsc-creation-avatar-small' },
+                h(ExpertAvatarPreview, { t, displayName, url: avatarPreviewUrl || undefined,
+                  defaultPreview: fallbackPreview, className: 'dsc-creation-avatar-small-image' }),
+                h('span', null, t('creationAvatarSmall')))),
+            h('p', { className: 'dsc-copy' }, t('avatarDisplayOnly')),
+            avatarError && h('p', { className: 'dsc-copy', role: 'status' }, avatarError),
+            h('div', { className: 'dsc-actions' },
+              h(Button, { buttonRef: avatarTriggerRef, disabled: busy, onClick: () => {
+                if (!avatarDraft) setAvatarDraft({ source: 'default', revision: fallbackPreview.revision });
+                setAvatarPickerOpen(true);
+              } }, t(avatarPreviewUrl || avatarDraft?.source === 'builtin' ? 'creationAvatarChange' : 'creationAvatarChoose')),
+              h(Button, { disabled: busy, onClick: () => {
+                setAvatarDraft({ source: 'default', revision: fallbackPreview.revision });
+                setAvatarPreviewUrl(''); setAvatarDirty(true);
+              } }, t('avatarRestoreDefault'))),
+            avatarPickerOpen && h(ExpertAvatarPicker, {
+              ctx, t, displayName, defaultPreview: fallbackPreview,
+              initialDraft: avatarDraft ?? { source: 'default', revision: fallbackPreview.revision },
+              currentPreviewUrl: avatarPreviewUrl || undefined,
+              onCancel: () => { setAvatarPickerOpen(false); avatarTriggerRef.current?.focus(); },
+              onApply: (draft, previewUrl) => {
+                setAvatarDraft(draft); setAvatarPreviewUrl(previewUrl ?? ''); setAvatarDirty(true);
+                setAvatarPickerOpen(false); avatarTriggerRef.current?.focus();
+              },
+            })),
           h('div', { className: 'dsc-field' }, h('label', { htmlFor: 'dsc-creation-json' }, t('creationJson')),
             h('textarea', { id: 'dsc-creation-json', className: 'dsc-textarea', value: pluginJson,
               onChange: (event: ReactTypes.ChangeEvent<HTMLTextAreaElement>) => {
@@ -1312,15 +1744,21 @@ window.__ModuleLoader__.load({
               onChange: (event: ReactTypes.ChangeEvent<HTMLTextAreaElement>) => {
                 creationDraft.agentMd = event.target.value; setAgentMd(event.target.value);
               } })),
-          h('div', { className: 'dsc-actions' }, h(Button, { primary: true, disabled: busy || !agentMd.trim(), onClick: () => void save() },
-            t(editing ? 'creationEditSave' : 'creationSave')))),
+          h('div', { className: 'dsc-actions' },
+            editing && h(Button, { disabled: busy, onClick: cancelEditing }, t('creationCancelEdit')),
+            h(Button, { primary: true, disabled: busy || !agentMd.trim(), onClick: () => void save() },
+              t(editing ? 'creationEditSave' : 'creationSave')))),
         h('h3', { className: 'dsc-section' }, t('creationList')),
         unavailable > 0 && h('p', { className: 'dsc-error', role: 'alert' },
           t('creationInvalid').replace('{count}', String(unavailable))),
         !items.length ? h('p', { className: 'dsc-empty' }, t('creationEmpty')) : items.map((item) =>
-          h('div', { className: 'dsc-expert-row', key: item.name }, h('div', { className: 'dsc-expert-meta' },
-            h('div', { className: 'dsc-expert-name' }, item.displayName),
-            h('div', { className: 'dsc-expert-copy' }, item.profession, ' · ', item.description)),
+          h('div', { className: 'dsc-expert-row', key: item.name },
+            h('div', { className: 'dsc-expert-main' },
+              h(GeneratedExpertAvatar, { ctx, t, name: item.name, displayName: item.displayName,
+                className: 'dsc-expert-list-avatar' }),
+              h('div', { className: 'dsc-expert-meta' },
+                h('div', { className: 'dsc-expert-name' }, item.displayName),
+                h('div', { className: 'dsc-expert-copy' }, item.profession, ' · ', item.description))),
             h(Button, { disabled: busy || Boolean(jobId), onClick: () => void editExisting(item.name) }, t('creationEdit')))));
     }
 
@@ -1383,7 +1821,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsc-expert-copy' }, `${item.kind} · ${item.source} · ${item.scope} · ${item.state}${item.detail ? ` · ${item.detail}` : ''}`))))));
     }
 
-    function Connector({ ctx, t }: ConnectorProps): ReactTypes.ReactElement {
+    function Connector({ ctx, t, colorScheme }: ConnectorProps & { readonly colorScheme: ColorScheme }): ReactTypes.ReactElement {
       const [panelSection, setPanelSection] = useState<'connection' | 'assets'>('connection');
       const [assetView, setAssetView] = useState<'creation' | 'inventory'>('creation');
       const [status, setStatus] = useState<ConnectorStatus | null>(null);
@@ -1787,7 +2225,7 @@ window.__ModuleLoader__.load({
               }, busy === 'pair' ? t('connecting') : t('savePair')))));
       }
 
-      return h('div', { className: 'dsc-root', 'data-theme': hostIsDark() ? 'dark' : 'light' }, h('main', { className: 'dsc-wrap' },
+      return h('div', { className: 'dsc-root', 'data-theme': colorScheme }, h('main', { className: 'dsc-wrap' },
         h('header', { className: 'dsc-brand' }, h('div', { className: 'dsc-logo' }, h(Icon)), h('div', null, h('div', { className: 'dsc-title' }, t('title')), h('div', { className: 'dsc-sub' }, t('subtitle')))),
         h('div', { className: 'dsc-panel-tabs', role: 'group', 'aria-label': t('experts') },
           h('button', { type: 'button', 'aria-pressed': panelSection === 'connection', className: `dsc-panel-tab ${panelSection === 'connection' ? 'on' : ''}`, onClick: () => setPanelSection('connection') }, t('expertConnection')),
@@ -1805,7 +2243,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'connection', 'inputTriggers', 'sessions', 'conversation'],
+      inject: ['slots', 'locale', 'connection', 'inputTriggers', 'sessions', 'conversation', 'theme'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, 'zh', DICTS.zh));
         ctx.effect(() => ctx.locale.register(NS, 'en', DICTS.en));
@@ -1813,7 +2251,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.inputTriggers.registerSource(sourceFor(t)));
         ctx.effect(() => ctx.inputTriggers.registerSource(generatedExpertReferenceSource(ctx, t)));
         const uiConversation = ctx.get?.('uiConversation') as UiConversationCapability | undefined;
-        if (uiConversation?.userText && ReferenceChip) {
+        if (uiConversation?.userText) {
           const subscribePresentation = expertPresentationSubscriptions(ctx);
           function GeneratedExpertUserTextReference({ node, raw }: { readonly node: GeneratedExpertUserTextNode; readonly raw: string }): ReactTypes.ReactElement {
             const [presentation, setPresentation] = useState<GeneratedExpertPresentationState>({ status: 'loading' });
@@ -1828,7 +2266,7 @@ window.__ModuleLoader__.load({
             const title = unavailable ? `${t('newExpertUnreadable')}\n${raw}` : raw;
             return h('span', { className: 'dsc-generated-expert-reference' },
               h('span', { className: 'dsc-generated-expert-visual' },
-                h(ReferenceChip!, { appearance: 'session', label, title }),
+                h(ExpertReferenceChip, { label, title }),
                 unavailable && h('span', { className: 'dsc-generated-expert-state' }, t('newExpertUnreadable'))),
               // Selection/copy exposes the Session Log spelling, never the friendly label.
               h('span', { className: 'dsc-generated-expert-copy-source', 'aria-hidden': true }, raw));
@@ -1844,13 +2282,15 @@ window.__ModuleLoader__.load({
         style.textContent = CSS;
         document.head.appendChild(style);
         ctx.effect(() => () => style.remove());
-        function Root(): ReactTypes.ReactElement {
+        function Root({ useTheme }: { readonly useTheme: UseTheme }): ReactTypes.ReactElement {
+          const colorScheme = useTheme(snapshot => snapshot.active.colorScheme);
           const [, revision] = useState(0);
           useEffect(() => ctx.locale.subscribe(() => revision((value) => value + 1)), []);
-          return h(Connector, { ctx, t });
+          return h(Connector, { ctx, t, colorScheme });
         }
-        function SessionRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
-          return h(SessionApprovalDock, { key: sessionId, ctx, t, sessionId });
+        function SessionRoot({ sessionId, useTheme }: { readonly sessionId: string; readonly useTheme: UseTheme }): ReactTypes.ReactElement | null {
+          const colorScheme = useTheme(snapshot => snapshot.active.colorScheme);
+          return h(SessionApprovalDock, { key: sessionId, ctx, t, sessionId, colorScheme });
         }
         function ExpertWarningRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
           return h(ExpertSessionWarning, { key: sessionId, ctx, t, sessionId });
@@ -1889,13 +2329,6 @@ window.__ModuleLoader__.load({
     };
   },
 });
-
-/** Follow the host's selected theme, which can differ from the OS preference. */
-function hostIsDark(): boolean {
-  const match = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(getComputedStyle(document.body).backgroundColor);
-  if (!match) return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  return 0.299 * Number(match[1]) + 0.587 * Number(match[2]) + 0.114 * Number(match[3]) < 128;
-}
 
 /** Order-insensitive comparison so reordered grants are not "dirty". */
 function sameSet(left: readonly string[], right: readonly string[]): boolean {

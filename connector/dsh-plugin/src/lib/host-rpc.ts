@@ -31,7 +31,7 @@ export function registerConnectorRpc(ctx: ConnectorHostContext, handler: Connect
         : { peer: admittedPeer };
       if ('rejection' in admission) {
         res.writeHead(admission.rejection);
-        res.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden');
+        res.end(admission.rejection === 401 ? 'unauthorized' : admission.rejection === 403 ? 'forbidden' : 'unavailable');
         return;
       }
       const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;

@@ -70,7 +70,7 @@ export function ProfileTab({
       <View style={styles.header}>
         <Text style={[styles.title, { color: theme.text }]}>我的</Text>
         <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-          DSH Connect for HarmonyOS · v{Constants.expoConfig?.version ?? '0.2.2'}
+          DSH Connect for HarmonyOS · v{Constants.expoConfig?.version ?? '0.3.0'}
         </Text>
       </View>
 

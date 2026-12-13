@@ -335,6 +335,7 @@ export class ConnectorRuntime extends EventEmitter {
     const attachments = this.#attachmentWiring();
     this.#host = new HostSessionAdapter({
       controller: this.#ctx.sessionController,
+      modelController: this.#ctx.modelController,
       llm: this.#ctx.llm,
       workspaceRegistry: this.#ctx.workspaceRegistry,
       policy: this.#policy,

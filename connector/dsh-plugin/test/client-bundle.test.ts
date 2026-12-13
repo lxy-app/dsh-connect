@@ -198,7 +198,7 @@ test('Owner panel renders only bounded hashed session-list diagnostics', async (
   assert.match(runtime, /this\.#sessionListDiagnostics\.record\(message\)/);
 });
 
-test('Desktop panel uses silver-white brand tokens with contrasting foregrounds', async () => {
+test('Desktop panel uses silver-white brand tokens and the standard reactive theme prop', async () => {
   const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
   for (const token of [
     '--dsc-brand:#4B5563', '--dsc-brand-soft:#E8EDF2', '--dsc-on-brand:#FFFFFF',
@@ -207,7 +207,10 @@ test('Desktop panel uses silver-white brand tokens with contrasting foregrounds'
     assert.ok(source.includes(token), `missing Connector brand token: ${token}`);
   }
   assert.doesNotMatch(source, /--dsw-alias-brand-primary/);
-  assert.match(source, /hostIsDark\(\) \? 'dark' : 'light'/);
+  assert.equal(source.split('useTheme(snapshot => snapshot.active.colorScheme)').length - 1, 2);
+  assert.match(source, /inject: \['slots', 'locale', 'connection', 'inputTriggers', 'sessions', 'conversation', 'theme'\]/);
+  assert.doesNotMatch(source, /hostIsDark|getComputedStyle\(document\.body\)|prefers-color-scheme: dark/);
+  assert.doesNotMatch(source, /require\('@deepseek-ai\/dsh-client-ui-primitives/);
 });
 
 test('Desktop panel can still change its own grants after pairing', async () => {
@@ -304,7 +307,7 @@ test('Session dock registers a list entry and filters one Host session before re
   assert.match(dock, /item\.sessionId === sessionId/);
   assert.match(dock, /snapshot\.sessionId === sessionId \? snapshot\.items : \[\]/);
   assert.match(dock, /activeSession\.current !== sessionId/);
-  assert.match(source, /h\(SessionApprovalDock, \{ key: sessionId, ctx, t, sessionId \}\)/);
+  assert.match(source, /h\(SessionApprovalDock, \{ key: sessionId, ctx, t, sessionId, colorScheme \}\)/);
   assert.match(dock, /request !== generation/);
   assert.match(dock, /inflightDecision\.current = item\.interactionId/);
   assert.match(dock, /remote-access\/denied/);
