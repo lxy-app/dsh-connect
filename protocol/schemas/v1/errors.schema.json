@@ -28,6 +28,8 @@
     "method_not_supported",
     "expert_version_conflict",
     "expert_dependency_unsupported",
+    "expert_changed",
+    "expert_unavailable",
     "unsupported_content",
     "slow_consumer",
     "follow_superseded",

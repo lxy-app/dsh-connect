@@ -20,6 +20,7 @@ func (s *Server) mobileRoutes(mux chi.Router) {
 			routeGET(r, "/access", s.handleMobileAccessOverview)
 			routeGET(r, "/workspaces", s.handleMobileWorkspaces)
 			routeGET(r, "/workspaces/{workspaceId}/model", s.handleMobileWorkspaceModel)
+			routeGET(r, "/devices/{deviceId}/generated-experts", s.handleMobileDeviceGeneratedExperts)
 			routeGET(r, "/devices/{deviceId}/experts", s.handleMobileDeviceExperts)
 			routeGET(r, "/sessions", s.handleMobileSessionList)
 			routePOST(r, "/sessions", s.handleMobileSessionCreate)

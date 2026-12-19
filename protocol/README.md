@@ -41,7 +41,7 @@ App REST         POST /v1/mobile/interactions/{interactionId}/decision
 
 ## Create / Prompt / Model Selection 幂等边界
 
-`session.create`、普通 `session.prompt`、`session.model.select` 与 `session.queue.update` 使用持久 `requestId` 幂等；旧 `session.expert.prompt` 的已存 requestId 也保留在共享幂等表，**新请求已停用**。不同命令必须使用不同的 requestId；相同 ID 搭配不同 method、device 或 params 返回 `idempotency_conflict`。相同并发或完成后的重放读取首次结果，不再次到达 Connector；旧 Expert 的已存 accepted/outcome_unknown 原样回放，unknown 不再恢复重发。移动新建会话可选传 `agentPreset=standard|cordis`，省略字段时跟随 Host 配置默认（不等于 `standard`）；Server 显式校验 allowlist 并将显式值传入 `session.create` command params 与请求哈希，相同 requestId 改变 preset（包括省略与显式指定的差异）会冲突。返回的 `agentPreset` 保留桌面报告的会话实际预设，不由 Server 从请求推断；显式指定时若桌面响应缺失或不匹配，Server 返回 `internal_error`，不以 201 悄悄降级。此时桌面可能已经创建会话，Router 已保存该 requestId 的首次原始结果；同 ID 重放仍返回错误且不会再次创建，客户端不能换新 ID 盲目重试。模型选择的 `sessionId/workspaceId/provider/model/reasoningEffort` 都进入 command params 与请求哈希。
+`session.create`、普通 `session.prompt`、`session.generated-expert.prompt`、`session.model.select` 与 `session.queue.update` 使用持久 `requestId` 幂等；旧 `session.expert.prompt` 的已存 requestId 也保留在共享幂等表，**新请求已停用**。不同命令必须使用不同的 requestId；相同 ID 搭配不同 method、device 或 params 返回 `idempotency_conflict`。相同并发或完成后的重放读取首次结果，不再次到达 Connector；旧 Expert 的已存 accepted/outcome_unknown 原样回放，unknown 不再恢复重发。移动新建会话可选传 `agentPreset=standard|cordis`，省略字段时跟随 Host 配置默认（不等于 `standard`）；Server 显式校验 allowlist 并将显式值传入 `session.create` command params 与请求哈希，相同 requestId 改变 preset（包括省略与显式指定的差异）会冲突。返回的 `agentPreset` 保留桌面报告的会话实际预设，不由 Server 从请求推断；显式指定时若桌面响应缺失或不匹配，Server 返回 `internal_error`，不以 201 悄悄降级。此时桌面可能已经创建会话，Router 已保存该 requestId 的首次原始结果；同 ID 重放仍返回错误且不会再次创建，客户端不能换新 ID 盲目重试。模型选择的 `sessionId/workspaceId/provider/model/reasoningEffort` 都进入 command params 与请求哈希。
 
 在 Server 确认设备不在线、尚未向 Connector 提交时，创建、提示词和模型选择请求均返回 `device_offline`，并携带 `error.details.submitted=false`。该结果不写入持久幂等 Store，设备恢复后客户端必须沿用原 `requestId` 重试。命令已经写出后发生断线或 timeout 时结果不确定，Server 仍持久化首次结果，重试不会再次提交。移动端“创建并发送首条指令”依次调用 create、可选的模型选择与 prompt，并分别保留独立请求 ID；create 成功后的后续重试不得重新创建会话，模型已确认后的附件或 prompt 重试不得重复切换。模型未确认时不得继续附件或 prompt。
 
@@ -97,7 +97,21 @@ REST 请求 DTO 与 command params 均禁止未定义字段，Server 对未知 J
 
 `MobileMessage.expert` 是可选、只读的展示字段：`{command,displayName?,status}`，其中 `status` 为 `ready | updated | unavailable`。Connector 仅对用户消息开头的完整 `/dshc-expert-<name>-<12hex>` 指令生成本机显示投影；`MobileMessage.text` 始终保留原始指令和正文，Session Log、模型输入、发送准入、精确修订守卫及幂等语义均不改变。`updated` 表示当前显示名对应较新修订，不声称恢复发送时的名称或版本；`unavailable` 不携带名称并回退原文。
 
-旧 Server 会在 DTO 归一化时丢弃该可选字段，旧 App 会忽略它，二者都回退现有原文展示。新 Server 会剔除 command 与原文不一致、状态或显示名非法的投影，而不让整个 transcript 失败；App 不得从指令名推断或猜测专家名称，也不得据此新增移动端专家发送能力。
+旧 Server 会在 DTO 归一化时丢弃该可选字段，旧 App 会忽略它，二者都回退现有原文展示。新 Server 会剔除 command 与原文不一致、状态或显示名非法的投影，而不让整个 transcript 失败；App 不得从指令名推断或猜测专家名称。移动端专家选择能力只通过本机专家目录接口获取 name/revision，由 Connector 在发送时生成精确指令，不能从历史指令反推或靠拼接指令文本实现。
+
+## 移动端本机专家选择 v1
+
+移动端只选择桌面 `$DSH_HOME/dsh-connect/generated-experts` 中已完整保存的 AI 创建专家，不恢复已退役的 `ExpertRef`/`expertSelection` 路径：
+
+```text
+GET  /v1/mobile/devices/{deviceId}/generated-experts?workspaceId=...
+POST /v1/mobile/sessions/{sessionId}/prompt   # 可选 expert:{name,revision}
+```
+
+- 目录接口要求目标设备和工作区的 `read` 权限；Server 通过只读命令 `expert.generated.list` 转达，Connector 再次校验自己的 grant 后只返回 `name/displayName/description/profession/revision/command` 与不可用条数，不返回角色正文或桌面路径。Server 不缓存、不写入数据库；旧 `/v1/mobile/devices/{deviceId}/experts` 保持退役。
+- 发送专家消息要求 `prompt` 权限、`mode=queue`，并把 `expert` 放入 `session.generated-expert.prompt` command params 与请求哈希。手机和 Server 都不拼接 `/dshc-expert-*` 指令；Connector 在同一会话串行域内复核真实会话→工作区归属、旧专家会话保护、精确 revision 与 Skill 可解析性，再自行构造指令并走原有附件/prompt 准入。Host `agent/pre-step` 守卫仍是最终防线。
+- 专家修订变化或不可用返回 `expert_changed`/`expert_unavailable`（409，不降级为普通助手）；旧 Connector 不支持新命令返回 `method_not_supported`。结果不确定的重试必须保留原 requestId 与完全相同的专家选择；确定未发送的预检失败可以由客户端改正后用新 requestId 重试。
+- `MobileTranscriptResponse.expertRejected` 是可选、临时的最新模型边界拒绝原因 `{reason,at}`，由 Connector 按会话内存状态提供，Server 校验后中继且不持久化；它不属于 Session Log。手机端可本地关闭提示，下一条成功专家消息或 Connector 重启后该状态消失。
 
 ## 手机用户登录 v1
 

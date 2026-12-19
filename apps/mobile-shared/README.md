@@ -8,6 +8,9 @@
 - `lib/turn-grouping.ts`：会话消息按 turn 分组。
 - `lib/session-model.ts`：模型选择、目录与错误处理。
 - `lib/legacy-expert-guard.ts`：旧 Expert 会话的只读保护；读取失败、状态未知或 Host 存在 current/pending 时阻止普通发送，避免退役旧入口后误投。
+- `lib/generated-expert.ts`：本机生成专家的目录/拒绝元数据解析、搜索、选择键、发送前正文检查与确定失败判定。
+- `hooks/use-generated-experts.ts`：按设备/工作区目标懒加载本机专家目录，隔离跨目标迟到结果。
+- `components/generated-expert-picker.tsx`：按消息选择本机专家的共享入口、已选 chip 与弹层；仅依赖 React / React Native，主题与安全区由壳注入。
 - 旧 Expert 选择器与专用 prompt 发送已从双端实际页面及 API 调用下线；旧数据与历史会话不删除。旧 Expert 投影仍按授权范围只读查询。未接入页面的旧组件源码暂保留，不是可用入口。
 - `lib/format.ts`：时间、权限等展示格式化。
 - `lib/pcm-stream.ts`：PCM 流式分片与 WAV 包装。

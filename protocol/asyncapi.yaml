@@ -48,7 +48,13 @@ channels:
         idempotent `session.queue.update` (remove/steer an existing item), durable idempotent `session.model.select`, prompt-scoped
         `session.feedback.list`, requestId-correlated `session.feedback.put/delete`
         (messageId, rating/category/note and opaque ifVersion), and one-shot
-        `interaction.respond` decisions. The retired Expert method names
+        `interaction.respond` decisions. `expert.generated.list` (read) returns the
+        desktop's display-safe local generated-expert directory. Durable idempotent
+        `session.generated-expert.prompt` accepts the ordinary prompt fields plus
+        `expert:{name,revision}` and requires `mode=queue`; the Connector re-checks
+        the exact revision and Skill availability, then builds the `/dshc-expert-*`
+        command itself before Host admission. A changed or unavailable expert is
+        rejected without falling back to `session.prompt`. The retired Expert method names
         `expert.local.list` and `session.expert.prompt` are reserved for old
         clients and fail with method_not_supported, never with an ordinary
         session.prompt fallback. `session.expert.get` remains read-only for

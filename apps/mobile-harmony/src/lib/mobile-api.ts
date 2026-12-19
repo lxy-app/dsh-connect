@@ -12,6 +12,8 @@ import type {
   MobileMessageFeedback,
   MobileMessageFeedbackCategory,
   MobileMessageFeedbackRating,
+  MobileGeneratedExpertList,
+  MobileGeneratedExpertSelection,
   MobileModelBadge,
   MobileModelCatalogFailure,
   MobileModelCatalogModel,
@@ -38,6 +40,7 @@ import type {
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
 import { readSessionExpert } from '@shared/lib/expert-wire';
 import { readMobileExpertDisplay } from '@shared/lib/expert-message';
+import { readGeneratedExpertList, readMobileExpertRejection } from '@shared/lib/generated-expert';
 import {
   normalizeMessageFeedbackNote,
   readMobileMessageFeedback,
@@ -198,6 +201,10 @@ export function describeMobileApiError(error: unknown): string {
       return '专家指令结果尚不确定，请保持原选择和内容按原请求重试，或到桌面核对。';
     case 'expert_unsupported_host':
       return '目标 DSH 或 Connector 不支持专家运行，请更新桌面组件。';
+    case 'expert_changed':
+      return '专家版本已变化或被删除，未发送；请重新选择专家。';
+    case 'expert_unavailable':
+      return '当前无法确认专家可用，未发送；请稍后重试或重新选择专家。';
     case 'unsupported_content':
       return '专家指令当前仅支持文本。请移除附件，或取消专家切换后使用普通指令。';
     case 'invalid_request':
@@ -395,6 +402,22 @@ export async function getSessionExpert(
   return result;
 }
 
+export async function getMobileGeneratedExperts(
+  serverUrl: string,
+  accessToken: string,
+  input: { deviceId: string; workspaceId: string },
+): Promise<MobileGeneratedExpertList> {
+  const query = new URLSearchParams({ workspaceId: input.workspaceId });
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/devices/${encodeURIComponent(input.deviceId)}/generated-experts?${query.toString()}`,
+    { method: 'GET', accessToken },
+  );
+  const result = readGeneratedExpertList(payload);
+  if (!result) throw invalidResponse();
+  return result;
+}
+
 export async function getMobileWorkspaceModel(
   serverUrl: string,
   accessToken: string,
@@ -461,6 +484,8 @@ export async function promptMobileSession(
     mode?: 'queue' | 'steer';
     /** Ids staged by uploadMobileAttachment for this same Session. */
     attachmentIds?: readonly string[];
+    /** Optional local expert for this one message; the Connector builds the command. */
+    expert?: MobileGeneratedExpertSelection;
   },
 ): Promise<void> {
   await requestJSON(
@@ -478,6 +503,9 @@ export async function promptMobileSession(
         ...(input.attachmentIds === undefined || input.attachmentIds.length === 0
           ? {}
           : { attachments: input.attachmentIds.map((attachmentId) => ({ attachmentId })) }),
+        ...(input.expert === undefined
+          ? {}
+          : { expert: { name: input.expert.name, revision: input.expert.revision } }),
       },
     },
   );
@@ -1084,6 +1112,7 @@ function parseWarning(value: unknown) {
 
 function parseTranscript(value: unknown): MobileTranscript {
   if (!isRecord(value) || !Array.isArray(value.messages)) throw invalidResponse();
+  const expertRejected = readMobileExpertRejection(value.expertRejected);
   return {
     sessionId: requiredString(value.sessionId),
     deviceId: requiredString(value.deviceId),
@@ -1094,6 +1123,7 @@ function parseTranscript(value: unknown): MobileTranscript {
     active: value.active === true,
     ...(typeof value.turnEndSeq === 'number' && Number.isSafeInteger(value.turnEndSeq) && value.turnEndSeq > 0 ? { turnEndSeq: value.turnEndSeq } : {}),
     ...(value.truncated === true ? { truncated: true } : {}),
+    ...(expertRejected ? { expertRejected } : {}),
   };
 }
 

@@ -15,6 +15,23 @@ interface DirectMessage {
 /** Why a step that carries a generated-expert gesture must not reach the model. */
 export type GeneratedExpertRejection = 'legacy' | 'malformed' | 'ambiguous' | 'unavailable' | 'not-injected';
 
+/** Pre-admission body problems the Connector can reject before prepending its own token. */
+export type GeneratedExpertBodyProblem = 'command' | 'expert-token' | 'retired-expert';
+
+/**
+ * Checks the user's unmodified text body before the Connector prepends its
+ * selected expert token. The Host pre-step guard remains the final boundary.
+ */
+export function generatedExpertBodyProblem(parts: readonly string[]): GeneratedExpertBodyProblem | null {
+  const first = parts.find((text) => text.trim().length > 0);
+  if (first !== undefined && first.trimStart().startsWith('/')) return 'command';
+  for (const text of parts) {
+    if (/^\/expert(?:\s|$)/.test(text.trimStart())) return 'retired-expert';
+    if (text.split(/\s+/).some((fragment) => fragment.startsWith(PREFIX))) return 'expert-token';
+  }
+  return null;
+}
+
 export type GeneratedExpertVerdict =
   | { readonly allowed: true; readonly invoked?: string }
   | { readonly allowed: false; readonly reason: GeneratedExpertRejection };

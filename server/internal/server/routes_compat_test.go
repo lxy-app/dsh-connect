@@ -67,6 +67,7 @@ func TestRouteTableCompatibility(t *testing.T) {
 	add(http.MethodPut, "/v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback")
 	add(http.MethodDelete, "/v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback")
 	add(http.MethodGet, "/v1/mobile/sessions/{sessionId}/model")
+	add(http.MethodGet, "/v1/mobile/devices/{deviceId}/generated-experts")
 	add(http.MethodGet, "/v1/mobile/devices/{deviceId}/experts")
 	add(http.MethodGet, "/v1/mobile/sessions/{sessionId}/expert")
 	add(http.MethodPost, "/v1/mobile/sessions/{sessionId}/expert/prompt")

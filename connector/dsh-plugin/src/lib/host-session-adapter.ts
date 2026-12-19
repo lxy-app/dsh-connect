@@ -54,11 +54,14 @@ import {
   pageInput,
   presetGetInput,
   promptInput,
+  generatedExpertListInput,
+  generatedExpertRefInput,
   sessionAddress,
 } from './input-validation.js';
 import type {
   PageInputParams,
   PromptInputParams,
+  PromptPartInput,
   SessionFeedbackDeleteInputParams,
   SessionFeedbackListInputParams,
   SessionFeedbackPutInputParams,
@@ -71,6 +74,9 @@ import { protocolError } from './request-cache.js';
 import { queuePage } from './session-queue.js';
 import { fitTranscriptBudget } from './transcript-budget.js';
 import type { TranscriptExpertDisplay } from './generated-expert-presentation.js';
+import type { GeneratedExpertBodyProblem, GeneratedExpertRejection } from './generated-expert-prompt-guard.js';
+import { generatedExpertBodyProblem } from './generated-expert-prompt-guard.js';
+import { generatedExpertSkillName } from './generated-expert-skill-provider.js';
 import { SessionListPager } from './session-list-pager.js';
 import type { SessionListPage } from './session-list-pager.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
@@ -144,10 +150,40 @@ export interface TranscriptResult {
   readonly active: boolean;
   readonly turnEndSeq?: number;
   readonly truncated?: boolean;
+  readonly expertRejected?: { readonly reason: GeneratedExpertRejection; readonly at: number };
 }
 
 export interface SessionPromptParams extends PromptInputParams {
   readonly workspaceId?: string;
+}
+
+export interface SessionGeneratedExpertPromptParams extends SessionPromptParams {
+  readonly expert?: unknown;
+}
+
+export interface GeneratedExpertListParams {
+  readonly workspaceId?: unknown;
+}
+
+export interface GeneratedExpertSummary {
+  readonly name: string;
+  readonly displayName: string;
+  readonly description: string;
+  readonly profession: string;
+  readonly revision: string;
+  readonly command: string;
+}
+
+export interface GeneratedExpertListResult {
+  readonly experts: readonly GeneratedExpertSummary[];
+  readonly unavailableCount: number;
+}
+
+/** Desktop-local generated experts. The Connector never exposes role text. */
+export interface GeneratedExpertService {
+  list(workspaceId: string, signal: AbortSignal): Promise<GeneratedExpertListResult>;
+  check(name: string, revision: string, signal: AbortSignal): Promise<{ readonly revision: string }>;
+  rejection(sessionId: string): { readonly reason: GeneratedExpertRejection; readonly at: number } | null;
 }
 
 export type SessionModelCatalogParams = SessionModelCatalogInputParams;
@@ -239,6 +275,8 @@ export interface HostSessionAdapterOptions {
   readonly expertDisplay?: {
     project(text: string): Promise<TranscriptExpertDisplay | undefined>;
   };
+  /** Local AI-created expert directory and exact-revision verification. */
+  readonly generatedExperts?: GeneratedExpertService;
 }
 
 /** Byte plumbing the Connector runtime supplies; the adapter owns the policy. */
@@ -283,6 +321,7 @@ export class HostSessionAdapter {
   readonly #promptAttachments: PromptAttachmentAdmitter | undefined;
   readonly #assertOrdinaryPromptAllowed: HostSessionAdapterOptions['assertOrdinaryPromptAllowed'];
   readonly #expertDisplay: HostSessionAdapterOptions['expertDisplay'];
+  readonly #generatedExperts: HostSessionAdapterOptions['generatedExperts'];
   #sessions = new Map<string, string>();
   readonly #follows = new Map<string, FollowSubscription>();
   readonly #sessionOperations = new Map<string, Promise<void>>();
@@ -303,6 +342,7 @@ export class HostSessionAdapter {
     promptAttachments,
     assertOrdinaryPromptAllowed,
     expertDisplay,
+    generatedExperts,
   }: HostSessionAdapterOptions) {
     this.#controller = controller;
     this.#modelController = modelController;
@@ -320,6 +360,7 @@ export class HostSessionAdapter {
       : new PromptAttachmentAdmitter({ uploads: promptAttachments.uploads, download: promptAttachments.downloads });
     this.#assertOrdinaryPromptAllowed = assertOrdinaryPromptAllowed;
     this.#expertDisplay = expertDisplay;
+    this.#generatedExperts = generatedExperts;
     if (attachments) {
       this.#attachmentIndex = attachments.index ?? new AttachmentIndex();
       this.#attachmentFetcher = new AttachmentFetcher({
@@ -564,6 +605,7 @@ export class HostSessionAdapter {
     const firstRecordSeq = result.records[0]?.event.seq;
     const cursorSeq = visible[0]?.seq ?? firstRecordSeq;
     const hasMore = result.hasMore || droppedOlder;
+    const expertRejected = this.#generatedExperts?.rejection(sessionId) ?? null;
     return {
       messages: visible,
       hasMore,
@@ -571,7 +613,65 @@ export class HostSessionAdapter {
       active: running ?? active,
       ...(turnEndSeq > 0 ? { turnEndSeq } : {}),
       ...(truncated ? { truncated: true } : {}),
+      ...(expertRejected === null ? {} : { expertRejected }),
     };
+  }
+
+  async 'expert.generated.list'(
+    params: GeneratedExpertListParams,
+    { signal }: { readonly signal: AbortSignal },
+  ): Promise<GeneratedExpertListResult> {
+    const input = generatedExpertListInput(params);
+    this.#policy.authorize(input.workspaceId, 'read');
+    if (!this.#generatedExperts) {
+      throw protocolError('method_not_supported', 'Generated experts are unavailable in this Connector');
+    }
+    const result = await this.#generatedExperts.list(input.workspaceId, signal);
+    if (!isRecord(result) || !Array.isArray(result.experts)
+      || !Number.isSafeInteger(result.unavailableCount) || result.unavailableCount < 0) {
+      throw protocolError('internal_error', 'Generated expert list is invalid');
+    }
+    return result;
+  }
+
+  async 'generated-expert.prompt'(
+    params: SessionGeneratedExpertPromptParams,
+    { signal, requestId }: { readonly signal: AbortSignal; readonly requestId: string },
+  ): Promise<TransportEnvelope> {
+    const expert = generatedExpertRefInput(params.expert);
+    const sessionId = sessionAddress(params.sessionId).sessionId;
+    if (!this.#generatedExperts) {
+      throw protocolError('method_not_supported', 'Generated experts are unavailable in this Connector');
+    }
+    const workspaceId = await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+    return this.#serializeSession(sessionId, async () => {
+      await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+      signal.throwIfAborted();
+      if (this.#assertOrdinaryPromptAllowed) await this.#assertOrdinaryPromptAllowed(sessionId, workspaceId, signal);
+      const prompt = promptInput(params, requestId);
+      if (prompt.mode !== 'queue') {
+        throw protocolError('invalid_request', 'Generated expert prompts require queue mode');
+      }
+      const bodyTexts: string[] = [];
+      for (const part of prompt.content) {
+        if (part.type === 'text') bodyTexts.push(part.text);
+      }
+      const bodyProblem = generatedExpertBodyProblem(bodyTexts);
+      if (bodyProblem) throw protocolError('invalid_request', generatedExpertBodyProblemMessage(bodyProblem));
+      await this.#generatedExperts!.check(expert.name, expert.revision, signal);
+      signal.throwIfAborted();
+      const command = `/${generatedExpertSkillName(expert.name, expert.revision)}`;
+      const content = withGeneratedExpertCommand(prompt.content, command);
+      if (content.reduce((total, part) => total + (part.type === 'text' ? Buffer.byteLength(part.text) : 0), 0) > 64 * 1024) {
+        throw protocolError('payload_too_large', 'Text prompts are limited to 64 KiB');
+      }
+      const withCommand = { ...prompt, content };
+      const admitted = this.#promptAttachments === undefined
+        ? promptRequestWithoutAttachments(withCommand)
+        : (await this.#promptAttachments.admit(withCommand, signal)).content;
+      const result = await this.#controller.prompt({ ...withCommand, content: admitted }, signal);
+      return { ...result, sessionId, requestId, status: 'accepted' };
+    });
   }
 
   async prompt(
@@ -1589,4 +1689,27 @@ function promptRequestWithoutAttachments(prompt: ReturnType<typeof promptInput>)
     }
     return part;
   });
+}
+
+function withGeneratedExpertCommand(
+  content: readonly PromptPartInput[],
+  command: string,
+): readonly PromptPartInput[] {
+  let prefixed = false;
+  const next = content.map((part): PromptPartInput => {
+    if (!prefixed && part.type === 'text') {
+      prefixed = true;
+      return { ...part, text: `${command} ${part.text}` };
+    }
+    return part;
+  });
+  return prefixed ? next : [{ type: 'text', text: command }, ...content];
+}
+
+function generatedExpertBodyProblemMessage(problem: GeneratedExpertBodyProblem): string {
+  switch (problem) {
+    case 'command': return 'Prompt text starting with / cannot be combined with a generated expert';
+    case 'expert-token': return 'A generated expert message cannot include another expert command';
+    case 'retired-expert': return 'The retired expert command is not allowed';
+  }
 }

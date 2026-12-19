@@ -28,6 +28,7 @@ import { isRecord } from '../src/types.js';
 import { FileStateStore } from '../src/lib/file-state-store.js';
 import { ConnectorRuntime } from '../src/lib/runtime.js';
 import { GeneratedExpertPresentation } from '../src/lib/generated-expert-presentation.js';
+import type { GeneratedExpertService, GeneratedExpertSummary } from '../src/lib/host-session-adapter.js';
 
 const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const root = resolve(pluginDir, '../..');
@@ -53,6 +54,8 @@ const mobileModelRequestId = `mobile-model-e2e-${Date.now()}-${process.pid}`;
 const mobileNewSessionModelRequestId = `mobile-new-session-model-e2e-${Date.now()}-${process.pid}`;
 const mobileFeedbackPutRequestId = `mobile-feedback-put-e2e-${Date.now()}-${process.pid}`;
 const mobileFeedbackDeleteRequestId = `mobile-feedback-delete-e2e-${Date.now()}-${process.pid}`;
+const generatedExpertRevision = 'c'.repeat(64);
+const generatedExpertRequestId = `mobile-generated-expert-e2e-${Date.now()}-${process.pid}`;
 const existingSessionId = `existing-session-${Date.now()}-${process.pid}`;
 const binary = join(temp, process.platform === 'win32' ? 'server.exe' : 'server');
 let server: ChildProcess | null = null;
@@ -122,6 +125,23 @@ async function main(): Promise<void> {
       if (values.workspaces) await delay(200);
       return persist(values);
     };
+    const generatedExpert: GeneratedExpertSummary = {
+      name: 'e2e-reviewer', displayName: 'E2E 审查', description: '审查改动',
+      profession: '工程师', revision: generatedExpertRevision,
+      command: `/dshc-expert-e2e-reviewer-${generatedExpertRevision.slice(0, 12)}`,
+    };
+    const generatedExperts: GeneratedExpertService = {
+      async list() {
+        return { experts: [generatedExpert], unavailableCount: 0 };
+      },
+      async check(name, revision) {
+        if (name !== generatedExpert.name || revision !== generatedExpertRevision) {
+          throw Object.assign(new Error('Expert revision has changed'), { code: 'expert_changed' });
+        }
+        return { revision };
+      },
+      rejection: () => null,
+    };
     runtime = new ConnectorRuntime({
       ctx: host.ctx,
       store,
@@ -132,6 +152,7 @@ async function main(): Promise<void> {
         async presentation() { return { displayName: 'E2E 质量导师', revision: 'a'.repeat(64) }; },
         subscribe() { return () => {}; },
       }),
+      generatedExperts,
     });
 
     const challenge = await runtime.pairing.startPairing({ pairingCode: pairing.code, deviceName: 'E2E Desktop' });
@@ -272,6 +293,34 @@ async function main(): Promise<void> {
     await assert.rejects(mobileRequest(retiredURL, phone.accessToken, { method: 'POST', body: retiredBody }),
       /method_not_supported/);
     assert.equal(host.promptCalls, priorOrdinaryPrompts, 'retired Expert cannot issue ordinary prompt');
+
+    // Mobile selects a local AI-created expert by exact name/revision; the
+    // Connector builds the command and Host admission still sees the raw token.
+    const directory = await mobileRequest<{ readonly experts: readonly GeneratedExpertSummary[]; readonly unavailableCount: number }>(
+      `/v1/mobile/devices/${deviceId}/generated-experts?workspaceId=ws-1`, phone.accessToken,
+    );
+    assert.deepEqual(directory, { experts: [generatedExpert], unavailableCount: 0 });
+    const expertPromptBody = {
+      requestId: generatedExpertRequestId, deviceId, workspaceId: 'ws-1', mode: 'queue',
+      text: '请审查这段代码', expert: { name: 'e2e-reviewer', revision: generatedExpertRevision },
+    };
+    await mobileRequest(`/v1/mobile/sessions/${existingSessionId}/prompt`, phone.accessToken,
+      { method: 'POST', body: expertPromptBody });
+    assert.equal(host.promptCalls, priorOrdinaryPrompts + 1, 'expert prompt reaches Host exactly once');
+    assert.deepEqual(host.prompts.at(-1)?.content, [{
+      type: 'text', text: `/dshc-expert-e2e-reviewer-${generatedExpertRevision.slice(0, 12)} 请审查这段代码`,
+    }]);
+    await mobileRequest(`/v1/mobile/sessions/${existingSessionId}/prompt`, phone.accessToken,
+      { method: 'POST', body: expertPromptBody });
+    assert.equal(host.promptCalls, priorOrdinaryPrompts + 1, 'expert requestId replay must not reach Host twice');
+    await assert.rejects(mobileRequest(`/v1/mobile/sessions/${existingSessionId}/prompt`, phone.accessToken, {
+      method: 'POST',
+      body: {
+        requestId: `${generatedExpertRequestId}-changed`, deviceId, workspaceId: 'ws-1', mode: 'queue',
+        text: '请审查这段代码', expert: { name: 'e2e-reviewer', revision: 'd'.repeat(64) },
+      },
+    }), /409 expert_changed/);
+    assert.equal(host.promptCalls, priorOrdinaryPrompts + 1, 'changed expert must not reach Host admission');
 
     // An active, authorized phone is eligible even before its first poll. The
     // Host waterfall waits at Connector while either the local Owner panel or
@@ -714,6 +763,7 @@ async function main(): Promise<void> {
         'mobile Session preset standard/cordis + Host echo + replay/conflict',
         'mobile workspace draft catalog + new Session model before first prompt + idempotent replay',
         'mobile model catalog + Session-only selection + model/selection event',
+        'mobile generated expert directory + exact-revision prompt + replay and changed-revision rejection',
         'device token reconnect',
         'retired mobile Expert list and dedicated prompt reject without ordinary prompt fallback',
         'mobile email/password login + user-policy/desktop-grant intersection',

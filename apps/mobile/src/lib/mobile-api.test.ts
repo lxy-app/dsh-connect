@@ -5,6 +5,7 @@ import {
   createMobileSession,
   describeMobileApiError,
   getMobileAccessOverview,
+  getMobileGeneratedExperts,
   getMobileSessions,
   getMobileSessionModel,
   getSessionPreset,
@@ -602,4 +603,84 @@ test('message feedback REST calls preserve scope, stable ids, versions and direc
     assert.equal(url.searchParams.get('deviceId'), 'dev-1');
     assert.equal(url.searchParams.get('workspaceId'), 'ws-1');
   }
+});
+
+test('generated expert directory is device/workspace scoped and validates the response', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const revision = 'a'.repeat(64);
+  const expert = {
+    name: 'code-reviewer', displayName: '代码审查', description: '审查变更',
+    profession: '工程师', revision, command: `/dshc-expert-code-reviewer-${revision.slice(0, 12)}`,
+  };
+  let requestedUrl = '';
+  let authorization = '';
+  globalThis.fetch = async (input, init) => {
+    requestedUrl = String(input);
+    authorization = new Headers(init?.headers).get('Authorization') ?? '';
+    return new Response(JSON.stringify({ experts: [expert], unavailableCount: 1 }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const list = await getMobileGeneratedExperts('https://connect.example.com', 'mobile-token', {
+    deviceId: 'dev/1', workspaceId: 'ws 1',
+  });
+  const url = new URL(requestedUrl);
+  assert.equal(url.pathname, '/v1/mobile/devices/dev%2F1/generated-experts');
+  assert.equal(url.searchParams.get('workspaceId'), 'ws 1');
+  assert.equal(authorization, 'Bearer mobile-token');
+  assert.deepEqual(list, { experts: [expert], unavailableCount: 1 });
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    experts: [{ ...expert, command: '/dshc-expert-other-aaaaaaaaaaaa' }], unavailableCount: 0,
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  await assert.rejects(getMobileGeneratedExperts('https://connect.example.com', 'mobile-token', {
+    deviceId: 'dev-1', workspaceId: 'ws-1',
+  }), (error: unknown) => error instanceof MobileApiError && error.code === 'invalid_response');
+});
+
+test('mobile expert prompt sends only the exact selection, never the invocation command', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestBody = '';
+  const revision = 'a'.repeat(64);
+  globalThis.fetch = async (_input, init) => {
+    requestBody = String(init?.body ?? '');
+    return new Response(JSON.stringify({ accepted: true }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  await promptMobileSession('https://connect.example.com', 'mobile-token', 'sess-1', {
+    requestId: 'mpr-expert', deviceId: 'dev-1', workspaceId: 'ws-1', text: '请审查',
+    expert: { name: 'code-reviewer', revision },
+  });
+  assert.deepEqual(JSON.parse(requestBody), {
+    requestId: 'mpr-expert', deviceId: 'dev-1', workspaceId: 'ws-1',
+    mode: 'queue', text: '请审查', expert: { name: 'code-reviewer', revision },
+  });
+  assert.equal(requestBody.includes('/dshc-expert-'), false);
+});
+
+test('mobile transcript surfaces only valid ephemeral expert rejection metadata', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const response = (expertRejected: unknown) => ({
+    sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1',
+    messages: [], hasMore: false, active: false, expertRejected,
+  });
+  globalThis.fetch = async () => new Response(JSON.stringify(response({ reason: 'unavailable', at: 12 })), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  const valid = await getMobileTranscript('https://connect.example.com', 'mobile-token', 'sess-1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1',
+  });
+  assert.deepEqual(valid.expertRejected, { reason: 'unavailable', at: 12 });
+
+  globalThis.fetch = async () => new Response(JSON.stringify(response({ reason: 'invented', at: -1 })), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  const invalid = await getMobileTranscript('https://connect.example.com', 'mobile-token', 'sess-1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1',
+  });
+  assert.equal(invalid.expertRejected, undefined);
 });

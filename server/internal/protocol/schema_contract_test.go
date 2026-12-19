@@ -77,6 +77,38 @@ func TestMobileExpertDisplayIsOptionalAndStrict(t *testing.T) {
 		"ready", "updated", "unavailable")
 }
 
+func TestMobileGeneratedExpertSchemasKeepStrictV1Contract(t *testing.T) {
+	method := readSchemaNode(t, "commands.schema.json", "$defs", "Command", "properties", "method")
+	requireSchemaEnum(t, method, "expert.generated.list", "session.generated-expert.prompt")
+	ref := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileGeneratedExpertRef")
+	requireSchemaProperties(t, ref, "name", "revision")
+	if ref["additionalProperties"] != false {
+		t.Fatal("generated expert selection must reject extra fields")
+	}
+	expert := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileGeneratedExpert")
+	requireSchemaProperties(t, expert, "name", "displayName", "description", "profession", "revision", "command")
+	if expert["additionalProperties"] != false {
+		t.Fatal("generated expert metadata must reject extra fields")
+	}
+	list := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileGeneratedExpertListResponse")
+	requireSchemaProperties(t, list, "experts", "unavailableCount")
+	if list["additionalProperties"] != false {
+		t.Fatal("generated expert directory must reject extra fields")
+	}
+	prompt := readSchemaNode(t, "mobile.schema.json", "$defs", "MobilePromptRequest")
+	for _, field := range prompt["required"].([]any) {
+		if field == "expert" {
+			t.Fatal("ordinary prompts must be able to omit expert")
+		}
+	}
+	transcript := readSchemaNode(t, "mobile.schema.json", "$defs", "MobileTranscriptResponse")
+	for _, field := range transcript["required"].([]any) {
+		if field == "expertRejected" {
+			t.Fatal("ephemeral rejection metadata must be optional")
+		}
+	}
+}
+
 func TestMessageFeedbackSchemasKeepStrictV1Contract(t *testing.T) {
 	method := readSchemaNode(t, "commands.schema.json", "$defs", "Command", "properties", "method")
 	requireSchemaEnum(t, method, "session.feedback.list", "session.feedback.put", "session.feedback.delete")

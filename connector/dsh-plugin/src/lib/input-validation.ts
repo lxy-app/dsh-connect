@@ -20,6 +20,33 @@ export interface PageInputParams {
   readonly turnWindow?: TurnWindow;
 }
 
+export interface GeneratedExpertRefInput {
+  readonly name: string;
+  readonly revision: string;
+}
+
+const GENERATED_EXPERT_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const GENERATED_EXPERT_REVISION = /^[a-f0-9]{64}$/;
+
+export function generatedExpertRefInput(value: unknown): GeneratedExpertRefInput {
+  if (!isRecord(value)) throw protocolError('invalid_request', 'expert must contain name and revision');
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !keys.includes('name') || !keys.includes('revision')
+    || typeof value.name !== 'string' || typeof value.revision !== 'string'
+    || value.name.length === 0 || value.name.length > 64 || !GENERATED_EXPERT_NAME.test(value.name)
+    || !GENERATED_EXPERT_REVISION.test(value.revision)) {
+    throw protocolError('invalid_request', 'expert must contain a valid name and exact revision');
+  }
+  return { name: value.name, revision: value.revision };
+}
+
+export function generatedExpertListInput(params: unknown): { readonly workspaceId: string } {
+  if (!isRecord(params) || Object.keys(params).some((key) => key !== 'workspaceId')) {
+    throw protocolError('invalid_request', 'Generated expert list accepts only workspaceId');
+  }
+  return { workspaceId: requiredText(params.workspaceId, 'workspaceId', 128) };
+}
+
 export function sessionAddress(sessionId: unknown): SessionAddress {
   if (typeof sessionId !== 'string' || !sessionId.trim()) {
     throw protocolError('invalid_request', 'sessionId is required');

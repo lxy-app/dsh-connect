@@ -1454,6 +1454,45 @@ paths:
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/devices/{deviceId}/generated-experts:
+    get:
+      tags: [mobileAccess]
+      operationId: listMobileGeneratedExperts
+      summary: List the desktop's local AI-created experts for one authorized workspace
+      description: |
+        Requires an effective user-policy `read` scope for the device and workspace.
+        Server relays `expert.generated.list`; the Connector re-checks its own
+        workspace grant and reads only complete local expert entries. The response
+        contains display metadata, the exact content revision and the read-only
+        invocation command; role instructions and desktop paths are never returned.
+        The Server does not cache or persist this directory. New experts are not
+        listed through the retired legacy `/experts` route.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {name: deviceId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      responses:
+        "200":
+          description: Current complete local experts and the count of unreadable entries.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileGeneratedExpertListResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: The Connector or Host cannot currently run local experts (`expert_unavailable`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: The Connector is too old to list local experts (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/devices/{deviceId}/experts:
     get:
       tags: [mobileAccess]
@@ -1665,7 +1704,15 @@ paths:
       tags: [mobileAccess]
       operationId: promptMobileSession
       summary: Send a queued prompt from the phone
-      description: Requires an effective user-policy `prompt` scope. Server keeps prompt idempotency by requestId.
+      description: |
+        Requires an effective user-policy `prompt` scope. Server keeps prompt
+        idempotency by requestId. The optional `expert` object selects one local
+        AI-created expert for this message only and requires `mode=queue`. The
+        Connector re-checks the exact revision and availability before preparing
+        the Host prompt and constructs the `/dshc-expert-*` command itself; the
+        phone and Server never send that command as free-form text. A changed or
+        unavailable expert fails with `expert_changed` or `expert_unavailable`
+        (HTTP 409) without a fallback to the ordinary assistant.
       security:
         - mobileBearer: []
       parameters:
@@ -1685,7 +1732,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409":
-          description: requestId was reused with different content.
+          description: requestId was reused with different content, or the selected expert is no longer current or available.
           content:
             application/json:
               schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}

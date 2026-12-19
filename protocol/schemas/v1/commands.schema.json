@@ -45,9 +45,11 @@
             "session.feedback.delete",
             "session.cancel",
             "session.attachment.fetch",
+            "expert.generated.list",
             "expert.local.list",
             "session.expert.get",
             "session.expert.prompt",
+            "session.generated-expert.prompt",
             "interaction.respond"
           ]
         },
@@ -192,6 +194,61 @@
         },
         "clientTimeZone": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GeneratedExpertListParams": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionGeneratedExpertPromptParams": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "mode",
+        "content",
+        "expert"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "queue"
+          ]
+        },
+        "content": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "common.schema.json#/$defs/ContentPart"
+          }
+        },
+        "clientTimeZone": {
+          "type": "string"
+        },
+        "expert": {
+          "$ref": "mobile.schema.json#/$defs/MobileGeneratedExpertRef"
         }
       },
       "additionalProperties": false

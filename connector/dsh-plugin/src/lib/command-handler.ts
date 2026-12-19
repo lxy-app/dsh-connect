@@ -17,6 +17,8 @@ import type {
   SessionPresetGetParams,
   SessionPromptParams,
   SessionAttachmentFetchParams,
+  GeneratedExpertListParams,
+  SessionGeneratedExpertPromptParams,
   SessionTranscriptParams,
   SessionUnfollowParams,
 } from './host-session-adapter.js';
@@ -41,11 +43,12 @@ const METHODS = new Set([
   'session.feedback.delete',
   'session.cancel',
   'session.attachment.fetch',
+  'expert.generated.list', 'session.generated-expert.prompt',
   'expert.local.list', 'session.expert.get', 'session.expert.prompt',
   'interaction.respond',
 ]);
 
-type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
+type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'generated-expert.prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
 type CommandMethod = SessionMethod | 'interaction.respond';
 
 export interface CommandContext {
@@ -75,6 +78,8 @@ export interface CommandHost {
   'feedback.delete'?(params: SessionFeedbackDeleteParams, context: CommandContext): ReturnType<HostMethod>;
   cancel?(params: SessionCancelParams, context: CommandContext): ReturnType<HostMethod>;
   'attachment.fetch'?(params: SessionAttachmentFetchParams, context: CommandContext): ReturnType<HostMethod>;
+  'generated-expert.prompt'?(params: SessionGeneratedExpertPromptParams, context: CommandContext): ReturnType<HostMethod>;
+  'expert.generated.list'?(params: GeneratedExpertListParams, context: CommandContext): ReturnType<HostMethod>;
   respondInteraction?(params: InteractionRespondParams): ReturnType<HostMethod>;
 }
 
@@ -208,6 +213,11 @@ export class CommandHandler {
     try {
       const params: unknown = command.params ?? {};
       const context: CommandContext = { signal: controller.signal, requestId: command.requestId };
+      if (command.method === 'expert.generated.list') {
+        const handler = this.#host['expert.generated.list'];
+        if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
+        return await handler.call(this.#host, params as GeneratedExpertListParams, context);
+      }
       if (isExpertMethod(command.method)) {
         const handler = this.#experts?.[command.method];
         if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
@@ -224,6 +234,9 @@ export class CommandHandler {
           return await this.#requireMethod('transcript', command.method).call(this.#host, params as SessionTranscriptParams, context);
         case 'prompt':
           return await this.#requireMethod('prompt', command.method).call(this.#host, params as SessionPromptParams, context);
+        case 'generated-expert.prompt':
+          return await this.#requireMethod('generated-expert.prompt', command.method)
+            .call(this.#host, params as SessionGeneratedExpertPromptParams, context);
         case 'model.catalog':
           return await this.#requireMethod('model.catalog', command.method)
             .call(this.#host, params as SessionModelCatalogParams, context);

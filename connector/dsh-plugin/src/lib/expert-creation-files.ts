@@ -143,7 +143,10 @@ export class ExpertCreationFiles {
   }
 
   /** Read valid entries without hiding incomplete ones: the UI can show a bounded warning. */
-  async inventory(): Promise<{ items: readonly Omit<CreatedExpert, 'agentMd'>[]; unavailable: readonly string[] }> {
+  async inventory(): Promise<{
+    items: readonly (Omit<CreatedExpert, 'agentMd'> & { readonly revision: string })[];
+    unavailable: readonly string[];
+  }> {
     let names: string[];
     try {
       const stat = await lstat(this.root);
@@ -154,7 +157,7 @@ export class ExpertCreationFiles {
       throw error;
     }
     if (names.length > 200) throw protocolError('payload_too_large', 'Too many local expert entries');
-    const items: Omit<CreatedExpert, 'agentMd'>[] = []; const unavailable: string[] = [];
+    const items: (Omit<CreatedExpert, 'agentMd'> & { readonly revision: string })[] = []; const unavailable: string[] = [];
     for (const name of names.sort()) {
       if (name.startsWith('.lock-')) unavailable.push(name.slice(6));
       const backup = /^\.backup-(.+)-[a-f0-9]{64}$/.exec(name);
@@ -162,7 +165,10 @@ export class ExpertCreationFiles {
       if (!NAME.test(name)) continue;
       try {
         const value = await this.read(name);
-        items.push({ name, displayName: value.displayName, description: value.description, profession: value.profession });
+        items.push({
+          name, displayName: value.displayName, description: value.description, profession: value.profession,
+          revision: revision(value),
+        });
       } catch { unavailable.push(name); }
     }
     return { items, unavailable: [...new Set(unavailable)] };

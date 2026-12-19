@@ -25,6 +25,8 @@ const (
 	CodeMethodNotSupported          = "method_not_supported"
 	CodeExpertVersionConflict       = "expert_version_conflict"
 	CodeExpertDependencyUnsupported = "expert_dependency_unsupported"
+	CodeExpertChanged               = "expert_changed"
+	CodeExpertUnavailable           = "expert_unavailable"
 	CodeUnsupportedContent          = "unsupported_content"
 	CodeInteractionNotFound         = "interaction_not_found"
 	CodeInteractionExpired          = "interaction_expired"

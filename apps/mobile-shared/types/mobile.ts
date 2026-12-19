@@ -176,6 +176,34 @@ export type MobileExpertDisplay = {
   status: 'ready' | 'updated' | 'unavailable';
 };
 
+/** One desktop-local AI-created expert shown in the mobile picker. */
+export type MobileGeneratedExpert = {
+  name: string;
+  displayName: string;
+  description: string;
+  profession: string;
+  revision: string;
+  /** Read-only display token; never send this as free-form prompt text. */
+  command: string;
+};
+
+export type MobileGeneratedExpertList = {
+  experts: MobileGeneratedExpert[];
+  unavailableCount: number;
+};
+
+/** Exact name and revision sent with one prompt; the Connector builds the command. */
+export type MobileGeneratedExpertSelection = {
+  name: string;
+  revision: string;
+};
+
+/** Ephemeral latest model-boundary rejection; not a Session Log fact. */
+export type MobileExpertRejection = {
+  reason: 'legacy' | 'malformed' | 'ambiguous' | 'unavailable' | 'not-injected';
+  at: number;
+};
+
 export type MobileMessage = {
   id: string;
   /** True only for a real persistent Host message.id, never a message-{seq} fallback. */
@@ -232,6 +260,7 @@ export type MobileTranscript = {
   active: boolean;
   turnEndSeq?: number;
   truncated?: boolean;
+  expertRejected?: MobileExpertRejection;
 };
 
 export type MobileModelSelection = {

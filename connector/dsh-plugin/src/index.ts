@@ -29,6 +29,7 @@ import { generatedExpertPromptVerdict, type GeneratedExpertRejection } from './l
 import { GeneratedExpertPresentation } from './lib/generated-expert-presentation.js';
 import { GeneratedExpertTitleFallback } from './lib/generated-expert-title-fallback.js';
 import { BuiltinExpertAvatars } from './lib/builtin-expert-avatars.js';
+import type { GeneratedExpertService } from './lib/host-session-adapter.js';
 
 export const name = 'dsh-connect-connector';
 export const inject = [
@@ -193,6 +194,18 @@ export function apply(ctx: HostContext): void {
       invocationRejections.delete(oldest);
     }
   };
+  let generatedExpertsImpl: GeneratedExpertService | undefined;
+  const generatedExpertService: GeneratedExpertService = {
+    async list(workspaceId, signal) {
+      if (!generatedExpertsImpl) throw protocolError('expert_unavailable', 'Expert invocation is unavailable on this Host');
+      return generatedExpertsImpl.list(workspaceId, signal);
+    },
+    async check(name, revision, signal) {
+      if (!generatedExpertsImpl) throw protocolError('expert_unavailable', 'Expert invocation is unavailable on this Host');
+      return generatedExpertsImpl.check(name, revision, signal);
+    },
+    rejection: (sessionId) => invocationRejections.get(sessionId) ?? null,
+  };
   let creationJobs: ExpertGenerationJobs | null = null;
   const getCreationJobs = (): ExpertGenerationJobs => {
     if (creationJobs) return creationJobs;
@@ -262,6 +275,7 @@ export function apply(ctx: HostContext): void {
       logger,
       experts: expertRuntime,
       expertPresentation,
+      generatedExperts: generatedExpertService,
     });
     return runtime;
   };
@@ -464,6 +478,34 @@ export function apply(ctx: HostContext): void {
         throw protocolError('expert_unavailable', 'Expert invocation is not registered');
       }
       return { revision: detail.revision };
+    };
+    generatedExpertsImpl = {
+      async list(_workspaceId, signal) {
+        if (!guardReady || !resolvable) {
+          throw protocolError('expert_unavailable', 'Expert invocation is unavailable on this Host');
+        }
+        signal.throwIfAborted();
+        try {
+          const inventory = await creationFiles.inventory();
+          signal.throwIfAborted();
+          return {
+            experts: inventory.items.map((item) => ({
+              name: item.name,
+              displayName: item.displayName,
+              description: item.description,
+              profession: item.profession,
+              revision: item.revision,
+              command: `/${generatedExpertSkillName(item.name, item.revision)}`,
+            })),
+            unavailableCount: inventory.unavailable.length,
+          };
+        } catch (error) {
+          if (signal.aborted) throw signal.reason;
+          throw protocolError('expert_unavailable', 'Local experts could not be read');
+        }
+      },
+      check: checkInvocation,
+      rejection: (sessionId) => invocationRejections.get(sessionId) ?? null,
     };
     recordHostStage('registering-rpc');
     registerConnectorRpc(ctx, async (endpoint, payload, _signal, peer): Promise<RpcResult> => {

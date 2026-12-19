@@ -6,7 +6,7 @@ import { isRecord } from '../types.js';
 import { CommandHandler } from './command-handler.js';
 import type { FileStateStore } from './file-state-store.js';
 import { HostSessionAdapter } from './host-session-adapter.js';
-import type { AttachmentWiring } from './host-session-adapter.js';
+import type { AttachmentWiring, GeneratedExpertService } from './host-session-adapter.js';
 import type { AttachmentByteReader, MessageAttachmentByteReader } from './attachment-fetch.js';
 import { InteractionBridge } from './interaction-bridge.js';
 import { PairingController } from './pairing.js';
@@ -26,6 +26,7 @@ export interface ConnectorRuntimeOptions {
   readonly logger?: Logger;
   readonly experts?: ExpertRuntime;
   readonly expertPresentation?: GeneratedExpertPresentation;
+  readonly generatedExperts?: GeneratedExpertService;
 }
 
 /** Composes pairing, Host adaptation and the single outbound connection. */
@@ -36,6 +37,7 @@ export class ConnectorRuntime extends EventEmitter {
   readonly #serverUrl: string;
   readonly #experts: ExpertRuntime | undefined;
   readonly #expertPresentation: GeneratedExpertPresentation | undefined;
+  readonly #generatedExperts: GeneratedExpertService | undefined;
   readonly #transport: ConnectorTransport;
   readonly #pairing: PairingController;
   readonly #policy = new WorkspacePolicy();
@@ -49,7 +51,7 @@ export class ConnectorRuntime extends EventEmitter {
     timer: NodeJS.Timeout;
   }>();
 
-  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, experts, expertPresentation }: ConnectorRuntimeOptions) {
+  constructor({ ctx, store, serverUrl, connectorVersion, logger = console, experts, expertPresentation, generatedExperts }: ConnectorRuntimeOptions) {
     super();
     this.#ctx = ctx;
     this.#store = store;
@@ -57,6 +59,7 @@ export class ConnectorRuntime extends EventEmitter {
     this.#serverUrl = serverUrl;
     this.#experts = experts;
     this.#expertPresentation = expertPresentation;
+    this.#generatedExperts = generatedExperts;
     this.#transport = new ConnectorTransport({
       serverUrl,
       getDeviceToken: () => store.get('deviceToken'),
@@ -351,6 +354,7 @@ export class ConnectorRuntime extends EventEmitter {
       ...(this.#experts ? { assertOrdinaryPromptAllowed: (sessionId: string, workspaceId: string, signal: AbortSignal) =>
         this.#experts!.assertOrdinaryPromptAllowed(sessionId, workspaceId, signal) } : {}),
       ...(this.#expertPresentation ? { expertDisplay: this.#expertPresentation } : {}),
+      ...(this.#generatedExperts ? { generatedExperts: this.#generatedExperts } : {}),
     });
     this.#interactions = new InteractionBridge({
       ctx: this.#ctx,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generatedExpertPromptVerdict } from '../src/lib/generated-expert-prompt-guard.js';
+import { generatedExpertBodyProblem, generatedExpertPromptVerdict } from '../src/lib/generated-expert-prompt-guard.js';
 
 const token = '/dshc-expert-quality-mentor-abcdef123456';
 const name = token.slice(1);
@@ -72,4 +72,12 @@ test('only direct user messages are scanned; injected or plugin text cannot forg
     content: [{ type: 'text', text: `使用 ${token} 时请先核对 /expert` }] };
   assert.deepEqual(await generatedExpertPromptVerdict([user(`${token} 审阅方案`), skillBody, injected(name)], ours),
     { allowed: true, invoked: name });
+});
+
+test('pre-admission body scan rejects another command or embedded expert token before prefixing', () => {
+  assert.equal(generatedExpertBodyProblem(['请审查这段代码']), null);
+  assert.equal(generatedExpertBodyProblem(['   ']), null);
+  assert.equal(generatedExpertBodyProblem(['/other command']), 'command');
+  assert.equal(generatedExpertBodyProblem(['请检查 /dshc-expert-other-abcdef123456']), 'expert-token');
+  assert.equal(generatedExpertBodyProblem(['请审查', '/expert legacy']), 'retired-expert');
 });
