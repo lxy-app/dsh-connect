@@ -9,9 +9,27 @@ test('PCM chunker preserves sample alignment and emits bounded buffers', () => {
   const first = chunker.push(input.slice(0, 1));
   assert.equal(first.length, 0);
   const chunks = chunker.push(input.slice(1));
-  assert.deepEqual(chunks.map((chunk) => chunk.byteLength), [PCM_STREAM_BUFFER_BYTES, PCM_STREAM_BUFFER_BYTES, 4]);
+  assert.deepEqual(chunks.map((chunk) => chunk.byteLength), [PCM_STREAM_BUFFER_BYTES, PCM_STREAM_BUFFER_BYTES]);
   assert.equal(chunks[0]![0], 0);
   assert.equal(chunks[0]![1], 1);
+  const tail = chunker.flush();
+  assert.deepEqual([...(tail ?? [])], [...input.slice(-4)]);
+  const emitted = Buffer.concat([...chunks, ...(tail ? [tail] : [])].map((chunk) => Buffer.from(chunk)));
+  assert.ok(emitted.equals(Buffer.from(input)));
+  assert.equal(chunker.flush(), null);
+});
+
+test('PCM chunker coalesces DSH 200 ms frames and flushes the final partial buffer', () => {
+  const chunker = new PcmStreamChunker(48_000);
+  for (let index = 0; index < 5; index += 1) {
+    const chunks = chunker.push(new Uint8Array(9_600).fill(index + 1));
+    if (index < 4) assert.deepEqual(chunks, []);
+    else assert.deepEqual(chunks.map((chunk) => chunk.byteLength), [48_000]);
+  }
+  assert.deepEqual(chunker.push(new Uint8Array(9_600).fill(6)), []);
+  const tail = chunker.flush();
+  assert.equal(tail?.byteLength, 9_600);
+  assert.equal(tail?.[0], 6);
   assert.equal(chunker.flush(), null);
 });
 

@@ -3,6 +3,7 @@ import { File, Paths } from 'expo-file-system';
 import { toByteArray } from 'base64-js';
 
 import { PLAYBACK_AUDIO_MODE } from '@/lib/audio-session';
+import { dshPlaybackBufferFiles } from '@shared/lib/dsh-playback-policy';
 import { PcmStreamChunker, wrapPcmInWav } from '@shared/lib/pcm-stream';
 import type { MobileSpeechPlaybackStart, MobileSpeechPlaybackNext } from '@shared/types/mobile';
 
@@ -18,7 +19,6 @@ type Handlers = {
   onError: (cause: Error) => void;
 };
 
-const BUFFERED_WAV_FILES = 2;
 const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
 
 /** Start/stop-only, pull-backpressured PCM playback for DSH Host read-aloud. */
@@ -28,6 +28,7 @@ export class DshPcmPlayer {
   private playbackId: string | null = null;
   private sampleRate = 24_000;
   private chunker = new PcmStreamChunker(this.sampleRate * 2);
+  private bufferedWavFiles = dshPlaybackBufferFiles(0);
   private writeQueue: Promise<void> = Promise.resolve();
   private readonly files = new Map<number, string>();
   private queuedCount = 0;
@@ -35,6 +36,7 @@ export class DshPcmPlayer {
   private requestSequence = 0;
   private audioBytes = 0;
   private inputFinished = false;
+  private finalizingInput = false;
   private waitingForNext = false;
   private pulling = false;
   private stopped = false;
@@ -64,6 +66,7 @@ export class DshPcmPlayer {
       if (started.sampleRate < 8_000 || started.sampleRate > 48_000) throw new Error('桌面返回了不支持的音频采样率。');
       this.sampleRate = started.sampleRate;
       this.chunker = new PcmStreamChunker(this.sampleRate * 2);
+      this.bufferedWavFiles = dshPlaybackBufferFiles(started.dispatchBelowMs);
       if (this.stopped) await this.startPromise;
       void this.pull();
       await this.startPromise;
@@ -96,7 +99,7 @@ export class DshPcmPlayer {
     if (this.pulling || this.stopped || this.failed || this.inputFinished) return;
     this.pulling = true;
     try {
-      while (!this.stopped && !this.failed && !this.inputFinished && this.files.size < BUFFERED_WAV_FILES) {
+      while (!this.stopped && !this.failed && !this.inputFinished && this.files.size < this.bufferedWavFiles) {
         const playbackId = this.playbackId;
         if (!playbackId) throw new Error('DSH 播放会话尚未建立。');
         const result = await this.transport.next(playbackId, this.requestId(), this.controller.signal);
@@ -108,7 +111,7 @@ export class DshPcmPlayer {
       this.fail(cause instanceof Error ? cause : new Error('DSH 音频流读取失败。'));
     } finally {
       this.pulling = false;
-      if (!this.stopped && !this.failed && this.files.size < BUFFERED_WAV_FILES && !this.inputFinished) {
+      if (!this.stopped && !this.failed && this.files.size < this.bufferedWavFiles && !this.inputFinished) {
         // A track transition may have requested pull() while another pull was draining.
         void this.pull();
       }
@@ -120,9 +123,13 @@ export class DshPcmPlayer {
     this.audioBytes += pcm.byteLength;
     if (this.audioBytes > MAX_AUDIO_BYTES) throw new Error('朗读音频超过 64 MiB 安全上限。');
     for (const chunk of this.chunker.push(pcm)) {
-      this.writeQueue = this.writeQueue.then(() => this.writeWavChunk(chunk));
-      void this.writeQueue.catch((cause) => this.fail(cause instanceof Error ? cause : new Error('PCM 缓冲写入失败。')));
+      this.enqueueChunk(chunk);
     }
+  }
+
+  private enqueueChunk(chunk: Uint8Array): void {
+    this.writeQueue = this.writeQueue.then(() => this.writeWavChunk(chunk));
+    void this.writeQueue.catch((cause) => this.fail(cause instanceof Error ? cause : new Error('PCM 缓冲写入失败。')));
   }
 
   private async writeWavChunk(chunk: Uint8Array): Promise<void> {
@@ -176,7 +183,7 @@ export class DshPcmPlayer {
         return;
       }
       if (status.didJustFinish) {
-        if (this.inputFinished && status.currentIndex >= this.queuedCount - 1) {
+        if (this.inputFinished && !this.finalizingInput && status.currentIndex >= this.queuedCount - 1) {
           void this.stop().then(() => this.handlers.onFinished());
         } else {
           this.waitingForNext = true;
@@ -203,9 +210,28 @@ export class DshPcmPlayer {
   private async finishInput(): Promise<void> {
     if (this.stopped || this.failed || this.inputFinished) return;
     this.inputFinished = true;
-    this.chunker.flush();
+    this.finalizingInput = true;
+    const tail = this.chunker.flush();
+    if (tail) this.enqueueChunk(tail);
     await this.writeQueue;
+    this.finalizingInput = false;
+    if (this.stopped || this.failed) return;
     if (this.audioBytes === 0) throw new Error('DSH 未返回可播放的音频。');
+    this.continueFinalPlayback();
+  }
+
+  private continueFinalPlayback(): void {
+    if (!this.waitingForNext) return;
+    const playlist = this.playlist;
+    if (!playlist) return;
+    if (playlist.currentIndex + 1 < this.queuedCount) {
+      playlist.next();
+      playlist.play();
+      this.waitingForNext = false;
+    } else if (playlist.currentIndex >= this.queuedCount - 1) {
+      this.waitingForNext = false;
+      void this.stop().then(() => this.handlers.onFinished());
+    }
   }
 
   private fail(cause: Error): void {

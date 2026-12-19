@@ -1,32 +1,44 @@
 export const PCM_STREAM_BUFFER_SAMPLES = 2_400;
 export const PCM_STREAM_BUFFER_BYTES = PCM_STREAM_BUFFER_SAMPLES * 2;
 
-/** Split arbitrary network chunks into 100 ms signed-16 LE playback buffers. */
+/** Aggregate arbitrary network chunks into signed-16 LE playback buffers without dropping tails. */
 export class PcmStreamChunker {
-  private pending: number | null = null;
+  private pending = new Uint8Array(0);
   constructor(private readonly bufferBytes = PCM_STREAM_BUFFER_BYTES) {}
 
   push(input: Uint8Array): Uint8Array[] {
-    let bytes = input;
-    if (this.pending !== null) {
-      bytes = new Uint8Array(input.byteLength + 1);
-      bytes[0] = this.pending;
-      bytes.set(input, 1);
-      this.pending = null;
-    }
-    const completeBytes = bytes.byteLength - (bytes.byteLength % 2);
-    if (completeBytes !== bytes.byteLength) this.pending = bytes[bytes.byteLength - 1] ?? null;
+    if (input.byteLength === 0) return [];
     const result: Uint8Array[] = [];
-    for (let offset = 0; offset + 2 <= completeBytes; offset += this.bufferBytes) {
-      const end = Math.min(offset + this.bufferBytes, completeBytes);
-      if (end > offset) result.push(bytes.slice(offset, end));
+    let offset = 0;
+    if (this.pending.byteLength > 0) {
+      const needed = this.bufferBytes - this.pending.byteLength;
+      if (input.byteLength < needed) {
+        const combined = new Uint8Array(this.pending.byteLength + input.byteLength);
+        combined.set(this.pending);
+        combined.set(input, this.pending.byteLength);
+        this.pending = combined;
+        return result;
+      }
+      const first = new Uint8Array(this.bufferBytes);
+      first.set(this.pending);
+      first.set(input.subarray(0, needed), this.pending.byteLength);
+      result.push(first);
+      offset = needed;
+      this.pending = new Uint8Array(0);
     }
+    for (; offset + this.bufferBytes <= input.byteLength; offset += this.bufferBytes) {
+      result.push(input.slice(offset, offset + this.bufferBytes));
+    }
+    this.pending = input.slice(offset);
     return result;
   }
 
   flush(): Uint8Array | null {
-    if (this.pending !== null) throw new Error('PCM 音频流以半个采样字节结束。');
-    return null;
+    if (this.pending.byteLength % 2 !== 0) throw new Error('PCM 音频流以半个采样字节结束。');
+    if (this.pending.byteLength === 0) return null;
+    const tail = this.pending;
+    this.pending = new Uint8Array(0);
+    return tail;
   }
 }
 

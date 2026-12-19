@@ -59,7 +59,7 @@ test('native speech ASR API streams bounded base64 chunks and preserves paid req
   assert.equal(requests.every((request) => request.authorization === 'Bearer token'), true);
 });
 
-test('native speech playback uses persistent message identity and one-frame pull requests', async (t) => {
+test('native speech playback uses persistent message identity and bounded two-frame pull requests', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   const requests: { url: string; body: Record<string, unknown> }[] = [];
@@ -70,15 +70,15 @@ test('native speech playback uses persistent message identity and one-frame pull
     const payload = url.endsWith('/start')
       ? { playbackId: 'tts-1', sampleRate: 24000, segmentCount: 1, dispatchBelowMs: 15000, voice: 'stella' }
       : url.endsWith('/next')
-        ? { frames: ['AQA='], done: true, segmentIndex: 1 }
+        ? { frames: ['AQA=', 'AgA='], done: true, segmentIndex: 1 }
         : { stopped: true, absent: false };
     return new Response(JSON.stringify(payload), { status: 200 });
   };
   const scope = { deviceId: 'dev-1', workspaceId: 'ws-1' };
   await startMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, sessionId: 'sess-1', messageId: 'assistant-1', requestId: 'start-tts' });
   const next = await nextMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1', requestId: 'next-tts' });
-  assert.deepEqual(next.frames, ['AQA=']);
-  assert.equal(requests[1]?.body.maxFrames, 1);
+  assert.deepEqual(next.frames, ['AQA=', 'AgA=']);
+  assert.equal(requests[1]?.body.maxFrames, 2);
   assert.equal(requests[1]?.body.requestId, 'next-tts');
   await stopMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1' });
   assert.equal(requests[2]?.url.endsWith('/speech/tts/stop'), true);

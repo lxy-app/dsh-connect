@@ -34,6 +34,7 @@ export class VolcPcmPlayer {
   private started = false;
   private paused = false;
   private inputFinished = false;
+  private finalizingInput = false;
   private waitingForNext = false;
   private stopped = false;
   private failed = false;
@@ -127,11 +128,15 @@ export class VolcPcmPlayer {
 
   private enqueuePcm(pcm: Uint8Array): void {
     for (const chunk of this.chunker.push(pcm)) {
-      this.writeQueue = this.writeQueue.then(() => this.writeWavChunk(chunk));
-      void this.writeQueue.catch((cause) => {
-        this.fail(cause instanceof Error ? cause : new Error('PCM 缓冲写入失败。'));
-      });
+      this.enqueueChunk(chunk);
     }
+  }
+
+  private enqueueChunk(chunk: Uint8Array): void {
+    this.writeQueue = this.writeQueue.then(() => this.writeWavChunk(chunk));
+    void this.writeQueue.catch((cause) => {
+      this.fail(cause instanceof Error ? cause : new Error('PCM 缓冲写入失败。'));
+    });
   }
 
   private async writeWavChunk(chunk: Uint8Array): Promise<void> {
@@ -186,7 +191,7 @@ export class VolcPcmPlayer {
         return;
       }
       if (status.didJustFinish) {
-        if (this.inputFinished && status.currentIndex >= this.queuedCount - 1) {
+        if (this.inputFinished && !this.finalizingInput && status.currentIndex >= this.queuedCount - 1) {
           void this.stop();
           this.handlers.onFinished();
         } else {
@@ -217,15 +222,36 @@ export class VolcPcmPlayer {
     if (this.stopped || this.failed || this.inputFinished) return;
     try {
       this.inputFinished = true;
-      this.chunker.flush();
+      this.finalizingInput = true;
+      const tail = this.chunker.flush();
+      if (tail) this.enqueueChunk(tail);
       await this.writeQueue;
+      this.finalizingInput = false;
       if (this.stopped || this.failed) return;
       this.publishCompleteAudio();
       if (!this.playlist || this.queuedCount === 0) {
         this.fail(new Error('音频输入完成，但没有可播放内容。'));
+        return;
       }
+      this.continueFinalPlayback();
     } catch (cause) {
       this.fail(cause instanceof Error ? cause : new Error('PCM 音频流结束处理失败。'));
+    }
+  }
+
+  private continueFinalPlayback(): void {
+    if (!this.waitingForNext) return;
+    const playlist = this.playlist;
+    if (!playlist) return;
+    if (playlist.currentIndex + 1 < this.queuedCount) {
+      if (this.paused) return;
+      playlist.next();
+      playlist.play();
+      this.waitingForNext = false;
+    } else if (playlist.currentIndex >= this.queuedCount - 1) {
+      this.waitingForNext = false;
+      void this.stop();
+      this.handlers.onFinished();
     }
   }
 

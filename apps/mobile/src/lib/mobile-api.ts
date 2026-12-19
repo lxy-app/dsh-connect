@@ -767,8 +767,8 @@ export async function startMobileSpeechPlayback(serverUrl: string, accessToken: 
 }
 
 export async function nextMobileSpeechPlayback(serverUrl: string, accessToken: string, scope: MobileSpeechScope & { playbackId: string; requestId: string }, signal?: AbortSignal): Promise<MobileSpeechPlaybackNext> {
-  const result = await requestJSON(serverUrl, '/v1/mobile/speech/tts/next', { method: 'POST', accessToken, body: { ...scope, maxFrames: 1 }, timeoutMs: 125_000, signal });
-  if (!isRecord(result) || !Array.isArray(result.frames) || result.frames.length > 1) throw invalidResponse();
+  const result = await requestJSON(serverUrl, '/v1/mobile/speech/tts/next', { method: 'POST', accessToken, body: { ...scope, maxFrames: 2 }, timeoutMs: 125_000, signal });
+  if (!isRecord(result) || !Array.isArray(result.frames) || result.frames.length > 2) throw invalidResponse();
   return {
     frames: result.frames.map((frame) => requiredString(frame)),
     done: result.done === true,

@@ -17,6 +17,8 @@ type Handlers = {
 
 type Subscription = { remove(): void };
 const MAX_PENDING_BYTES = 96_000;
+const MAX_PULL_BATCH_BYTES = 2 * 24 * 1024;
+const MAX_PENDING_BYTES_WITH_PULL = MAX_PENDING_BYTES + MAX_PULL_BATCH_BYTES;
 const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
 
 /** Harmony native PCM renderer with bounded, pull-driven DSH audio input. */
@@ -120,7 +122,8 @@ export class DshPcmPlayer {
     if (this.stopped || this.failed || this.inputFinished || pcm.byteLength === 0) return;
     this.audioBytes += pcm.byteLength;
     if (this.audioBytes > MAX_AUDIO_BYTES) throw new Error('朗读音频超过 64 MiB 安全上限。');
-    if (this.pendingBytes + pcm.byteLength > MAX_PENDING_BYTES) throw new Error('朗读音频到达速度超过设备播放能力。');
+    // pull() may add one whole two-frame response after crossing the soft watermark.
+    if (this.pendingBytes + pcm.byteLength > MAX_PENDING_BYTES_WITH_PULL) throw new Error('朗读音频到达速度超过设备播放能力。');
     this.pendingBytes += pcm.byteLength;
     const buffer = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer;
     this.writeTail = this.writeTail.then(async () => {

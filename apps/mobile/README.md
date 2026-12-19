@@ -131,7 +131,7 @@ npm install --registry=https://registry.npmjs.org
 ### DSH 原生语音（可选）
 
 - 语音输入边录边按 16 KiB 分片上传 16 kHz / 单声道 / PCM16，松手后由桌面 Connector 组装一次完整 WAV 并调用 Host `speechController.transcribe`；没有中间字幕，完成调用最多等待 120 秒，不能换 requestId 盲目重试。
-- 语音播报仅对 `idPersistent=true` 的已完成 assistant 回复开放，Connector 通过 `readAloud.plan/synthesize` 逐帧返回 PCM；手机默认每次拉取一帧，iOS/Android 以有界 WAV 队列播放，只提供开始/停止，不使用火山缓存、倍速或任意文本试听。停止、录音打断、退出会话或撤销授权会取消桌面合成。
+- 语音播报仅对 `idPersistent=true` 的已完成 assistant 回复开放，Connector 通过 `readAloud.plan/synthesize` 逐帧返回 PCM；手机每次最多拉取两帧，将 200 ms PCM 帧合并为 1 秒 WAV，并按 Host `dispatchBelowMs` 维持有界预取队列，避免逐帧 HTTP 往返和分段首帧延迟造成断音。iOS/Android 只提供开始/停止，不使用火山缓存、倍速或任意文本试听。停止、录音打断、退出会话或撤销授权会取消桌面合成。
 - 设置页分别选择 ASR / TTS 的“DSH 原生（桌面）”。可用性由实际桌面和工作区决定；未启用 DSH 语音 Bundle、缺少凭据或未授予 `speech` 时明确失败，不静默回退。
 
 接入契约以[火山 Agent Plan 语音模型文档](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-voice-model)为准。

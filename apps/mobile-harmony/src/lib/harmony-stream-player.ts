@@ -171,28 +171,33 @@ export class HarmonyStreamPlayer {
     if (!this.fromCache) this.audioChunks.push(copy);
     // Network frames may end halfway through one 16-bit sample; align them before native writes.
     for (const aligned of this.chunker.push(copy)) {
-      if (this.pendingBytes + aligned.byteLength > MAX_PENDING_PCM_BYTES) {
-        this.fail(new Error('朗读音频到达速度超过设备播放能力，请重试。'));
-        return;
-      }
-      this.pendingBytes += aligned.byteLength;
-      const buffer = aligned.buffer.slice(aligned.byteOffset, aligned.byteOffset + aligned.byteLength) as ArrayBuffer;
-      this.writeTail = this.writeTail.then(async () => {
-        if (!this.stopped && !this.failed) await HarmonyPcmOutputNative.write(buffer);
-      }).finally(() => {
-        this.pendingBytes -= aligned.byteLength;
-      });
-      void this.writeTail.catch((cause: unknown) => {
-        this.fail(cause instanceof Error ? cause : new Error('鸿蒙 PCM 音频写入失败。'));
-      });
+      this.enqueueAligned(aligned);
     }
+  }
+
+  private enqueueAligned(aligned: Uint8Array): void {
+    if (this.pendingBytes + aligned.byteLength > MAX_PENDING_PCM_BYTES) {
+      this.fail(new Error('朗读音频到达速度超过设备播放能力，请重试。'));
+      return;
+    }
+    this.pendingBytes += aligned.byteLength;
+    const buffer = aligned.buffer.slice(aligned.byteOffset, aligned.byteOffset + aligned.byteLength) as ArrayBuffer;
+    this.writeTail = this.writeTail.then(async () => {
+      if (!this.stopped && !this.failed) await HarmonyPcmOutputNative.write(buffer);
+    }).finally(() => {
+      this.pendingBytes -= aligned.byteLength;
+    });
+    void this.writeTail.catch((cause: unknown) => {
+      this.fail(cause instanceof Error ? cause : new Error('鸿蒙 PCM 音频写入失败。'));
+    });
   }
 
   private async finishInput(): Promise<void> {
     if (this.stopped || this.failed || this.inputFinished) return;
     this.inputFinished = true;
     try {
-      this.chunker.flush();
+      const tail = this.chunker.flush();
+      if (tail) this.enqueueAligned(tail);
       await this.writeTail;
       if (this.stopped || this.failed) return;
       if (this.audioBytes === 0) throw new Error('火山 TTS 未返回音频内容。');
