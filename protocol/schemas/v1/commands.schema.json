@@ -45,10 +45,20 @@
             "session.feedback.delete",
             "session.cancel",
             "session.attachment.fetch",
+            "expert.generated.list",
             "expert.local.list",
             "session.expert.get",
             "session.expert.prompt",
-            "interaction.respond"
+            "session.generated-expert.prompt",
+            "interaction.respond",
+            "speech.catalog",
+            "speech.asr.start",
+            "speech.asr.chunk",
+            "speech.asr.finish",
+            "speech.asr.cancel",
+            "speech.tts.start",
+            "speech.tts.next",
+            "speech.tts.stop"
           ]
         },
         "params": {
@@ -192,6 +202,61 @@
         },
         "clientTimeZone": {
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GeneratedExpertListParams": {
+      "type": "object",
+      "required": [
+        "workspaceId"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionGeneratedExpertPromptParams": {
+      "type": "object",
+      "required": [
+        "sessionId",
+        "mode",
+        "content",
+        "expert"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "queue"
+          ]
+        },
+        "content": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "common.schema.json#/$defs/ContentPart"
+          }
+        },
+        "clientTimeZone": {
+          "type": "string"
+        },
+        "expert": {
+          "$ref": "mobile.schema.json#/$defs/MobileGeneratedExpertRef"
         }
       },
       "additionalProperties": false
@@ -478,6 +543,14 @@
     "ExpertSubmissionCreateParams": {"$ref": "expert.schema.json#/$defs/ExpertSubmissionCreateParams"},
     "ExpertCatalogListParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogListParams"},
     "ExpertCatalogGetParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogGetParams"},
+    "SpeechCatalogParams": {"$ref": "speech.schema.json#/$defs/SpeechCatalogParams"},
+    "SpeechASRStartParams": {"$ref": "speech.schema.json#/$defs/SpeechASRStartParams"},
+    "SpeechASRChunkParams": {"$ref": "speech.schema.json#/$defs/SpeechASRChunkParams"},
+    "SpeechASRFinishParams": {"$ref": "speech.schema.json#/$defs/SpeechASRFinishParams"},
+    "SpeechASRCancelParams": {"$ref": "speech.schema.json#/$defs/SpeechASRCancelParams"},
+    "SpeechTTSStartParams": {"$ref": "speech.schema.json#/$defs/SpeechTTSStartParams"},
+    "SpeechTTSNextParams": {"$ref": "speech.schema.json#/$defs/SpeechTTSNextParams"},
+    "SpeechTTSStopParams": {"$ref": "speech.schema.json#/$defs/SpeechTTSStopParams"},
     "ConnectorRequest": {
       "type": "object",
       "required": [

@@ -4,7 +4,7 @@ export type VoicePlayback = {
   /** Null is used by ad-hoc previews that do not belong to a chat message. */
   key: string | null;
   status: VoicePlaybackStatus;
-  provider: 'system' | 'volcengine';
+  provider: 'system' | 'volcengine' | 'dsh';
   /** Android system TTS cannot pause through expo-speech and offers stop instead. */
   canPause: boolean;
 };

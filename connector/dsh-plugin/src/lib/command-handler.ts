@@ -17,11 +17,15 @@ import type {
   SessionPresetGetParams,
   SessionPromptParams,
   SessionAttachmentFetchParams,
+  GeneratedExpertListParams,
+  SessionGeneratedExpertPromptParams,
   SessionTranscriptParams,
   SessionUnfollowParams,
 } from './host-session-adapter.js';
 import type { InteractionBridge, InteractionRespondParams } from './interaction-bridge.js';
 import { protocolError, RequestCache } from './request-cache.js';
+import type { NativeSpeechBridge } from './native-speech.js';
+import { NATIVE_SPEECH_METHODS } from './native-speech.js';
 
 const METHODS = new Set([
   'session.list',
@@ -41,11 +45,13 @@ const METHODS = new Set([
   'session.feedback.delete',
   'session.cancel',
   'session.attachment.fetch',
+  'expert.generated.list', 'session.generated-expert.prompt',
   'expert.local.list', 'session.expert.get', 'session.expert.prompt',
   'interaction.respond',
+  ...NATIVE_SPEECH_METHODS,
 ]);
 
-type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
+type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'prompt' | 'generated-expert.prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
 type CommandMethod = SessionMethod | 'interaction.respond';
 
 export interface CommandContext {
@@ -75,6 +81,8 @@ export interface CommandHost {
   'feedback.delete'?(params: SessionFeedbackDeleteParams, context: CommandContext): ReturnType<HostMethod>;
   cancel?(params: SessionCancelParams, context: CommandContext): ReturnType<HostMethod>;
   'attachment.fetch'?(params: SessionAttachmentFetchParams, context: CommandContext): ReturnType<HostMethod>;
+  'generated-expert.prompt'?(params: SessionGeneratedExpertPromptParams, context: CommandContext): ReturnType<HostMethod>;
+  'expert.generated.list'?(params: GeneratedExpertListParams, context: CommandContext): ReturnType<HostMethod>;
   respondInteraction?(params: InteractionRespondParams): ReturnType<HostMethod>;
 }
 
@@ -91,6 +99,7 @@ export interface CommandHandlerOptions {
   readonly host: CommandHost;
   readonly experts?: ExpertCommandHost;
   readonly interactions?: Pick<InteractionBridge, 'respond'>;
+  readonly speech?: Pick<NativeSpeechBridge, 'execute'>;
   readonly cache?: RequestCache;
   readonly maxTimeoutMs?: number;
   /** Optional, best-effort diagnostics; never receives command data or Host errors. */
@@ -104,16 +113,18 @@ export class CommandHandler {
   readonly #experts: ExpertCommandHost | undefined;
   readonly #cache: RequestCache;
   readonly #interactions: Pick<InteractionBridge, 'respond'> | undefined;
+  readonly #speech: Pick<NativeSpeechBridge, 'execute'> | undefined;
   readonly #maxTimeoutMs: number;
   readonly #logger: Pick<Logger, 'info'> | undefined;
   #diagnosticSequence = 0;
   readonly #controllers = new Map<string, AbortController>();
 
-  constructor({ transport, host, experts, interactions, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
+  constructor({ transport, host, experts, interactions, speech, cache = new RequestCache(), maxTimeoutMs = 120_000, logger }: CommandHandlerOptions) {
     this.#transport = transport;
     this.#host = host;
     this.#experts = experts;
     this.#interactions = interactions;
+    this.#speech = speech;
     this.#cache = cache;
     this.#maxTimeoutMs = maxTimeoutMs;
     this.#logger = logger;
@@ -136,7 +147,7 @@ export class CommandHandler {
         command.requestId,
         command.method,
         () => this.#execute(command, listTrace),
-        stableSerialize(command.params ?? {}),
+        createHash('sha256').update(stableSerialize(command.params ?? {})).digest('hex'),
       );
       response = { v: 1, type: 'result', requestId: command.requestId, result };
       if (listTrace !== undefined) this.#diagnose(listTrace, 'response_constructed outcome=success');
@@ -165,10 +176,10 @@ export class CommandHandler {
       // A read-only list may exceed the frame limit as more Sessions are
       // authorized. Tell Server immediately rather than letting it wait for a
       // result that the transport refused to send.
-      if (command.method === 'session.list' && sendCode === 'payload_too_large') {
+      if ((command.method === 'session.list' || command.method.startsWith('speech.')) && sendCode === 'payload_too_large') {
         this.#transport.send({
           v: 1, type: 'error', requestId: command.requestId,
-          error: { code: 'payload_too_large', message: 'Session list exceeds the Connector frame limit', retryable: false },
+          error: { code: 'payload_too_large', message: command.method === 'session.list' ? 'Session list exceeds the Connector frame limit' : 'Speech response exceeds the Connector frame limit', retryable: false },
         });
         return;
       }
@@ -208,6 +219,15 @@ export class CommandHandler {
     try {
       const params: unknown = command.params ?? {};
       const context: CommandContext = { signal: controller.signal, requestId: command.requestId };
+      if (command.method.startsWith('speech.')) {
+        if (!this.#speech) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
+        return await this.#speech.execute(command.method, params as UnknownRecord, context);
+      }
+      if (command.method === 'expert.generated.list') {
+        const handler = this.#host['expert.generated.list'];
+        if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
+        return await handler.call(this.#host, params as GeneratedExpertListParams, context);
+      }
       if (isExpertMethod(command.method)) {
         const handler = this.#experts?.[command.method];
         if (!handler) throw protocolError('method_not_found', `Host adapter does not implement ${command.method}`);
@@ -224,6 +244,9 @@ export class CommandHandler {
           return await this.#requireMethod('transcript', command.method).call(this.#host, params as SessionTranscriptParams, context);
         case 'prompt':
           return await this.#requireMethod('prompt', command.method).call(this.#host, params as SessionPromptParams, context);
+        case 'generated-expert.prompt':
+          return await this.#requireMethod('generated-expert.prompt', command.method)
+            .call(this.#host, params as SessionGeneratedExpertPromptParams, context);
         case 'model.catalog':
           return await this.#requireMethod('model.catalog', command.method)
             .call(this.#host, params as SessionModelCatalogParams, context);

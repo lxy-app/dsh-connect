@@ -27,10 +27,14 @@ import {
   type VolcTtsVoiceId,
 } from '@/lib/volc-tts-voices';
 import { shouldUseHarmonyPcm, shouldUseStreamingPcm, systemSpeechCanPause, voicePlaybackStatusFromAudio, type VoicePlayback, type VoicePlaybackStatus } from '@/lib/voice-playback';
+import type { MobileSpeechTarget } from '@shared/types/mobile';
+import { useMobileSession } from '@/providers/mobile-session-provider';
+import { DshPcmPlayer } from '@/lib/dsh-pcm-player';
+import { createRequestId, nextMobileSpeechPlayback, startMobileSpeechPlayback, stopMobileSpeechPlayback } from '@/lib/mobile-api';
 
 export type { VoicePlayback, VoicePlaybackStatus } from '@/lib/voice-playback';
 
-export type VoiceServiceProvider = 'system' | 'volcengine';
+export type VoiceServiceProvider = 'system' | 'volcengine' | 'dsh';
 export type VoiceSettings = {
   enabled: boolean;
   language: 'zh-CN' | 'en-US';
@@ -67,6 +71,7 @@ export type SpeakOptions = {
   overrides?: VoiceSettings;
   /** Caller key (for example a message id) used to report playback state. */
   key?: string;
+  target?: MobileSpeechTarget;
 };
 
 type VoiceContextValue = {
@@ -84,7 +89,7 @@ type VoiceContextValue = {
 const VoiceContext = createContext<VoiceContextValue | null>(null);
 
 function provider(value: unknown, fallback: VoiceServiceProvider): VoiceServiceProvider {
-  return value === 'system' || value === 'volcengine' ? value : fallback;
+  return value === 'system' || value === 'volcengine' || value === 'dsh' ? value : fallback;
 }
 
 function restoreSettings(stored: string): VoiceSettings {
@@ -111,6 +116,7 @@ function restoreSettings(stored: string): VoiceSettings {
 }
 
 export function VoiceProvider({ children }: { children: ReactNode }) {
+  const { authorized, session } = useMobileSession();
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [hydrated, setHydrated] = useState(false);
   const [playback, setPlayback] = useState<VoicePlayback | null>(null);
@@ -118,6 +124,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   const playerRef = useRef<AudioPlayer | null>(null);
   const pcmPlayerRef = useRef<VolcPcmPlayer | null>(null);
   const harmonyPlayerRef = useRef<HarmonyStreamPlayer | null>(null);
+  const dshPlayerRef = useRef<DshPcmPlayer | null>(null);
   const synthesisControllerRef = useRef<AbortController | null>(null);
   const cacheScopeOwnerRef = useRef<number | null>(null);
   const playbackGeneration = useRef(0);
@@ -154,6 +161,9 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     const harmonyPlayer = harmonyPlayerRef.current;
     harmonyPlayerRef.current = null;
     if (harmonyPlayer) void harmonyPlayer.stop().catch(() => undefined);
+    const dshPlayer = dshPlayerRef.current;
+    dshPlayerRef.current = null;
+    if (dshPlayer) void dshPlayer.stop().catch(() => undefined);
     releaseVolcTtsCacheScope(cacheScopeOwnerRef.current);
     cacheScopeOwnerRef.current = null;
   }, []);
@@ -216,6 +226,10 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     await Speech.stop();
   }, [markPlayback, releasePlayback]);
 
+  useEffect(() => {
+    if (!session && playbackRef.current?.provider === 'dsh') void stopSpeaking();
+  }, [session, stopSpeaking]);
+
   const pauseSpeaking = useCallback(async (options?: { forRecording?: boolean }) => {
     const current = playbackRef.current;
     if (!current || current.status === 'paused') {
@@ -223,6 +237,11 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (current.status === 'preparing') {
+      await stopSpeaking();
+      if (options?.forRecording) await waitForRecordingAudioSession();
+      return;
+    }
+    if (current.provider === 'dsh') {
       await stopSpeaking();
       if (options?.forRecording) await waitForRecordingAudioSession();
       return;
@@ -290,6 +309,9 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     const key = options?.key ?? null;
     const content = text.trim();
     if (!content) return;
+    if (config.ttsProvider === 'dsh' && !options?.target) {
+      throw new Error('DSH 原生朗读需要一条已完成并持久化的回复。');
+    }
     // Automatic playback and a manual tap can race; never queue the same item twice.
     if (key !== null && playbackRef.current?.key === key) return;
 
@@ -325,6 +347,46 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
         throw cause;
       }
       return;
+    }
+
+    if (config.ttsProvider === 'dsh') {
+      const target = options?.target;
+      if (!target) throw new Error('DSH 原生朗读目标无效。');
+      const player = new DshPcmPlayer({
+        start: (signal) => authorized((serverUrl, token) => startMobileSpeechPlayback(serverUrl, token, {
+          ...target, requestId: createRequestId('tts_start'),
+        }, signal)),
+        next: (playbackId, requestId, signal) => authorized((serverUrl, token) => nextMobileSpeechPlayback(serverUrl, token, {
+          deviceId: target.deviceId, workspaceId: target.workspaceId, playbackId, requestId,
+        }, signal)),
+        stop: (playbackId) => authorized((serverUrl, token) => stopMobileSpeechPlayback(serverUrl, token, {
+          deviceId: target.deviceId, workspaceId: target.workspaceId, playbackId,
+        })),
+      }, () => createRequestId('tts_next'), () => applyAudioMode(PLAYBACK_AUDIO_MODE), {
+        onPlaying: () => changePlaybackStatus(generation, 'playing'),
+        onFinished: () => {
+          if (generation !== playbackGeneration.current) return;
+          releasePlayback();
+          settle();
+        },
+        onError: (cause) => {
+          if (generation !== playbackGeneration.current) return;
+          releasePlayback();
+          settle();
+          Alert.alert('语音播报失败', cause.message);
+        },
+      });
+      dshPlayerRef.current = player;
+      try {
+        await player.start();
+        return;
+      } catch (cause) {
+        if (generation !== playbackGeneration.current) return;
+        dshPlayerRef.current = null;
+        releasePlayback();
+        settle();
+        throw cause;
+      }
     }
 
     // Unsupported playback rates keep their existing MP3 behavior rather than silently changing speed.
@@ -579,7 +641,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       if (timedOut) throw new Error('语音合成超时，请检查网络后重试。');
       throw cause;
     }
-  }, [applyAudioMode, changePlaybackStatus, markPlayback, releasePlayback, settings]);
+  }, [applyAudioMode, authorized, changePlaybackStatus, markPlayback, releasePlayback, settings]);
 
   return (
     <VoiceContext.Provider value={{

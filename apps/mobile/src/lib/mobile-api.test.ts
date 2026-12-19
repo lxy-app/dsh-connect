@@ -5,6 +5,7 @@ import {
   createMobileSession,
   describeMobileApiError,
   getMobileAccessOverview,
+  getMobileGeneratedExperts,
   getMobileSessions,
   getMobileSessionModel,
   getSessionPreset,
@@ -20,9 +21,68 @@ import {
   promptMobileSession,
   selectMobileSessionModel,
   uploadMobileAttachment,
+  startMobileSpeechAsr,
+  uploadMobileSpeechAsrChunk,
+  finishMobileSpeechAsr,
+  startMobileSpeechPlayback,
+  nextMobileSpeechPlayback,
+  stopMobileSpeechPlayback,
 } from './mobile-api';
 
 const mobileExpert = { expertId: 'pm', version: 'v1.0.0', sha256: 'a'.repeat(64), effectiveFromTurn: 1, selectionSeq: 2 };
+
+test('native speech ASR API streams bounded base64 chunks and preserves paid request ids', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const requests: { url: string; body: Record<string, unknown>; authorization?: string }[] = [];
+  globalThis.fetch = async (input, init) => {
+    requests.push({
+      url: String(input),
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      authorization: new Headers(init?.headers).get('Authorization') ?? undefined,
+    });
+    const path = String(input);
+    const payload = path.endsWith('/start')
+      ? { uploadId: 'asr-1', maxChunkBytes: 16384, maxPcmBytes: 4194260, maxDurationSeconds: 120 }
+      : path.endsWith('/chunk')
+        ? { accepted: true, nextSeq: 1, bufferedBytes: 2 }
+        : { uploadId: 'asr-1', text: '识别结果', audioSeconds: 1, inferenceSeconds: 0.2 };
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  const scope = { deviceId: 'dev-1', workspaceId: 'ws-1' };
+  await startMobileSpeechAsr('https://connect.example.com', 'token', scope, { requestId: 'start-1', language: 'auto' });
+  await uploadMobileSpeechAsrChunk('https://connect.example.com', 'token', { ...scope, uploadId: 'asr-1', seq: 0 }, new Uint8Array([1, 0]));
+  const result = await finishMobileSpeechAsr('https://connect.example.com', 'token', { ...scope, uploadId: 'asr-1', requestId: 'finish-1' });
+  assert.equal(result.text, '识别结果');
+  assert.equal(requests[1]?.body.audioBase64, 'AQA=');
+  assert.equal(requests[2]?.body.requestId, 'finish-1');
+  assert.equal(requests.every((request) => request.authorization === 'Bearer token'), true);
+});
+
+test('native speech playback uses persistent message identity and one-frame pull requests', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const requests: { url: string; body: Record<string, unknown> }[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    requests.push({ url, body });
+    const payload = url.endsWith('/start')
+      ? { playbackId: 'tts-1', sampleRate: 24000, segmentCount: 1, dispatchBelowMs: 15000, voice: 'stella' }
+      : url.endsWith('/next')
+        ? { frames: ['AQA='], done: true, segmentIndex: 1 }
+        : { stopped: true, absent: false };
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  const scope = { deviceId: 'dev-1', workspaceId: 'ws-1' };
+  await startMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, sessionId: 'sess-1', messageId: 'assistant-1', requestId: 'start-tts' });
+  const next = await nextMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1', requestId: 'next-tts' });
+  assert.deepEqual(next.frames, ['AQA=']);
+  assert.equal(requests[1]?.body.maxFrames, 1);
+  assert.equal(requests[1]?.body.requestId, 'next-tts');
+  await stopMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1' });
+  assert.equal(requests[2]?.url.endsWith('/speech/tts/stop'), true);
+});
 
 test('session list allows Server command timeout before aborting without extending access calls', async (t) => {
   const originalFetch = globalThis.fetch;
@@ -602,4 +662,84 @@ test('message feedback REST calls preserve scope, stable ids, versions and direc
     assert.equal(url.searchParams.get('deviceId'), 'dev-1');
     assert.equal(url.searchParams.get('workspaceId'), 'ws-1');
   }
+});
+
+test('generated expert directory is device/workspace scoped and validates the response', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const revision = 'a'.repeat(64);
+  const expert = {
+    name: 'code-reviewer', displayName: '代码审查', description: '审查变更',
+    profession: '工程师', revision, command: `/dshc-expert-code-reviewer-${revision.slice(0, 12)}`,
+  };
+  let requestedUrl = '';
+  let authorization = '';
+  globalThis.fetch = async (input, init) => {
+    requestedUrl = String(input);
+    authorization = new Headers(init?.headers).get('Authorization') ?? '';
+    return new Response(JSON.stringify({ experts: [expert], unavailableCount: 1 }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const list = await getMobileGeneratedExperts('https://connect.example.com', 'mobile-token', {
+    deviceId: 'dev/1', workspaceId: 'ws 1',
+  });
+  const url = new URL(requestedUrl);
+  assert.equal(url.pathname, '/v1/mobile/devices/dev%2F1/generated-experts');
+  assert.equal(url.searchParams.get('workspaceId'), 'ws 1');
+  assert.equal(authorization, 'Bearer mobile-token');
+  assert.deepEqual(list, { experts: [expert], unavailableCount: 1 });
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    experts: [{ ...expert, command: '/dshc-expert-other-aaaaaaaaaaaa' }], unavailableCount: 0,
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  await assert.rejects(getMobileGeneratedExperts('https://connect.example.com', 'mobile-token', {
+    deviceId: 'dev-1', workspaceId: 'ws-1',
+  }), (error: unknown) => error instanceof MobileApiError && error.code === 'invalid_response');
+});
+
+test('mobile expert prompt sends only the exact selection, never the invocation command', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestBody = '';
+  const revision = 'a'.repeat(64);
+  globalThis.fetch = async (_input, init) => {
+    requestBody = String(init?.body ?? '');
+    return new Response(JSON.stringify({ accepted: true }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  await promptMobileSession('https://connect.example.com', 'mobile-token', 'sess-1', {
+    requestId: 'mpr-expert', deviceId: 'dev-1', workspaceId: 'ws-1', text: '请审查',
+    expert: { name: 'code-reviewer', revision },
+  });
+  assert.deepEqual(JSON.parse(requestBody), {
+    requestId: 'mpr-expert', deviceId: 'dev-1', workspaceId: 'ws-1',
+    mode: 'queue', text: '请审查', expert: { name: 'code-reviewer', revision },
+  });
+  assert.equal(requestBody.includes('/dshc-expert-'), false);
+});
+
+test('mobile transcript surfaces only valid ephemeral expert rejection metadata', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const response = (expertRejected: unknown) => ({
+    sessionId: 'sess-1', deviceId: 'dev-1', workspaceId: 'ws-1',
+    messages: [], hasMore: false, active: false, expertRejected,
+  });
+  globalThis.fetch = async () => new Response(JSON.stringify(response({ reason: 'unavailable', at: 12 })), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  const valid = await getMobileTranscript('https://connect.example.com', 'mobile-token', 'sess-1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1',
+  });
+  assert.deepEqual(valid.expertRejected, { reason: 'unavailable', at: 12 });
+
+  globalThis.fetch = async () => new Response(JSON.stringify(response({ reason: 'invented', at: -1 })), {
+    status: 200, headers: { 'Content-Type': 'application/json' },
+  });
+  const invalid = await getMobileTranscript('https://connect.example.com', 'mobile-token', 'sess-1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1',
+  });
+  assert.equal(invalid.expertRejected, undefined);
 });

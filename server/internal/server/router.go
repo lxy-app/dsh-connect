@@ -179,9 +179,33 @@ func (r *Router) executeDirect(ctx context.Context, method, deviceID, requestID 
 	return response, commandError
 }
 
+// ExecuteSpeechCleanup is deliberately limited to cancellation of an operation
+// already registered to this mobile owner. Revoking speech must not strand paid
+// Host work merely because the normal command path now denies that scope. It
+// never returns transcript or audio content and cannot start or continue speech.
+func (r *Router) ExecuteSpeechCleanup(ctx context.Context, method, deviceID, requestID string, params any) (json.RawMessage, *protocol.Error) {
+	if method != protocol.MethodSpeechASRCancel && method != protocol.MethodSpeechTTSStop {
+		return nil, errorPtr(protocol.NewError(protocol.CodeMethodNotSupported, "only speech cleanup may bypass revoked grants", false))
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, errorPtr(protocol.NewError(protocol.CodeInvalidRequest, "cleanup params are not JSON serializable", false))
+	}
+	connection := r.server.hub.Get(deviceID)
+	if connection == nil {
+		return nil, errorPtr(protocol.NewError(protocol.CodeDeviceOffline, "desktop Connector is offline", true))
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.server.config.CommandTimeout)
+	defer cancel()
+	return connection.execute(ctx, protocol.Command{
+		V: protocol.Version, Type: protocol.TypeCommand, RequestID: requestID, Method: method, Params: raw,
+		TimeoutMS: int(r.server.config.CommandTimeout / time.Millisecond),
+	})
+}
+
 func isDurableIdempotentMethod(method string) bool {
 	switch method {
-	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionExpertPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate:
+	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionExpertPrompt, protocol.MethodSessionGeneratedExpertPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate:
 		return true
 	default:
 		return false
@@ -190,16 +214,19 @@ func isDurableIdempotentMethod(method string) bool {
 
 func requiredScope(method string) (string, bool) {
 	switch method {
-	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet, protocol.MethodSessionQueueList,
+	case protocol.MethodSessionList, protocol.MethodSessionPage, protocol.MethodSessionTranscript, protocol.MethodSessionFollow, protocol.MethodSessionUnfollow, protocol.MethodSessionAttachmentFetch, protocol.MethodSessionModelCatalog, protocol.MethodSessionPresetGet, protocol.MethodSessionQueueList, protocol.MethodExpertGeneratedList,
 		protocol.MethodExpertLocalList, protocol.MethodSessionExpertGet:
 		return "read", true
-	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionExpertPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate,
+	case protocol.MethodSessionCreate, protocol.MethodSessionPrompt, protocol.MethodSessionExpertPrompt, protocol.MethodSessionGeneratedExpertPrompt, protocol.MethodSessionModelSelect, protocol.MethodSessionQueueUpdate,
 		protocol.MethodSessionFeedbackList, protocol.MethodSessionFeedbackPut, protocol.MethodSessionFeedbackDelete:
 		return "prompt", true
 	case protocol.MethodSessionCancel:
 		return "cancel", true
 	case protocol.MethodInteractionRespond:
 		return "approve", true
+	case protocol.MethodSpeechCatalog, protocol.MethodSpeechASRStart, protocol.MethodSpeechASRChunk, protocol.MethodSpeechASRFinish, protocol.MethodSpeechASRCancel,
+		protocol.MethodSpeechTTSStart, protocol.MethodSpeechTTSNext, protocol.MethodSpeechTTSStop:
+		return "speech", true
 	default:
 		return "", false
 	}

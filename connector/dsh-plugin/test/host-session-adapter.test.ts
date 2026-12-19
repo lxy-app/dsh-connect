@@ -51,6 +51,7 @@ interface SetupOverrides {
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
   readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
   readonly expertDisplay?: HostSessionAdapterOptions['expertDisplay'];
+  readonly generatedExperts?: HostSessionAdapterOptions['generatedExperts'];
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -122,6 +123,7 @@ function setup(overrides: SetupOverrides = {}) {
     ...(overrides.promptAttachments ? { promptAttachments: overrides.promptAttachments } : {}),
     ...(overrides.assertOrdinaryPromptAllowed ? { assertOrdinaryPromptAllowed: overrides.assertOrdinaryPromptAllowed } : {}),
     ...(overrides.expertDisplay ? { expertDisplay: overrides.expertDisplay } : {}),
+    ...(overrides.generatedExperts ? { generatedExperts: overrides.generatedExperts } : {}),
   });
   return { adapter, emitted, calls, controller, workspaces };
 }
@@ -1081,4 +1083,130 @@ test('expert admission and ordinary Connector prompt share one Session serial qu
   assert.ok(release); release();
   await expert; await ordinary;
   assert.equal(calls.filter(([method]) => method === 'prompt').length, 1);
+});
+
+test('generated expert directory authorizes workspace read and transcripts expose rejection state', async () => {
+  const listed: string[] = [];
+  const revision = 'a'.repeat(64);
+  const { adapter } = setup({
+    generatedExperts: {
+      async list(workspaceId) {
+        listed.push(workspaceId);
+        return {
+          experts: [{
+            name: 'code-reviewer', displayName: '代码审查', description: '审查变更',
+            profession: '工程师', revision, command: `/dshc-expert-code-reviewer-${revision.slice(0, 12)}`,
+          }],
+          unavailableCount: 2,
+        };
+      },
+      async check() { throw new Error('not used by list'); },
+      rejection: (sessionId) => sessionId === 's1' ? { reason: 'not-injected', at: 42 } : null,
+    },
+  });
+  const signal = new AbortController().signal;
+  const result = await adapter['expert.generated.list']({ workspaceId: 'ws-a' }, { signal });
+  assert.equal(result.experts[0]?.name, 'code-reviewer');
+  assert.equal(result.unavailableCount, 2);
+  assert.deepEqual(listed, ['ws-a']);
+  await assert.rejects(adapter['expert.generated.list']({ workspaceId: 'ws-b' }, { signal }), { code: 'workspace_forbidden' });
+  await assert.rejects(adapter['expert.generated.list']({ workspaceId: 'ws-a', extra: true } as never, { signal }), { code: 'invalid_request' });
+  await assert.rejects(adapter['expert.generated.list']({}, { signal }), { code: 'invalid_request' });
+
+  const transcript = await adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal });
+  assert.deepEqual(transcript.expertRejected, { reason: 'not-injected', at: 42 });
+});
+
+test('generated expert prompt verifies the revision before prefixing the exact command', async () => {
+  const revision = 'a'.repeat(64);
+  const checked: { name: string; revision: string }[] = [];
+  let failure: unknown;
+  const { adapter, calls } = setup({
+    generatedExperts: {
+      async list() { return { experts: [], unavailableCount: 0 }; },
+      async check(name, currentRevision) {
+        checked.push({ name, revision: currentRevision });
+        if (failure) throw failure;
+        return { revision: currentRevision };
+      },
+      rejection: () => null,
+    },
+  });
+  const signal = new AbortController().signal;
+  const params = {
+    sessionId: 's1', workspaceId: 'ws-a', mode: 'queue' as const,
+    content: [{ type: 'text' as const, text: '请审查' }],
+    expert: { name: 'code-reviewer', revision },
+  };
+  await adapter['generated-expert.prompt'](params, { signal, requestId: 'expert-request' });
+  const prompt = calls.find((call): call is PromptCall => call[0] === 'prompt');
+  assert.ok(prompt);
+  assert.deepEqual(prompt[1].content, [{
+    type: 'text', text: `/dshc-expert-code-reviewer-${revision.slice(0, 12)} 请审查`,
+  }]);
+  assert.equal(prompt[1].requestId, 'expert-request');
+  assert.deepEqual(checked, [{ name: 'code-reviewer', revision }]);
+
+  const before = calls.filter((call) => call[0] === 'prompt').length;
+  failure = Object.assign(new Error('changed'), { code: 'expert_changed' });
+  await assert.rejects(adapter['generated-expert.prompt'](params, { signal, requestId: 'expert-request-changed' }), { code: 'expert_changed' });
+  assert.equal(calls.filter((call) => call[0] === 'prompt').length, before, 'preflight failure must not reach Host admission');
+  failure = undefined;
+
+  await assert.rejects(adapter['generated-expert.prompt']({
+    ...params, content: [{ type: 'text', text: '/other command' }],
+  }, { signal, requestId: 'expert-request-command' }), { code: 'invalid_request' });
+  await assert.rejects(adapter['generated-expert.prompt']({
+    ...params, content: [{ type: 'text', text: `请检查 ${'/dshc-expert-other-' + revision.slice(0, 12)}` }],
+  }, { signal, requestId: 'expert-request-token' }), { code: 'invalid_request' });
+  await assert.rejects(adapter['generated-expert.prompt']({
+    ...params, mode: 'steer' as never,
+  }, { signal, requestId: 'expert-request-steer' }), { code: 'invalid_request' });
+  await assert.rejects(adapter['generated-expert.prompt']({
+    ...params, expert: { name: 'code-reviewer' },
+  }, { signal, requestId: 'expert-request-invalid' }), { code: 'invalid_request' });
+  await assert.rejects(adapter['generated-expert.prompt']({
+    ...params, expert: { name: 'code-reviewer', revision, extra: true },
+  }, { signal, requestId: 'expert-request-extra' }), { code: 'invalid_request' });
+  assert.equal(calls.filter((call) => call[0] === 'prompt').length, before);
+});
+
+test('generated expert prompt runs the retired-session guard and supports attachment-only content', async () => {
+  const revision = 'a'.repeat(64);
+  const service = {
+    async list() { return { experts: [], unavailableCount: 0 }; },
+    async check(_name: string, currentRevision: string) { return { revision: currentRevision }; },
+    rejection: () => null,
+  };
+  const blocked = setup({
+    generatedExperts: service,
+    assertOrdinaryPromptAllowed: async () => { throw new Error('retired expert session'); },
+  });
+  await assert.rejects(blocked.adapter['generated-expert.prompt']({
+    sessionId: 's1', workspaceId: 'ws-a', mode: 'queue',
+    content: [{ type: 'text', text: '请审查' }], expert: { name: 'code-reviewer', revision },
+  }, { signal: new AbortController().signal, requestId: 'legacy-guard' }), /retired expert session/);
+  assert.equal(blocked.calls.filter((call) => call[0] === 'prompt').length, 0);
+
+  const attachments = setup({
+    generatedExperts: service,
+    promptAttachments: {
+      uploads: {
+        async uploadImageStream() { return { receiptId: 'receipt-image' }; },
+        async uploadStream() { throw new Error('image content must stay an image'); },
+      },
+      downloads: async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]),
+    },
+  });
+  await attachments.adapter['generated-expert.prompt']({
+    sessionId: 's1', workspaceId: 'ws-a', mode: 'queue',
+    content: [{ type: 'image', attachmentId: 'atu_image', name: '拍摄.png', mime: 'image/png' }],
+    expert: { name: 'code-reviewer', revision },
+  }, { signal: new AbortController().signal, requestId: 'attachment-only-expert' });
+  const prompt = attachments.calls.find((call): call is PromptCall => call[0] === 'prompt');
+  assert.ok(prompt);
+  assert.deepEqual(prompt[1].content, [
+    { type: 'text', text: `/dshc-expert-code-reviewer-${revision.slice(0, 12)}` },
+    { type: 'file', receiptId: 'receipt-image' },
+  ]);
 });

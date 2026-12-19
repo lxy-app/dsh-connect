@@ -365,7 +365,7 @@ func validGrants(workspaces []protocol.Workspace, scopes []string) bool {
 	}
 	seenScopes := make(map[string]struct{}, len(scopes))
 	for _, scope := range scopes {
-		if scope != "read" && scope != "prompt" && scope != "approve" && scope != "cancel" {
+		if scope != "read" && scope != "prompt" && scope != "approve" && scope != "cancel" && scope != "speech" {
 			return false
 		}
 		if _, exists := seenScopes[scope]; exists {

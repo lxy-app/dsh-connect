@@ -23,6 +23,7 @@ import { File } from 'expo-file-system';
 import { AdaptivePage } from '@/components/adaptive-page';
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
 import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
+import { GeneratedExpertButton, GeneratedExpertChip, GeneratedExpertSheet } from '@shared/components/generated-expert-picker';
 import { UserMessageText } from '@shared/components/user-message-text';
 import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
 import { useSessionQueue } from '@shared/hooks/use-session-queue';
@@ -48,7 +49,15 @@ import { AgentPresetBadge } from '@shared/components/agent-preset-badge';
 import { SessionHeader } from '@shared/components/session-header';
 import { useAgentPreset } from '@shared/hooks/use-agent-preset';
 import { useSessionExpert } from '@shared/hooks/use-session-expert';
+import { useGeneratedExperts } from '@shared/hooks/use-generated-experts';
 import { legacyExpertPromptBlocker } from '@shared/lib/legacy-expert-guard';
+import {
+  expertRejectionMessage,
+  generatedExpertBodyError,
+  generatedExpertPromptText,
+  generatedExpertSelectionKey,
+  isDefiniteGeneratedExpertError,
+} from '@shared/lib/generated-expert';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
@@ -81,10 +90,16 @@ import {
   updateSessionQueue,
   getSessionPreset,
   getSessionExpert,
+  getMobileGeneratedExperts,
   MobileApiError,
   promptMobileSession,
   uploadMobileAttachment,
+  startMobileSpeechAsr,
+  uploadMobileSpeechAsrChunk,
+  finishMobileSpeechAsr,
+  cancelMobileSpeechAsr,
 } from '@/lib/mobile-api';
+import { DshAsrUploadSession } from '@shared/lib/dsh-asr-upload';
 import { formatTime } from '@shared/lib/format';
 import { markdownToPlainText } from '@/lib/markdown';
 import { resolvePendingReply } from '@shared/lib/pending-reply';
@@ -99,7 +114,7 @@ import { AttachmentViewer, type AttachmentViewerSelection } from '@/components/a
 import type { AttachmentAuth } from '@/components/attachment-grid';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import { useVoice } from '@/providers/voice-provider';
-import type { MobileMessage, MobileMessageFeedbackRating, MobileSession, MobileTranscript } from '@shared/types/mobile';
+import type { MobileGeneratedExpert, MobileMessage, MobileMessageFeedbackRating, MobileSession, MobileTranscript } from '@shared/types/mobile';
 
 const VOICE_WAVE_BARS = [6, 6, 10, 6, 14, 10, 20, 10, 14, 6, 10, 20, 14, 10, 6, 14, 20, 10, 6, 14, 10, 20, 10, 6, 6] as const;
 
@@ -154,6 +169,7 @@ function ChatScreenContent() {
   const deviceId = single(params.deviceId);
   const workspaceId = single(params.workspaceId);
   const playbackScope = `${deviceId}:${workspaceId}:${sessionId}`;
+  useEffect(() => () => { void stopSpeaking(); }, [playbackScope, stopSpeaking]);
   const title = single(params.title) || '会话';
   const deviceName = single(params.deviceName) || '';
   const workspaceName = single(params.workspaceName) || '';
@@ -181,6 +197,9 @@ function ChatScreenContent() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [expertSheetOpen, setExpertSheetOpen] = useState(false);
+  const [selectedExpert, setSelectedExpert] = useState<MobileGeneratedExpert | null>(null);
+  const [dismissedExpertRejectionAt, setDismissedExpertRejectionAt] = useState(0);
   const [feedbackDraft, setFeedbackDraft] = useState<MessageFeedbackDraft | null>(null);
   const [feedbackDraftScope, setFeedbackDraftScope] = useState(playbackScope);
   const fetchPreset = useCallback(
@@ -197,6 +216,22 @@ function ChatScreenContent() {
     [authorized],
   );
   const [expertState, refreshExpert] = useSessionExpert(sessionId, deviceId, workspaceId, fetchExpert);
+  const expertTarget = deviceId && workspaceId ? `${deviceId}\u0000${workspaceId}` : null;
+  const loadGeneratedExperts = useCallback(
+    () => authorized((serverUrl, token) => getMobileGeneratedExperts(serverUrl, token, { deviceId, workspaceId })),
+    [authorized, deviceId, workspaceId],
+  );
+  const {
+    data: generatedExperts,
+    loading: generatedExpertsLoading,
+    refreshing: generatedExpertsRefreshing,
+    error: generatedExpertsError,
+    refresh: refreshGeneratedExperts,
+  } = useGeneratedExperts({
+    targetKey: expertTarget,
+    load: expertTarget ? loadGeneratedExperts : null,
+    describeError: describeMobileApiError,
+  });
   const {
     data: modelCatalog,
     loading: modelLoading,
@@ -220,13 +255,14 @@ function ChatScreenContent() {
   const voiceCancelArmedRef = useRef(false);
   const voiceStartGeneration = useRef(0);
   const cloudSessionRef = useRef<VolcAsrSession | null>(null);
+  const dshSessionRef = useRef<DshAsrUploadSession | null>(null);
   const pendingPcmRef = useRef<Uint8Array | null>(null);
   const audioStreamOwnerRef = useRef<number | null>(null);
   const audioStreamStopRef = useRef<() => void>(() => undefined);
   const voiceFinishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const speechInitialized = useRef(false);
   const lastSpokenSeq = useRef(0);
-  const promptAttempt = useRef<{ text: string; attachments: string; requestId: string } | null>(null);
+  const promptAttempt = useRef<{ text: string; attachments: string; expert: string; requestId: string } | null>(null);
   const queueActionAttempt = useRef<{ itemId: string; action: QueueAction; requestId: string } | null>(null);
   const submittingPrompt = useRef(false);
   const [sending, setSending] = useState(false);
@@ -277,6 +313,7 @@ function ChatScreenContent() {
   const finishCloudVoice = useCallback((text: string) => {
     clearVoiceFinishTimer();
     cloudSessionRef.current = null;
+    dshSessionRef.current = null;
     stopCloudAudio();
     resetVoice();
     const transcript = text.trim();
@@ -286,6 +323,8 @@ function ChatScreenContent() {
     clearVoiceFinishTimer();
     cloudSessionRef.current?.abort();
     cloudSessionRef.current = null;
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     stopCloudAudio();
     resetVoice();
     Alert.alert('语音识别未完成', cause instanceof Error ? cause.message : '请稍后重试。');
@@ -296,6 +335,19 @@ function ChatScreenContent() {
     channels: 1,
     encoding: 'int16',
     onBuffer: (buffer) => {
+      const dshSession = dshSessionRef.current;
+      if (dshSession) {
+        if (buffer.sampleRate !== 16_000 || buffer.channels !== 1) {
+          failCloudVoice(new Error(`当前麦克风输出为 ${buffer.sampleRate} Hz / ${buffer.channels} 声道，无法按 16 kHz 单声道识别。`));
+          return;
+        }
+        try {
+          dshSession.push(new Uint8Array(buffer.data.slice(0)));
+        } catch (cause) {
+          failCloudVoice(cause);
+        }
+        return;
+      }
       const session = cloudSessionRef.current;
       if (!session) return;
       if (buffer.sampleRate !== 16_000 || buffer.channels !== 1) {
@@ -380,6 +432,8 @@ function ChatScreenContent() {
     clearVoiceFinishTimer();
     ExpoSpeechRecognitionModule.abort();
     cloudSessionRef.current?.abort();
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     stopCloudAudio();
   }, [clearVoiceFinishTimer, stopCloudAudio]);
 
@@ -469,6 +523,10 @@ function ChatScreenContent() {
     setModelSheetOpen(true);
     void refreshModel();
   }, [refreshModel]);
+  const openExpertSheet = useCallback(() => {
+    setExpertSheetOpen(true);
+    void refreshGeneratedExperts();
+  }, [refreshGeneratedExperts]);
   const openMoreOptions = useCallback(() => {
     setMoreOptionsOpen(true);
     void refreshModel();
@@ -537,6 +595,14 @@ function ChatScreenContent() {
   }, [loadLatest]);
 
   const awaitingReply = sending || pendingReply !== null || transcript?.active === true;
+  const legacyExpertWarning = legacyExpertPromptBlocker(expertState.expert, expertState.loaded);
+  const expertSelectionBlocked = sending || awaitingReply || legacyExpertWarning !== null;
+  const expertSelectionDisabledReason = legacyExpertWarning
+    ? '当前会话含旧专家状态，不能同时选择专家'
+    : awaitingReply || sending ? '发送或执行中，完成后再选择专家' : null;
+  const expertRejection = transcript?.expertRejected && transcript.expertRejected.at > dismissedExpertRejectionAt
+    ? transcript.expertRejected
+    : null;
   const waitingForAttachments = transcript?.messages.some((message) =>
     message.attachments?.some((attachment) => attachment.state === 'fetching'),
   ) === true;
@@ -732,10 +798,17 @@ function ChatScreenContent() {
     // enabling auto-play is not required again after the recording ends.
     if (voiceMode || transcript?.active || streamText) return;
     lastSpokenSeq.current = latest.seq;
-    void speak(markdownToPlainText(latest.text), { key: `${playbackScope}:turn-${lastCompletedTurn.key}` }).catch((cause: unknown) => {
+    if (voiceSettings.ttsProvider === 'dsh' && latest.idPersistent !== true) {
+      lastSpokenSeq.current = latest.seq;
+      return;
+    }
+    void speak(markdownToPlainText(latest.text), {
+      key: `${playbackScope}:turn-${lastCompletedTurn.key}`,
+      ...(voiceSettings.ttsProvider === 'dsh' ? { target: { deviceId, workspaceId, sessionId, messageId: latest.id } } : {}),
+    }).catch((cause: unknown) => {
       Alert.alert('语音播报失败', cause instanceof Error ? cause.message : '请稍后重试。');
     });
-  }, [lastCompletedTurn, playbackScope, speak, streamText, transcript?.active, voiceHydrated, voiceMode, voiceSettings.autoPlay]);
+  }, [deviceId, lastCompletedTurn, playbackScope, sessionId, speak, streamText, transcript?.active, voiceHydrated, voiceMode, voiceSettings.autoPlay, voiceSettings.ttsProvider, workspaceId]);
 
   const loadOlder = useCallback(async () => {
     if (!olderCursor || loadingOlder) return;
@@ -867,6 +940,7 @@ function ChatScreenContent() {
 
   const send = async () => {
     const text = draft.trim();
+    const expert = selectedExpert;
     // Refresh the Host projection on every send. An old current/pending selection,
     // an unknown Host state, or an unreadable projection must never become an
     // ordinary prompt simply because the retired selector is no longer visible.
@@ -877,6 +951,17 @@ function ChatScreenContent() {
       return;
     }
     if (submittingPrompt.current || !canSubmitPrompt(text, attachments) || sending || uploadingAttachments || !canPrompt || modelPending) return;
+    if (expert && awaitingReply) {
+      Alert.alert('暂不能发送专家消息', '当前会话正在执行或等待响应，完成后再选择并发送专家。');
+      return;
+    }
+    if (expert) {
+      const bodyError = generatedExpertBodyError(text);
+      if (bodyError) {
+        Alert.alert('专家消息未发送', bodyError);
+        return;
+      }
+    }
     // Use the post-upload snapshot: the original React state still contains
     // local/failed entries and none of the ids returned by these uploads.
     submittingPrompt.current = true;
@@ -907,10 +992,11 @@ function ChatScreenContent() {
     }
     const stagedIds = attachmentIds(stagedAttachments);
     const attachmentKey = JSON.stringify(stagedIds);
+    const expertKey = generatedExpertSelectionKey(expert);
     const previous = promptAttempt.current;
-    const sameAttempt = previous?.text === text && previous.attachments === attachmentKey;
+    const sameAttempt = previous?.text === text && previous.attachments === attachmentKey && previous.expert === expertKey;
     const requestId = sameAttempt ? previous.requestId : createRequestId('mpr');
-    promptAttempt.current = { text, attachments: attachmentKey, requestId };
+    promptAttempt.current = { text, attachments: attachmentKey, expert: expertKey, requestId };
     const afterSeq = (transcript?.messages ?? []).reduce(
       (highest, message) => Math.max(highest, message.seq),
       0,
@@ -927,11 +1013,13 @@ function ChatScreenContent() {
       source: 'message',
       state: 'ready',
     }));
+    const optimisticText = expert ? generatedExpertPromptText(expert, text) : text;
     if (!running) setOptimistic({
       id: `local-${requestId}`,
       seq: Number.MAX_SAFE_INTEGER,
       role: 'user',
-      text,
+      text: optimisticText,
+      ...(expert ? { expert: { command: expert.command, displayName: expert.displayName, status: 'ready' as const } } : {}),
       ...(optimisticAttachments.length > 0 ? { attachments: optimisticAttachments } : {}),
       occurredAt: new Date().toISOString(),
     });
@@ -943,8 +1031,10 @@ function ChatScreenContent() {
         workspaceId,
         text,
         ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
+        ...(expert ? { expert } : {}),
       }));
       promptAttempt.current = null;
+      setSelectedExpert(null);
       pickedAttachmentCache.release(stagedAttachments);
       const queueItems = await refreshQueue().catch(() => null);
       if (queueItems?.some((item) => item.requestId === requestId)) {
@@ -953,7 +1043,7 @@ function ChatScreenContent() {
       } else {
         // It may have started or been consumed before the queue read; keep a
         // conservative pending state until the matching user/turn is observed.
-        setPendingReply({ since: Date.now(), afterSeq, text });
+        setPendingReply({ since: Date.now(), afterSeq, text: optimisticText });
         if (queueItems === null) Alert.alert('指令已提交', '暂时无法读取桌面队列，请稍后刷新。');
       }
       setNowTick(Date.now());
@@ -965,9 +1055,15 @@ function ChatScreenContent() {
       }
       // A definite refusal permits a corrected submission, while an unknown
       // result must retain the original requestId for this draft.
-      if (cause instanceof MobileApiError && cause.status >= 400 && cause.status < 500
-        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code)) {
+      const definite = (cause instanceof MobileApiError && cause.status >= 400 && cause.status < 500
+        && !['request_in_flight', 'idempotency_conflict'].includes(cause.code))
+        || (expert !== null && isDefiniteGeneratedExpertError(cause));
+      if (definite) {
         promptAttempt.current = null;
+      }
+      if (expert && cause instanceof MobileApiError
+        && (cause.code === 'expert_changed' || cause.code === 'expert_unavailable')) {
+        setSelectedExpert(null);
       }
       setDraft(text);
       setAttachments(stagedAttachments);
@@ -1102,6 +1198,43 @@ function ChatScreenContent() {
       // resume from the same position after the user finishes speaking.
       await pauseSpeaking({ forRecording: true });
       if (generation !== voiceStartGeneration.current || voiceStopRequested.current) return;
+      if (voiceSettings.asrProvider === 'dsh') {
+        const permission = await requestRecordingPermissionsAsync();
+        if (!permission.granted) throw new Error('请允许麦克风权限后重试。');
+        const scope = { deviceId, workspaceId };
+        const session = new DshAsrUploadSession({
+          start: (signal) => authorized((serverUrl, token) => startMobileSpeechAsr(serverUrl, token, scope, {
+            requestId: createRequestId('asr_start'), language: 'auto', signal,
+          })),
+          upload: (uploadId, seq, pcm, signal) => authorized((serverUrl, token) => uploadMobileSpeechAsrChunk(serverUrl, token, {
+            ...scope, uploadId, seq,
+          }, pcm, signal)),
+          finish: async (uploadId, requestId, signal) => {
+            const result = await authorized((serverUrl, token) => finishMobileSpeechAsr(serverUrl, token, { ...scope, uploadId, requestId }, signal));
+            return result.text;
+          },
+          cancel: (uploadId) => authorized((serverUrl, token) => cancelMobileSpeechAsr(serverUrl, token, { ...scope, uploadId })),
+        }, createRequestId('asr_finish'));
+        dshSessionRef.current = session;
+        await session.start();
+        if (generation !== voiceStartGeneration.current || voiceStopRequested.current) {
+          await session.cancel();
+          return;
+        }
+        audioStreamOwnerRef.current = generation;
+        await setAudioModeAsync(RECORDING_AUDIO_MODE);
+        await audioStream.start();
+        if (generation !== voiceStartGeneration.current || voiceStopRequested.current) {
+          stopCloudAudio(generation);
+          await session.cancel();
+          return;
+        }
+        voiceStarting.current = false;
+        setVoicePreparing(false);
+        setVoiceListening(true);
+        setVoiceStopping(false);
+        return;
+      }
       if (voiceSettings.asrProvider === 'volcengine') {
         await startCloudVoice(generation);
         return;
@@ -1115,7 +1248,7 @@ function ChatScreenContent() {
       ExpoSpeechRecognitionModule.start({ lang: voiceSettings.language, interimResults: true, continuous: false, maxAlternatives: 1 });
     } catch (cause) {
       if (generation !== voiceStartGeneration.current) return;
-      if (voiceSettings.asrProvider === 'volcengine') failCloudVoice(cause);
+      if (voiceSettings.asrProvider === 'volcengine' || voiceSettings.asrProvider === 'dsh') failCloudVoice(cause);
       else {
         resetVoice();
         Alert.alert('无法启动语音识别', cause instanceof Error ? cause.message : '请稍后重试。');
@@ -1128,6 +1261,8 @@ function ChatScreenContent() {
       voiceStartGeneration.current += 1;
       cloudSessionRef.current?.abort();
       cloudSessionRef.current = null;
+      void dshSessionRef.current?.cancel();
+      dshSessionRef.current = null;
       if (voiceSettings.asrProvider === 'system') {
         markSystemVoiceClosing();
         ExpoSpeechRecognitionModule.abort();
@@ -1140,6 +1275,21 @@ function ChatScreenContent() {
     voiceCancelArmedRef.current = false;
     setVoiceCancelArmed(false);
     setVoiceStopping(true);
+    if (voiceSettings.asrProvider === 'dsh') {
+      const session = dshSessionRef.current;
+      if (!session) {
+        resetVoice();
+        return;
+      }
+      const currentGeneration = voiceStartGeneration.current;
+      stopCloudAudio();
+      void session.finish().then((text) => {
+        if (currentGeneration === voiceStartGeneration.current) finishCloudVoice(text);
+      }).catch((cause: unknown) => {
+        if (currentGeneration === voiceStartGeneration.current) failCloudVoice(cause);
+      });
+      return;
+    }
     if (voiceSettings.asrProvider === 'volcengine') {
       const session = cloudSessionRef.current;
       if (!session) {
@@ -1167,6 +1317,8 @@ function ChatScreenContent() {
     clearVoiceFinishTimer();
     cloudSessionRef.current?.abort();
     cloudSessionRef.current = null;
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     if (voiceSettings.asrProvider === 'system') {
       markSystemVoiceClosing();
       ExpoSpeechRecognitionModule.abort();
@@ -1212,11 +1364,12 @@ function ChatScreenContent() {
     stickToBottom.current = false;
     scrollRef.current?.scrollTo({ y: Math.max(0, offset - 8), animated: true });
   };
-  const legacyExpertWarning = legacyExpertPromptBlocker(expertState.expert, expertState.loaded);
   const voiceActive = voiceMode && (voicePreparing || voiceListening || voiceStopping);
   const queueInset = !voiceActive && queue.items.length > 0 ? queueHeight : 0;
   const showSend =
     !voiceMode && (inputFocused || draft.trim().length > 0 || attachments.length > 0 || sending || uploadingAttachments);
+  const sendDisabled = !canSubmitPrompt(draft, attachments) || sending || uploadingAttachments
+    || modelPending !== null || (selectedExpert !== null && expertSelectionBlocked);
   const cancelling = cancellingScope === playbackScope;
   const showStop = canCancel && running;
   const stopExecutionAction = showStop ? (
@@ -1341,6 +1494,7 @@ function ChatScreenContent() {
                   liveText={running ? streamText : ''}
                   now={nowTick}
                   playbackScope={playbackScope}
+                  speechTarget={{ deviceId, workspaceId, sessionId }}
                   running={running}
                   readAloudDisabled={voiceMode}
                   feedback={group.final ? messageFeedback.state.items[group.final.id] ?? null : null}
@@ -1479,6 +1633,33 @@ function ChatScreenContent() {
           {legacyExpertWarning ? (
             <Text accessibilityRole="alert" style={[styles.attachmentFailure, { color: theme.warning }]}>{legacyExpertWarning}</Text>
           ) : null}
+          {expertRejection ? (
+            <View style={[styles.expertNotice, { backgroundColor: theme.warningSoft, borderColor: theme.warning }]}>
+              <Text accessibilityRole="alert" style={[styles.expertNoticeText, { color: theme.warning }]}>
+                {`上一条专家消息没有被执行：${expertRejectionMessage(expertRejection.reason)}消息和附件仍在会话记录中，但不会按普通助手发送。请重新选择专家后再发送。`}
+              </Text>
+              <Pressable accessibilityRole="button" onPress={() => setDismissedExpertRejectionAt(expertRejection.at)}>
+                <Text style={[styles.expertNoticeDismiss, { color: theme.warning }]}>知道了</Text>
+              </Pressable>
+            </View>
+          ) : null}
+          {!voiceActive ? (
+            selectedExpert ? (
+              <GeneratedExpertChip
+                label={`专家 · ${selectedExpert.displayName}`}
+                disabled={expertSelectionBlocked}
+                colors={theme}
+                onPress={openExpertSheet}
+                onRemove={() => setSelectedExpert(null)}
+              />
+            ) : (
+              <GeneratedExpertButton
+                disabled={expertSelectionBlocked}
+                colors={theme}
+                onPress={openExpertSheet}
+              />
+            )
+          ) : null}
           {voiceActive ? null : (
             <AttachmentDraftBar
               attachments={attachments}
@@ -1565,14 +1746,14 @@ function ChatScreenContent() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="发送"
-                  disabled={!canSubmitPrompt(draft, attachments) || sending || uploadingAttachments || modelPending !== null}
+                  disabled={sendDisabled}
                   onPress={() => void send()}
                   style={({ pressed }) => [
                     styles.send,
                     {
                       backgroundColor: theme.accent,
                       opacity:
-                        !canSubmitPrompt(draft, attachments) || sending || uploadingAttachments || modelPending !== null
+                        sendDisabled
                           ? 0.4
                           : pressed
                             ? 0.75
@@ -1650,6 +1831,24 @@ function ChatScreenContent() {
           setMoreOptionsOpen(false);
           openModelSheet();
         }}
+        onOpenExpert={openExpertSheet}
+        expertLabel={selectedExpert?.displayName ?? null}
+        expertDisabled={expertSelectionBlocked}
+        expertDisabledReason={expertSelectionDisabledReason}
+      />
+      <GeneratedExpertSheet
+        visible={expertSheetOpen}
+        data={generatedExperts}
+        loading={generatedExpertsLoading}
+        refreshing={generatedExpertsRefreshing}
+        error={generatedExpertsError}
+        selected={selectedExpert}
+        disabled={expertSelectionBlocked}
+        bottomInset={insets.bottom}
+        colors={theme}
+        onClose={() => setExpertSheetOpen(false)}
+        onRefresh={() => { void refreshGeneratedExperts(); }}
+        onSelect={setSelectedExpert}
       />
       <ModelSheet
         visible={modelSheetOpen}
@@ -1973,6 +2172,26 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   attachmentFailure: { fontSize: Typography.caption, paddingHorizontal: 6, paddingBottom: 6 },
+  expertNotice: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginBottom: 8,
+  },
+  expertNoticeText: {
+    flex: 1,
+    fontSize: Typography.caption,
+    lineHeight: 18,
+  },
+  expertNoticeDismiss: {
+    fontSize: Typography.caption,
+    lineHeight: 18,
+    fontWeight: '700',
+  },
   composerDock: {
     flexDirection: 'row',
     alignItems: 'flex-end',

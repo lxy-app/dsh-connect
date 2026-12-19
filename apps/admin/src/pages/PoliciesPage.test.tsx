@@ -62,7 +62,7 @@ const device: Device = {
   connectorVersion: '1.0.0',
   status: 'online',
   workspaces: [{ id: 'ws-1', name: 'dsh-connect', path: '/work/dsh-connect' }],
-  scopes: ['read', 'prompt', 'cancel', 'approve'],
+  scopes: ['read', 'prompt', 'cancel', 'approve', 'speech'],
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
   hasToken: true,
@@ -117,6 +117,7 @@ describe('PoliciesPage editing', () => {
     await user.clear(name);
     await user.type(name, 'Engineering updated');
     await user.click(within(drawer).getByRole('checkbox', { name: 'approve' }));
+    await user.click(within(drawer).getByRole('checkbox', { name: 'speech' }));
     await user.click(within(drawer).getByRole('button', { name: '保存策略' }));
 
     await waitFor(() => {
@@ -125,7 +126,7 @@ describe('PoliciesPage editing', () => {
         description: policy.description,
         enabled: true,
         memberIds: [member.id],
-        rules: [{ deviceId: device.deviceId, workspaceIds: ['ws-1'], scopes: ['read', 'approve'] }],
+        rules: [{ deviceId: device.deviceId, workspaceIds: ['ws-1'], scopes: ['read', 'approve', 'speech'] }],
         revision: 3,
       });
     });
@@ -148,6 +149,7 @@ describe('PoliciesPage editing', () => {
     expect(within(drawer).getByRole('checkbox', { name: 'prompt' })).not.toBeChecked();
     expect(within(drawer).queryByRole('checkbox', { name: 'cancel' })).not.toBeInTheDocument();
     expect(within(drawer).queryByRole('checkbox', { name: 'approve' })).not.toBeInTheDocument();
+    expect(within(drawer).queryByRole('checkbox', { name: 'speech' })).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole('checkbox', { name: 'prompt' }));
     await user.click(within(drawer).getByRole('button', { name: '保存策略' }));

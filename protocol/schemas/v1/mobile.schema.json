@@ -246,7 +246,8 @@
               "read",
               "prompt",
               "approve",
-              "cancel"
+              "cancel",
+              "speech"
             ]
           },
           "description": "Effective user-policy scopes for this workspace when returned in a desktop access overview."
@@ -293,7 +294,8 @@
               "read",
               "prompt",
               "cancel",
-              "approve"
+              "approve",
+              "speech"
             ]
           }
         }
@@ -344,7 +346,8 @@
               "read",
               "prompt",
               "cancel",
-              "approve"
+              "approve",
+              "speech"
             ]
           }
         },
@@ -450,7 +453,8 @@
               "read",
               "prompt",
               "approve",
-              "cancel"
+              "cancel",
+              "speech"
             ]
           }
         },
@@ -590,6 +594,117 @@
       },
       "additionalProperties": false
     },
+    "MobileGeneratedExpertRef": {
+      "description": "One local AI-created expert selected for a single message. The Connector resolves the exact revision and builds the invocation command; clients never send a raw /dshc-expert-* command.",
+      "type": "object",
+      "required": [
+        "name",
+        "revision"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MobileGeneratedExpert": {
+      "description": "Display-safe local generated expert metadata. Role instructions and desktop paths are never returned.",
+      "type": "object",
+      "required": [
+        "name",
+        "displayName",
+        "description",
+        "profession",
+        "revision",
+        "command"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "profession": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "command": {
+          "type": "string",
+          "pattern": "^/dshc-expert-[a-z][a-z0-9]*(?:-[a-z0-9]+)*-[a-f0-9]{12}$",
+          "description": "Exact leading command for the current revision. Read-only display metadata; clients must not send it as free-form text."
+        }
+      },
+      "additionalProperties": false
+    },
+    "MobileGeneratedExpertListResponse": {
+      "type": "object",
+      "required": [
+        "experts",
+        "unavailableCount"
+      ],
+      "properties": {
+        "experts": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/MobileGeneratedExpert"
+          }
+        },
+        "unavailableCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 200
+        }
+      },
+      "additionalProperties": false
+    },
+    "MobileExpertRejection": {
+      "description": "Ephemeral explanation of the latest model-boundary rejection in this Session. Not a Session Log fact and never persisted by the Server.",
+      "type": "object",
+      "required": [
+        "reason",
+        "at"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "legacy",
+            "malformed",
+            "ambiguous",
+            "unavailable",
+            "not-injected"
+          ]
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "MobileMessage": {
       "type": "object",
       "required": [
@@ -717,6 +832,10 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "expertRejected": {
+          "$ref": "#/$defs/MobileExpertRejection",
+          "description": "Latest model-boundary expert rejection for this Session, when present. Transient; clients may dismiss locally."
         }
       },
       "additionalProperties": false
@@ -1159,12 +1278,32 @@
             "$ref": "#/$defs/MobilePromptAttachment"
           }
         },
+        "expert": {
+          "$ref": "#/$defs/MobileGeneratedExpertRef",
+          "description": "Optional local generated expert selection for this one message. Requires mode=queue; omission means the ordinary assistant."
+        },
         "timeoutMs": {
           "type": "integer",
           "minimum": 0,
           "maximum": 120000
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "expert"
+            ]
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "const": "queue"
+              }
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "MobileAttachmentUploadResult": {

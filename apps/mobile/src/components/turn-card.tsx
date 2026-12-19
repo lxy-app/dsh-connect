@@ -21,7 +21,7 @@ import {
   type TurnGroup,
   type TurnProcessGroup,
 } from '@shared/lib/turn-grouping';
-import type { MobileAttachment, MobileMessage, MobileMessageFeedback, MobileMessageFeedbackRating } from '@shared/types/mobile';
+import type { MobileAttachment, MobileMessage, MobileMessageFeedback, MobileMessageFeedbackRating, MobileSpeechTarget } from '@shared/types/mobile';
 
 /**
  * A turn has a passive status row, not a global fold. Process groups own their
@@ -32,6 +32,7 @@ export function TurnCard({
   running,
   now,
   playbackScope,
+  speechTarget,
   liveText = '',
   attachmentAuth = null,
   readAloudDisabled = false,
@@ -45,6 +46,7 @@ export function TurnCard({
   running: boolean;
   now: number;
   playbackScope: string;
+  speechTarget: Omit<MobileSpeechTarget, 'messageId'>;
   liveText?: string;
   attachmentAuth?: AttachmentAuth | null;
   readAloudDisabled?: boolean;
@@ -60,7 +62,7 @@ export function TurnCard({
   const finalText = group.final?.text ?? '';
   const preview = useMemo(() => markdownToPlainText(finalText), [finalText]);
   const playbackKey = `${playbackScope}:turn-${group.key}`;
-  const { hydrated, playback, speak, pauseSpeaking, resumeSpeaking, stopSpeaking } = useVoice();
+  const { hydrated, settings, playback, speak, pauseSpeaking, resumeSpeaking, stopSpeaking } = useVoice();
   const voiceAction = voiceControlAction(playback, playbackKey);
   const runVoice = async (): Promise<void> => {
     if (voiceAction === 'cancel' || voiceAction === 'stop') {
@@ -70,7 +72,10 @@ export function TurnCard({
     } else if (voiceAction === 'resume') {
       await resumeSpeaking();
     } else {
-      await speak(preview, { key: playbackKey });
+      const target = settings.ttsProvider === 'dsh' && group.final?.idPersistent === true
+        ? { ...speechTarget, messageId: group.final.id }
+        : undefined;
+      await speak(preview, { key: playbackKey, ...(target ? { target } : {}) });
     }
   };
 
@@ -195,7 +200,7 @@ export function TurnCard({
                 if (group.final?.idPersistent === true) onFeedback(group.final.id, rating);
               }}
               voiceAction={voiceAction}
-              voiceDisabled={!hydrated || readAloudDisabled}
+              voiceDisabled={!hydrated || readAloudDisabled || (settings.ttsProvider === 'dsh' && (running || group.final?.idPersistent !== true))}
               onVoice={runVoice}
               colors={theme}
               Icon={ChatIcon}

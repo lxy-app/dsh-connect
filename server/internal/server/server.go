@@ -24,6 +24,8 @@ type Server struct {
 	previewMu              sync.Mutex
 	previewJobs            map[string]*attachmentPreviewJob
 	mobileLoginRateLimiter *mobileLoginRateLimiter
+	speechMu               sync.Mutex
+	speechOperations       map[string]speechOperation
 	handler                http.Handler
 	closeOnce              sync.Once
 }
@@ -80,6 +82,7 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		previewCache:           attachmentPreviewCache{dir: config.AttachmentDir},
 		previewJobs:            make(map[string]*attachmentPreviewJob),
 		mobileLoginRateLimiter: newMobileLoginRateLimiter(),
+		speechOperations:       make(map[string]speechOperation),
 	}
 	s.interactions.SetEnabled(approvalPolicy.RemoteEnabled)
 	s.router = NewRouter(s)
@@ -116,6 +119,7 @@ func (s *Server) Store() *store.Store {
 
 func (s *Server) Close() {
 	s.closeOnce.Do(func() {
+		s.cancelSpeechOperations(func(speechOperation) bool { return true })
 		s.hub.CloseAll()
 		s.events.CloseAll()
 		if s.store != nil {

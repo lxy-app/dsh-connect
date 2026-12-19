@@ -382,6 +382,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.Status != nil && *request.Status == store.UserStatusDisabled {
+		s.cancelSpeechOperations(func(op speechOperation) bool { return op.UserID == userID })
 		s.events.CloseUser(userID)
 	}
 	s.recordAdminAudit(r, "admin.user.update", "success", "")
@@ -406,6 +407,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not delete user", true))
 		return
 	}
+	s.cancelSpeechOperations(func(op speechOperation) bool { return op.UserID == userID })
 	s.events.CloseUser(userID)
 	s.recordAdminAudit(r, "admin.user.delete", "success", "")
 	w.WriteHeader(http.StatusNoContent)
@@ -489,6 +491,7 @@ func (s *Server) handleAdminRevokeDevice(w http.ResponseWriter, r *http.Request)
 	if connection := s.hub.Get(deviceID); connection != nil {
 		connection.shutdown("device revoked by administrator")
 	}
+	s.cancelSpeechOperations(func(op speechOperation) bool { return op.DeviceID == deviceID })
 	s.events.CloseDevice(deviceID)
 	s.recordAdminAudit(r, "admin.device.revoke", "success", "")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
@@ -511,6 +514,7 @@ func (s *Server) handleAdminDeleteDevice(w http.ResponseWriter, r *http.Request)
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not delete device", true))
 		return
 	}
+	s.cancelSpeechOperations(func(op speechOperation) bool { return op.DeviceID == deviceID })
 	s.events.CloseDevice(deviceID)
 	s.recordAdminAudit(r, "admin.device.delete", "success", "")
 	w.WriteHeader(http.StatusNoContent)

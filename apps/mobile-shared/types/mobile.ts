@@ -176,6 +176,34 @@ export type MobileExpertDisplay = {
   status: 'ready' | 'updated' | 'unavailable';
 };
 
+/** One desktop-local AI-created expert shown in the mobile picker. */
+export type MobileGeneratedExpert = {
+  name: string;
+  displayName: string;
+  description: string;
+  profession: string;
+  revision: string;
+  /** Read-only display token; never send this as free-form prompt text. */
+  command: string;
+};
+
+export type MobileGeneratedExpertList = {
+  experts: MobileGeneratedExpert[];
+  unavailableCount: number;
+};
+
+/** Exact name and revision sent with one prompt; the Connector builds the command. */
+export type MobileGeneratedExpertSelection = {
+  name: string;
+  revision: string;
+};
+
+/** Ephemeral latest model-boundary rejection; not a Session Log fact. */
+export type MobileExpertRejection = {
+  reason: 'legacy' | 'malformed' | 'ambiguous' | 'unavailable' | 'not-injected';
+  at: number;
+};
+
 export type MobileMessage = {
   id: string;
   /** True only for a real persistent Host message.id, never a message-{seq} fallback. */
@@ -201,6 +229,64 @@ export type MobileMessage = {
 };
 
 export type MobileMessageFeedbackRating = 'positive' | 'negative';
+
+export type MobileSpeechState = 'ready' | 'preparing' | 'sign-in-required' | 'unavailable';
+
+export type MobileSpeechCatalog = {
+  asr: {
+    state: MobileSpeechState;
+    maxPcmBytes: number;
+    maxDurationSeconds: number;
+    providerId?: string;
+    providerName?: string;
+    providerLocation?: 'host-local' | 'cloud';
+    language?: string;
+  };
+  tts: {
+    state: MobileSpeechState;
+    voices?: string[];
+    voice?: string;
+    sampleRate?: number;
+  };
+};
+
+export type MobileSpeechScope = {
+  deviceId: string;
+  workspaceId: string;
+};
+
+export type MobileSpeechTarget = MobileSpeechScope & {
+  sessionId: string;
+  messageId: string;
+};
+
+export type MobileSpeechAsrStart = {
+  uploadId: string;
+  maxChunkBytes: number;
+  maxPcmBytes: number;
+  maxDurationSeconds: number;
+};
+
+export type MobileSpeechTranscript = {
+  uploadId: string;
+  text: string;
+  audioSeconds: number;
+  inferenceSeconds: number;
+};
+
+export type MobileSpeechPlaybackStart = {
+  playbackId: string;
+  sampleRate: number;
+  segmentCount: number;
+  dispatchBelowMs: number;
+  voice: string;
+};
+
+export type MobileSpeechPlaybackNext = {
+  frames: string[];
+  done: boolean;
+  segmentIndex: number;
+};
 
 export type MobileMessageFeedbackCategory =
   | 'task-result'
@@ -232,6 +318,7 @@ export type MobileTranscript = {
   active: boolean;
   turnEndSeq?: number;
   truncated?: boolean;
+  expertRejected?: MobileExpertRejection;
 };
 
 export type MobileModelSelection = {

@@ -83,7 +83,8 @@
         "read",
         "prompt",
         "approve",
-        "cancel"
+        "cancel",
+        "speech"
       ]
     },
     "Device": {

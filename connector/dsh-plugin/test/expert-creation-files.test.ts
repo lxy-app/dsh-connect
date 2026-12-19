@@ -49,6 +49,12 @@ test('Owner-confirmed creation writes isolated JSON and Markdown without overwri
   assert.deepEqual(await files.list(), [{ name: 'quality-mentor', displayName: '质量导师',
     description: '帮助审阅质量方案', profession: '质量顾问' }]);
   assert.deepEqual(await files.create(metadata, '# Role\nRespect the owner.'), saved);
+  const detail = await files.detail('quality-mentor');
+  assert.deepEqual(await files.inventory(), {
+    items: [{ name: 'quality-mentor', displayName: '质量导师', description: '帮助审阅质量方案',
+      profession: '质量顾问', revision: detail.revision }],
+    unavailable: [],
+  });
   await assert.rejects(() => files.create(metadata, '# changed'));
   assert.equal(await readFile(join(expert, 'agents', 'agent.md'), 'utf8'), '# Role\nRespect the owner.');
 });

@@ -473,12 +473,13 @@ func validMobileExpertDisplay(message protocol.MobileMessage) bool {
 }
 
 type connectorTranscript struct {
-	Messages   []protocol.MobileMessage `json:"messages"`
-	HasMore    bool                     `json:"hasMore"`
-	NextCursor string                   `json:"nextCursor,omitempty"`
-	Active     bool                     `json:"active"`
-	TurnEndSeq uint64                   `json:"turnEndSeq,omitempty"`
-	Truncated  bool                     `json:"truncated,omitempty"`
+	Messages       []protocol.MobileMessage        `json:"messages"`
+	HasMore        bool                            `json:"hasMore"`
+	NextCursor     string                          `json:"nextCursor,omitempty"`
+	Active         bool                            `json:"active"`
+	TurnEndSeq     uint64                          `json:"turnEndSeq,omitempty"`
+	Truncated      bool                            `json:"truncated,omitempty"`
+	ExpertRejected *protocol.MobileExpertRejection `json:"expertRejected,omitempty"`
 }
 
 // handleMobileSessionMessages returns a normalized transcript from the desktop.
@@ -539,21 +540,26 @@ func (s *Server) handleMobileSessionMessages(w http.ResponseWriter, r *http.Requ
 			transcript.Messages[index].Expert = nil
 		}
 	}
+	if transcript.ExpertRejected != nil && !validMobileExpertRejection(transcript.ExpertRejected) {
+		/* Optional transient explanation; invalid metadata never breaks the transcript. */
+		transcript.ExpertRejected = nil
+	}
 	// Learn every attachment the desktop declared, then overwrite the state with
 	// the Server-owned value so all phones agree on one attachment's fate.
 	if s.attachmentsEnabled() {
 		s.learnTranscriptAttachments(r.Context(), deviceID, workspaceID, sessionID, transcript.Messages)
 	}
 	writeJSON(w, http.StatusOK, protocol.MobileTranscriptResponse{
-		SessionID:   sessionID,
-		DeviceID:    deviceID,
-		WorkspaceID: workspaceID,
-		Messages:    transcript.Messages,
-		HasMore:     transcript.HasMore,
-		NextCursor:  transcript.NextCursor,
-		Active:      transcript.Active,
-		TurnEndSeq:  transcript.TurnEndSeq,
-		Truncated:   transcript.Truncated,
+		SessionID:      sessionID,
+		DeviceID:       deviceID,
+		WorkspaceID:    workspaceID,
+		Messages:       transcript.Messages,
+		HasMore:        transcript.HasMore,
+		NextCursor:     transcript.NextCursor,
+		Active:         transcript.Active,
+		TurnEndSeq:     transcript.TurnEndSeq,
+		Truncated:      transcript.Truncated,
+		ExpertRejected: transcript.ExpertRejected,
 	})
 }
 
@@ -787,6 +793,15 @@ func (s *Server) handleMobileSessionPrompt(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "text is limited to 64 KiB", false))
 		return
 	}
+	expert, expertError := parseMobileGeneratedExpert(request.Expert)
+	if expertError != nil {
+		writeAPIError(w, *expertError)
+		return
+	}
+	if expert != nil && (!validGeneratedExpertRef(*expert) || request.Mode != "queue") {
+		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "expert requires a valid name, revision and mode=queue", false))
+		return
+	}
 	actor, commandError := s.authorizeMobileSession(r, request.DeviceID, request.WorkspaceID, sessionID, "prompt")
 	if commandError != nil {
 		writeAPIError(w, *commandError)
@@ -808,10 +823,19 @@ func (s *Server) handleMobileSessionPrompt(w http.ResponseWriter, r *http.Reques
 		"content":        content,
 		"clientTimeZone": "UTC",
 	}
+	method := protocol.MethodSessionPrompt
+	if expert != nil {
+		params["workspaceId"] = request.WorkspaceID
+		params["expert"] = map[string]string{"name": expert.Name, "revision": expert.Revision}
+		method = protocol.MethodSessionGeneratedExpertPrompt
+	}
 	result, commandError := s.router.Execute(
-		r.Context(), protocol.MethodSessionPrompt, request.DeviceID, request.RequestID, params,
+		r.Context(), method, request.DeviceID, request.RequestID, params,
 		time.Duration(request.TimeoutMS)*time.Millisecond,
 	)
+	if expert != nil {
+		commandError = normalizeExpertConnectorError(commandError)
+	}
 	s.auditMobileSession(actor, r, "mobile.session.prompt", request.DeviceID, sessionID, request.RequestID, commandError)
 	if commandError != nil {
 		writeAPIError(w, *commandError)
@@ -943,6 +967,7 @@ func (s *Server) connectorUpdateGrants(ctx context.Context, deviceID string, par
 	if err != nil {
 		return protocol.Device{}, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not update desktop grants", true))
 	}
+	s.cancelSpeechOperations(func(op speechOperation) bool { return op.DeviceID == deviceID })
 	s.events.CloseDevice(deviceID)
 	s.audit(store.AuditEntry{OccurredAt: nowUTC(), Actor: "connector", Action: "pair.grants.update", DeviceID: deviceID, Result: "success"})
 	return updated.Device, nil
@@ -994,7 +1019,7 @@ func orderScopes(values []string) []string {
 	return result
 }
 
-var canonicalScopes = []string{"read", "prompt", "approve", "cancel"}
+var canonicalScopes = []string{"read", "prompt", "approve", "cancel", "speech"}
 
 func hasScope(scopes []string, scope string) bool {
 	for _, value := range scopes {

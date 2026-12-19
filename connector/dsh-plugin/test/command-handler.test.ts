@@ -45,6 +45,40 @@ test('routes Host calls with requestId and AbortSignal', async () => {
   });
 });
 
+test('routes generated expert directory and one-message prompt commands', async () => {
+  const transport = new FakeTransport();
+  const calls: string[] = [];
+  const handler = new CommandHandler({
+    transport,
+    host: {
+      async 'expert.generated.list'(params) {
+        calls.push(`list:${String(params.workspaceId)}`);
+        return { experts: [], unavailableCount: 0 };
+      },
+      async 'generated-expert.prompt'(params) {
+        calls.push(`prompt:${(params.expert as { name: string }).name}`);
+        return { accepted: true };
+      },
+    },
+  });
+  await handler.handle({
+    v: 1, type: 'command', requestId: 'req-expert-list',
+    method: 'expert.generated.list', params: { workspaceId: 'ws-1' },
+  });
+  await handler.handle({
+    v: 1, type: 'command', requestId: 'req-expert-prompt',
+    method: 'session.generated-expert.prompt',
+    params: {
+      sessionId: 's1', workspaceId: 'ws-1', mode: 'queue',
+      content: [{ type: 'text', text: '请审查' }],
+      expert: { name: 'code-reviewer', revision: 'a'.repeat(64) },
+    },
+  });
+  assert.deepEqual(calls, ['list:ws-1', 'prompt:code-reviewer']);
+  assert.equal(transport.sent[0]?.type, 'result');
+  assert.equal(transport.sent[1]?.type, 'result');
+});
+
 test('session.list records received, Host duration and result without private command or session data', async () => {
   const transport = new FakeTransport();
   const logs: string[] = [];

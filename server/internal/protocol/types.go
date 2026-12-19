@@ -26,22 +26,26 @@ const (
 )
 
 const (
-	MethodSessionList           = "session.list"
-	MethodSessionCreate         = "session.create"
-	MethodSessionPage           = "session.page"
-	MethodSessionTranscript     = "session.transcript"
-	MethodSessionPrompt         = "session.prompt"
-	MethodSessionModelCatalog   = "session.model.catalog"
-	MethodSessionModelSelect    = "session.model.select"
-	MethodSessionPresetGet      = "session.preset.get"
-	MethodSessionFollow         = "session.follow"
-	MethodSessionUnfollow       = "session.unfollow"
-	MethodSessionQueueList      = "session.queue.list"
-	MethodSessionQueueUpdate    = "session.queue.update"
-	MethodSessionFeedbackList   = "session.feedback.list"
-	MethodSessionFeedbackPut    = "session.feedback.put"
-	MethodSessionFeedbackDelete = "session.feedback.delete"
-	MethodSessionCancel         = "session.cancel"
+	MethodSessionList                  = "session.list"
+	MethodSessionCreate                = "session.create"
+	MethodSessionPage                  = "session.page"
+	MethodSessionTranscript            = "session.transcript"
+	MethodSessionPrompt                = "session.prompt"
+	MethodSessionModelCatalog          = "session.model.catalog"
+	MethodSessionModelSelect           = "session.model.select"
+	MethodSessionPresetGet             = "session.preset.get"
+	MethodSessionFollow                = "session.follow"
+	MethodSessionUnfollow              = "session.unfollow"
+	MethodSessionQueueList             = "session.queue.list"
+	MethodSessionQueueUpdate           = "session.queue.update"
+	MethodSessionFeedbackList          = "session.feedback.list"
+	MethodSessionFeedbackPut           = "session.feedback.put"
+	MethodSessionFeedbackDelete        = "session.feedback.delete"
+	MethodSessionCancel                = "session.cancel"
+	MethodSessionGeneratedExpertPrompt = "session.generated-expert.prompt"
+	// MethodExpertGeneratedList lists the desktop's local AI-created experts.
+	// It requires read scope and returns display-safe metadata only.
+	MethodExpertGeneratedList = "expert.generated.list"
 	// MethodSessionAttachmentFetch asks the Connector to re-read one declared
 	// file and upload its bytes to the Server attachment store. Bytes never
 	// travel back through this command.
@@ -418,6 +422,37 @@ type MobileExpertDisplay struct {
 	Status      string `json:"status"` // ready | updated | unavailable
 }
 
+// MobileGeneratedExpertRef selects one local generated expert for a single
+// prompt. The Connector builds the actual /dshc-expert-* command from the
+// exact content revision; clients never send the command as free-form text.
+type MobileGeneratedExpertRef struct {
+	Name     string `json:"name"`
+	Revision string `json:"revision"`
+}
+
+// MobileGeneratedExpert is display-safe local expert metadata. Role text and
+// desktop paths are never part of this DTO.
+type MobileGeneratedExpert struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+	Description string `json:"description"`
+	Profession  string `json:"profession"`
+	Revision    string `json:"revision"`
+	Command     string `json:"command"`
+}
+
+type MobileGeneratedExpertListResponse struct {
+	Experts          []MobileGeneratedExpert `json:"experts"`
+	UnavailableCount int                     `json:"unavailableCount"`
+}
+
+// MobileExpertRejection explains the latest model-boundary expert refusal in
+// one Session. It is transient Connector memory, not a Session Log fact.
+type MobileExpertRejection struct {
+	Reason string `json:"reason"`
+	At     int64  `json:"at"`
+}
+
 type MobileMessage struct {
 	ID string `json:"id"`
 	// IDPersistent is true only when ID is a real persisted Host message.id.
@@ -505,15 +540,16 @@ type MobileQueueCursor struct {
 }
 
 type MobileTranscriptResponse struct {
-	SessionID   string          `json:"sessionId"`
-	DeviceID    string          `json:"deviceId"`
-	WorkspaceID string          `json:"workspaceId"`
-	Messages    []MobileMessage `json:"messages"`
-	HasMore     bool            `json:"hasMore"`
-	NextCursor  string          `json:"nextCursor,omitempty"`
-	Active      bool            `json:"active"`
-	TurnEndSeq  uint64          `json:"turnEndSeq,omitempty"`
-	Truncated   bool            `json:"truncated,omitempty"`
+	SessionID      string                 `json:"sessionId"`
+	DeviceID       string                 `json:"deviceId"`
+	WorkspaceID    string                 `json:"workspaceId"`
+	Messages       []MobileMessage        `json:"messages"`
+	HasMore        bool                   `json:"hasMore"`
+	NextCursor     string                 `json:"nextCursor,omitempty"`
+	Active         bool                   `json:"active"`
+	TurnEndSeq     uint64                 `json:"turnEndSeq,omitempty"`
+	Truncated      bool                   `json:"truncated,omitempty"`
+	ExpertRejected *MobileExpertRejection `json:"expertRejected,omitempty"`
 }
 
 // ModelSelection is the stable Session model route. A nil reasoningEffort means
@@ -619,7 +655,11 @@ type MobilePromptRequest struct {
 	// verifies ownership before building the prompt content, so a phone can
 	// never reference bytes it did not upload.
 	Attachments []MobilePromptAttachment `json:"attachments,omitempty"`
-	TimeoutMS   int                      `json:"timeoutMs,omitempty"`
+	// Expert optionally selects one local AI-created expert for this message.
+	// Raw JSON distinguishes omission (ordinary prompt) from an explicit null,
+	// which strict decoding rejects instead of treating as a fallback.
+	Expert    json.RawMessage `json:"expert,omitempty"`
+	TimeoutMS int             `json:"timeoutMs,omitempty"`
 }
 
 // MobilePromptAttachment references one staged upload by its opaque id.

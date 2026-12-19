@@ -12,6 +12,8 @@ import type {
   MobileMessageFeedback,
   MobileMessageFeedbackCategory,
   MobileMessageFeedbackRating,
+  MobileGeneratedExpertList,
+  MobileGeneratedExpertSelection,
   MobileModelBadge,
   MobileModelCatalogFailure,
   MobileModelCatalogModel,
@@ -29,15 +31,24 @@ import type {
   MobileSessionPreset,
   MobileSessionResponse,
   MobileTranscript,
+  MobileSpeechAsrStart,
+  MobileSpeechCatalog,
+  MobileSpeechPlaybackNext,
+  MobileSpeechPlaybackStart,
+  MobileSpeechScope,
+  MobileSpeechTarget,
+  MobileSpeechTranscript,
   MobileUser,
   MobileWorkspaceList,
   MobileWorkspaceSummary,
   SessionExpert,
 } from '@shared/types/mobile';
+import { fromByteArray } from 'base64-js';
 
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
 import { readSessionExpert } from '@shared/lib/expert-wire';
 import { readMobileExpertDisplay } from '@shared/lib/expert-message';
+import { readGeneratedExpertList, readMobileExpertRejection } from '@shared/lib/generated-expert';
 import {
   normalizeMessageFeedbackNote,
   readMobileMessageFeedback,
@@ -203,6 +214,10 @@ export function describeMobileApiError(error: unknown): string {
       return '专家指令结果尚不确定，请保持原选择和内容按原请求重试，或到桌面核对。';
     case 'expert_unsupported_host':
       return '目标 DSH 或 Connector 不支持专家运行，请更新桌面组件。';
+    case 'expert_changed':
+      return '专家版本已变化或被删除，未发送；请重新选择专家。';
+    case 'expert_unavailable':
+      return '当前无法确认专家可用，未发送；请稍后重试或重新选择专家。';
     case 'unsupported_content':
       return '专家指令当前仅支持文本。请移除附件，或取消专家切换后使用普通指令。';
     case 'invalid_request':
@@ -211,6 +226,27 @@ export function describeMobileApiError(error: unknown): string {
       return 'Server 返回了无法识别的响应。';
     case 'payload_too_large':
       return '请求内容过大。';
+    case 'speech_unavailable':
+      return '桌面 DSH 语音能力未启用或当前 Provider 尚未就绪。';
+    case 'speech_sign_in_required':
+      return '桌面 DSH 尚未登录或未配置 API Key，请由桌面所有者处理。';
+    case 'speech_api_key_invalid':
+      return '桌面 DSH 的语音凭据不可用，请由桌面所有者检查配置。';
+    case 'speech_quota_exceeded':
+      return '桌面 DSH 语音额度不足，请改用其他语音服务或稍后重试。';
+    case 'speech_audio_too_large':
+      return '录音或音频响应超过桌面语音上限，请缩短录音后重试。';
+    case 'speech_upload_not_found':
+    case 'speech_playback_not_found':
+      return '语音操作已结束或桌面连接已重置，请重新开始。';
+    case 'speech_message_not_found':
+      return '这条回复已不能通过桌面 DSH 朗读。';
+    case 'speech_empty':
+      return '这条回复没有可朗读的内容。';
+    case 'speech_transcription_failed':
+      return '桌面 DSH 语音识别失败，请稍后重试。';
+    case 'speech_synthesis_failed':
+      return '桌面 DSH 语音播报失败，请稍后重试。';
     case 'internal_error':
       return 'Server 内部错误，请稍后重试。';
     default:
@@ -400,6 +436,22 @@ export async function getSessionExpert(
   return result;
 }
 
+export async function getMobileGeneratedExperts(
+  serverUrl: string,
+  accessToken: string,
+  input: { deviceId: string; workspaceId: string },
+): Promise<MobileGeneratedExpertList> {
+  const query = new URLSearchParams({ workspaceId: input.workspaceId });
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/devices/${encodeURIComponent(input.deviceId)}/generated-experts?${query.toString()}`,
+    { method: 'GET', accessToken },
+  );
+  const result = readGeneratedExpertList(payload);
+  if (!result) throw invalidResponse();
+  return result;
+}
+
 export async function getMobileWorkspaceModel(
   serverUrl: string,
   accessToken: string,
@@ -466,6 +518,8 @@ export async function promptMobileSession(
     mode?: 'queue' | 'steer';
     /** Ids staged by uploadMobileAttachment for this same Session. */
     attachmentIds?: readonly string[];
+    /** Optional local expert for this one message; the Connector builds the command. */
+    expert?: MobileGeneratedExpertSelection;
   },
 ): Promise<void> {
   await requestJSON(
@@ -483,6 +537,9 @@ export async function promptMobileSession(
         ...(input.attachmentIds === undefined || input.attachmentIds.length === 0
           ? {}
           : { attachments: input.attachmentIds.map((attachmentId) => ({ attachmentId })) }),
+        ...(input.expert === undefined
+          ? {}
+          : { expert: { name: input.expert.name, revision: input.expert.revision } }),
       },
     },
   );
@@ -635,6 +692,94 @@ export async function cancelMobileSession(
   );
 }
 
+export async function getMobileSpeechCatalog(serverUrl: string, accessToken: string, scope: MobileSpeechScope): Promise<MobileSpeechCatalog> {
+  const query = new URLSearchParams({ workspaceId: scope.workspaceId });
+  const result = await requestJSON(serverUrl, `/v1/mobile/devices/${encodeURIComponent(scope.deviceId)}/speech/catalog?${query}`, { method: 'GET', accessToken });
+  if (!isRecord(result) || !isRecord(result.asr) || !isRecord(result.tts)) throw invalidResponse();
+  const state = (value: unknown) => {
+    if (value !== 'ready' && value !== 'preparing' && value !== 'sign-in-required' && value !== 'unavailable') throw invalidResponse();
+    return value;
+  };
+  return {
+    asr: {
+      state: state(result.asr.state),
+      maxPcmBytes: requiredNonnegativeNumber(result.asr.maxPcmBytes),
+      maxDurationSeconds: requiredNonnegativeNumber(result.asr.maxDurationSeconds),
+      ...(optionalString(result.asr.providerId) ? { providerId: optionalString(result.asr.providerId) } : {}),
+      ...(optionalString(result.asr.providerName) ? { providerName: optionalString(result.asr.providerName) } : {}),
+      ...(result.asr.providerLocation === 'host-local' || result.asr.providerLocation === 'cloud' ? { providerLocation: result.asr.providerLocation } : {}),
+      ...(optionalString(result.asr.language) ? { language: optionalString(result.asr.language) } : {}),
+    },
+    tts: {
+      state: state(result.tts.state),
+      ...(Array.isArray(result.tts.voices) ? { voices: parseStringArray(result.tts.voices) } : {}),
+      ...(optionalString(result.tts.voice) ? { voice: optionalString(result.tts.voice) } : {}),
+      ...(typeof result.tts.sampleRate === 'number' ? { sampleRate: requiredNonnegativeNumber(result.tts.sampleRate) } : {}),
+    },
+  } as MobileSpeechCatalog;
+}
+
+export async function startMobileSpeechAsr(serverUrl: string, accessToken: string, scope: MobileSpeechScope, input: { requestId: string; language?: string; signal?: AbortSignal }): Promise<MobileSpeechAsrStart> {
+  const result = await requestJSON(serverUrl, '/v1/mobile/speech/asr/start', {
+    method: 'POST', accessToken, body: { ...scope, requestId: input.requestId, ...(input.language ? { language: input.language } : {}) }, signal: input.signal,
+  });
+  if (!isRecord(result) || requiredNonnegativeNumber(result.maxChunkBytes) < 1) throw invalidResponse();
+  return {
+    uploadId: requiredString(result.uploadId),
+    maxChunkBytes: requiredNonnegativeNumber(result.maxChunkBytes),
+    maxPcmBytes: requiredNonnegativeNumber(result.maxPcmBytes),
+    maxDurationSeconds: requiredNonnegativeNumber(result.maxDurationSeconds),
+  };
+}
+
+export async function uploadMobileSpeechAsrChunk(serverUrl: string, accessToken: string, scope: MobileSpeechScope & { uploadId: string; seq: number }, pcm: Uint8Array, signal?: AbortSignal): Promise<void> {
+  const result = await requestJSON(serverUrl, '/v1/mobile/speech/asr/chunk', {
+    method: 'POST', accessToken, body: { ...scope, audioBase64: fromByteArray(pcm) }, signal,
+  });
+  if (!isRecord(result) || result.accepted !== true || result.nextSeq !== scope.seq + 1) throw invalidResponse();
+}
+
+export async function finishMobileSpeechAsr(serverUrl: string, accessToken: string, scope: MobileSpeechScope & { uploadId: string; requestId: string }, signal?: AbortSignal): Promise<MobileSpeechTranscript> {
+  const result = await requestJSON(serverUrl, '/v1/mobile/speech/asr/finish', { method: 'POST', accessToken, body: scope, timeoutMs: 125_000, signal });
+  if (!isRecord(result)) throw invalidResponse();
+  return {
+    uploadId: requiredString(result.uploadId),
+    text: typeof result.text === 'string' ? result.text : '',
+    audioSeconds: requiredNonnegativeNumber(result.audioSeconds),
+    inferenceSeconds: requiredNonnegativeNumber(result.inferenceSeconds),
+  };
+}
+
+export async function cancelMobileSpeechAsr(serverUrl: string, accessToken: string, scope: MobileSpeechScope & { uploadId: string }, signal?: AbortSignal): Promise<void> {
+  await requestJSON(serverUrl, '/v1/mobile/speech/asr/cancel', { method: 'POST', accessToken, body: scope, signal });
+}
+
+export async function startMobileSpeechPlayback(serverUrl: string, accessToken: string, target: MobileSpeechTarget & { requestId: string }, signal?: AbortSignal): Promise<MobileSpeechPlaybackStart> {
+  const result = await requestJSON(serverUrl, '/v1/mobile/speech/tts/start', { method: 'POST', accessToken, body: target, timeoutMs: 125_000, signal });
+  if (!isRecord(result)) throw invalidResponse();
+  return {
+    playbackId: requiredString(result.playbackId),
+    sampleRate: requiredNonnegativeNumber(result.sampleRate),
+    segmentCount: requiredNonnegativeNumber(result.segmentCount),
+    dispatchBelowMs: requiredNonnegativeNumber(result.dispatchBelowMs),
+    voice: requiredString(result.voice),
+  };
+}
+
+export async function nextMobileSpeechPlayback(serverUrl: string, accessToken: string, scope: MobileSpeechScope & { playbackId: string; requestId: string }, signal?: AbortSignal): Promise<MobileSpeechPlaybackNext> {
+  const result = await requestJSON(serverUrl, '/v1/mobile/speech/tts/next', { method: 'POST', accessToken, body: { ...scope, maxFrames: 1 }, timeoutMs: 125_000, signal });
+  if (!isRecord(result) || !Array.isArray(result.frames) || result.frames.length > 1) throw invalidResponse();
+  return {
+    frames: result.frames.map((frame) => requiredString(frame)),
+    done: result.done === true,
+    segmentIndex: requiredNonnegativeNumber(result.segmentIndex),
+  };
+}
+
+export async function stopMobileSpeechPlayback(serverUrl: string, accessToken: string, scope: MobileSpeechScope & { playbackId: string }, signal?: AbortSignal): Promise<void> {
+  await requestJSON(serverUrl, '/v1/mobile/speech/tts/stop', { method: 'POST', accessToken, body: scope, signal });
+}
+
 export function createRequestId(prefix = 'mreq'): string {
   const random = Math.random().toString(36).slice(2, 10);
   return `${prefix}_${Date.now().toString(36)}_${random}`;
@@ -658,6 +803,7 @@ type RequestOptions = {
   body?: unknown;
   accessToken?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 };
 
 type RawRequestOptions = {
@@ -709,6 +855,9 @@ async function requestRaw(baseUrl: string, path: string, options: RawRequestOpti
 async function request(baseUrl: string, path: string, options: RequestOptions): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? API_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  if (options.signal?.aborted) controller.abort();
+  options.signal?.addEventListener('abort', abort, { once: true });
   let response: Response;
   try {
     response = await fetch(`${normalizeServerUrl(baseUrl)}${path}`, {
@@ -733,6 +882,7 @@ async function request(baseUrl: string, path: string, options: RequestOptions): 
     );
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
   }
 
   if (response.ok) {
@@ -740,6 +890,11 @@ async function request(baseUrl: string, path: string, options: RequestOptions): 
   }
 
   throw await responseError(response);
+}
+
+function requiredNonnegativeNumber(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw invalidResponse();
+  return value;
 }
 
 /** Maps one non-OK response onto the App's error type. */
@@ -1076,6 +1231,7 @@ function parseWarning(value: unknown) {
 
 function parseTranscript(value: unknown): MobileTranscript {
   if (!isRecord(value) || !Array.isArray(value.messages)) throw invalidResponse();
+  const expertRejected = readMobileExpertRejection(value.expertRejected);
   return {
     sessionId: requiredString(value.sessionId),
     deviceId: requiredString(value.deviceId),
@@ -1086,6 +1242,7 @@ function parseTranscript(value: unknown): MobileTranscript {
     active: value.active === true,
     ...(typeof value.turnEndSeq === 'number' && Number.isSafeInteger(value.turnEndSeq) && value.turnEndSeq > 0 ? { turnEndSeq: value.turnEndSeq } : {}),
     ...(value.truncated === true ? { truncated: true } : {}),
+    ...(expertRejected ? { expertRejected } : {}),
   };
 }
 

@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActionButton } from '@/components/action-button';
 import { AdaptivePage } from '@/components/adaptive-page';
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
+import { GeneratedExpertButton, GeneratedExpertChip, GeneratedExpertSheet } from '@shared/components/generated-expert-picker';
 import { ChatIcon } from '@/components/chat-icon';
 import { EmptyState } from '@/components/empty-state';
 import { ModelSheet } from '@/features/session/model-sheet';
@@ -35,6 +36,7 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileAccessOverview,
+  getMobileGeneratedExperts,
   promptMobileSession,
   selectMobileSessionModel,
   uploadMobileAttachment,
@@ -43,9 +45,15 @@ import { AgentPresetPicker } from '@shared/components/agent-preset-picker';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
 import { useResponsiveLayout } from '@shared/hooks/use-responsive-layout';
 import { useWorkspaceOrder } from '@shared/hooks/use-workspace-order';
+import { useGeneratedExperts } from '@shared/hooks/use-generated-experts';
 import { orderWorkspaces } from '@shared/lib/workspace-order';
 import { appendNewSessionTranscript, newSessionTitle, submitNewSessionDraft } from '@shared/lib/new-session-submit';
 import { modelLabel, sameModelSelection } from '@shared/lib/session-model';
+import {
+  generatedExpertBodyError,
+  generatedExpertSelectionKey,
+  isDefiniteGeneratedExpertError,
+} from '@shared/lib/generated-expert';
 import {
   admitAttachment,
   canSubmitPrompt,
@@ -58,6 +66,7 @@ import type {
   MobileAccessOverview,
   MobileAgentPreset,
   MobileDesktopAccess,
+  MobileGeneratedExpert,
   MobileModelSelection,
   MobileSession,
   MobileSessionCreateResult,
@@ -75,6 +84,7 @@ type CreateAttempt = {
   modelRequestId: string | null;
   createRequestId: string;
   promptRequestId: string;
+  expert: MobileGeneratedExpert | null;
 };
 
 export function NewSessionScreen() {
@@ -96,6 +106,12 @@ export function NewSessionScreen() {
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const [expertSheetOpen, setExpertSheetOpen] = useState(false);
+  const [expertSelectionState, setExpertSelectionState] = useState<{
+    deviceId: string | null;
+    expert: MobileGeneratedExpert | null;
+  }>({ deviceId: null, expert: null });
+  const [expertReselectionAllowed, setExpertReselectionAllowed] = useState(false);
   const [modelSelected, setModelSelected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -105,13 +121,11 @@ export function NewSessionScreen() {
   const [created, setCreated] = useState<MobileSessionCreateResult | null>(null);
   const attemptRef = useRef<CreateAttempt | null>(null);
   const creatingRef = useRef(false);
+  const promptInvokedRef = useRef(false);
   const onVoiceTranscript = useCallback((text: string) => {
     setPrompt((current) => appendNewSessionTranscript(current, text));
     setPromptError(null);
   }, []);
-  const voice = useVoiceTranscription(onVoiceTranscript);
-  const { voiceTouchStartY: voiceTouchStartYRef, voiceCancelArmedRef } = voice;
-
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -154,7 +168,9 @@ export function NewSessionScreen() {
       ? lastSession.workspaceId
       : undefined);
   const workspace = workspaces.find((item) => item.id === requestedWorkspaceId) ?? authorizedWorkspaces[0];
-  const locked = attemptStarted || creating;
+  const voice = useVoiceTranscription(onVoiceTranscript, desktop?.deviceId && workspace?.id ? { deviceId: desktop.deviceId, workspaceId: workspace.id } : undefined);
+  const { voiceTouchStartY: voiceTouchStartYRef, voiceCancelArmedRef } = voice;
+  const locked = attemptStarted || creating || voice.voiceActive;
   const {
     catalog: modelCatalog,
     selection: modelSelection,
@@ -164,10 +180,57 @@ export function NewSessionScreen() {
     refresh: refreshModel,
     selectModel: selectDraftModel,
   } = useNewSessionModel(desktop?.deviceId, workspace?.id);
+  const expertTarget = desktop?.deviceId && workspace?.id
+    ? `${desktop.deviceId}\u0000${workspace.id}`
+    : null;
+  const expertDeviceId = desktop?.deviceId;
+  const expertWorkspaceId = workspace?.id;
+  const selectedExpert = expertSelectionState.deviceId === (expertDeviceId ?? null)
+    ? expertSelectionState.expert
+    : null;
+  const setSelectedExpert = (expert: MobileGeneratedExpert | null) => {
+    setExpertSelectionState({ deviceId: expertDeviceId ?? null, expert });
+  };
+  const loadGeneratedExperts = () => {
+    if (!expertDeviceId || !expertWorkspaceId) {
+      return Promise.reject(new Error('expert target is not selected'));
+    }
+    return authorized((serverUrl, token) => getMobileGeneratedExperts(serverUrl, token, {
+      deviceId: expertDeviceId,
+      workspaceId: expertWorkspaceId,
+    }));
+  };
+  const {
+    data: generatedExperts,
+    loading: generatedExpertsLoading,
+    refreshing: generatedExpertsRefreshing,
+    error: generatedExpertsError,
+    refresh: refreshGeneratedExperts,
+  } = useGeneratedExperts({
+    targetKey: expertTarget,
+    load: expertTarget ? loadGeneratedExperts : null,
+    describeError: describeMobileApiError,
+  });
   const openModelSheet = useCallback(() => {
     setModelSheetOpen(true);
     void refreshModel();
   }, [refreshModel]);
+  const openExpertSheet = useCallback(() => {
+    setExpertSheetOpen(true);
+    void refreshGeneratedExperts();
+  }, [refreshGeneratedExperts]);
+  const expertSelectionLocked = locked && !expertReselectionAllowed;
+  const expertDisabledReason = creating
+    ? '正在创建会话…'
+    : expertSelectionLocked ? '创建与发送进行中，专家已锁定' : null;
+  const chooseExpert = (expert: MobileGeneratedExpert | null) => {
+    if (expertSelectionLocked) return;
+    setSelectedExpert(expert);
+    const attempt = attemptRef.current;
+    if (attempt && expertReselectionAllowed) {
+      attemptRef.current = { ...attempt, expert, promptRequestId: createRequestId('mpr') };
+    }
+  };
 
   const selectDevice = (next: MobileDesktopAccess) => {
     if (locked) return;
@@ -265,6 +328,13 @@ export function NewSessionScreen() {
       setPromptError('请输入首条指令、添加附件，或使用语音输入。');
       return;
     }
+    if (selectedExpert) {
+      const bodyError = generatedExpertBodyError(text);
+      if (bodyError) {
+        setPromptError(bodyError);
+        return;
+      }
+    }
     if (!desktop?.online || !workspace || creating) return;
 
     const currentAttempt = attemptRef.current;
@@ -274,6 +344,7 @@ export function NewSessionScreen() {
       || currentAttempt.text !== text
       || currentAttempt.agentPreset !== agentPreset
       || !sameModelSelection(currentAttempt.modelSelection, modelSelection)
+      || generatedExpertSelectionKey(currentAttempt.expert) !== generatedExpertSelectionKey(selectedExpert)
     )) {
       setError('本次创建参数已变化。请返回后重新进入本页，避免重复创建或发送。');
       return;
@@ -288,10 +359,13 @@ export function NewSessionScreen() {
       modelRequestId: modelSelection ? createRequestId('mmod') : null,
       createRequestId: createRequestId('mcr'),
       promptRequestId: createRequestId('mpr'),
+      expert: selectedExpert,
     };
     attemptRef.current = attempt;
     creatingRef.current = true;
+    promptInvokedRef.current = false;
     setAttemptStarted(true);
+    setExpertReselectionAllowed(false);
     setCreating(true);
     setError(null);
     setPromptError(null);
@@ -311,7 +385,9 @@ export function NewSessionScreen() {
             ...(attempt.agentPreset === undefined ? {} : { agentPreset: attempt.agentPreset }),
           }),
         ),
-        onCreated: setCreated,
+        onCreated: (value) => {
+          setCreated(value);
+        },
         selectModel: async (sessionId) => {
           const selection = attempt.modelSelection;
           const requestId = attempt.modelRequestId;
@@ -335,15 +411,19 @@ export function NewSessionScreen() {
           attempt.attachments = [...staged];
           setAttachments([...staged]);
         },
-        prompt: (sessionId, stagedIds) => authorized((serverUrl, token) =>
-          promptMobileSession(serverUrl, token, sessionId, {
-            requestId: attempt.promptRequestId,
-            deviceId: attempt.deviceId,
-            workspaceId: attempt.workspaceId,
-            text: attempt.text,
-            ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
-          }),
-        ),
+        prompt: (sessionId, stagedIds) => {
+          promptInvokedRef.current = true;
+          return authorized((serverUrl, token) =>
+            promptMobileSession(serverUrl, token, sessionId, {
+              requestId: attempt.promptRequestId,
+              deviceId: attempt.deviceId,
+              workspaceId: attempt.workspaceId,
+              text: attempt.text,
+              ...(stagedIds.length > 0 ? { attachmentIds: stagedIds } : {}),
+              ...(attempt.expert ? { expert: attempt.expert } : {}),
+            }),
+          );
+        },
       });
       setCreated(result.created);
       setModelSelected(result.modelSelected);
@@ -379,7 +459,19 @@ export function NewSessionScreen() {
         },
       });
     } catch (cause) {
-      setError(describeMobileApiError(cause));
+      const failedPrompt = attemptRef.current;
+      if (promptInvokedRef.current && failedPrompt?.expert && isDefiniteGeneratedExpertError(cause)) {
+        attemptRef.current = {
+          ...failedPrompt,
+          expert: null,
+          promptRequestId: createRequestId('mpr'),
+        };
+        setSelectedExpert(null);
+        setExpertReselectionAllowed(true);
+        setError('专家已变化或当前桌面暂不能使用专家，首条指令未发送；会话已保留。可重新选择专家，或确认移除专家后按普通助手重试。');
+      } else {
+        setError(describeMobileApiError(cause));
+      }
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -446,8 +538,20 @@ export function NewSessionScreen() {
                 <Text style={[styles.bannerText, { color: theme.warning }]}>{error}</Text>
                 {attemptStarted ? (
                   <Text style={[styles.bannerHint, { color: theme.warning }]}>
-                    {created ? '会话已创建，首条指令尚未确认发送。' : '创建结果尚未确认。'}请保持当前内容并重试，系统会沿用原请求标识避免重复提交。
+                    {expertReselectionAllowed
+                      ? '会话已创建。请重新选择专家，或确认不使用专家后重试；文本、附件和模型保持不变。'
+                      : `${created ? '会话已创建，首条指令尚未确认发送。' : '创建结果尚未确认。'}请保持当前内容并重试，系统会沿用原请求标识避免重复提交。`}
                   </Text>
+                ) : null}
+                {expertReselectionAllowed ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="重新选择专家"
+                    onPress={openExpertSheet}
+                    style={[styles.bannerAction, { borderColor: theme.warning }]}
+                  >
+                    <Text style={[styles.bannerActionText, { color: theme.warning }]}>重新选择专家</Text>
+                  </Pressable>
                 ) : null}
               </View>
             ) : null}
@@ -547,6 +651,25 @@ export function NewSessionScreen() {
                 </View>
               ) : null}
               {voice.voiceActive ? null : (
+                <View style={styles.promptChipRow}>
+                  {selectedExpert ? (
+                    <GeneratedExpertChip
+                      label={`专家 · ${selectedExpert.displayName}`}
+                      disabled={expertSelectionLocked || creating}
+                      colors={theme}
+                      onPress={openExpertSheet}
+                      onRemove={() => chooseExpert(null)}
+                    />
+                  ) : (
+                    <GeneratedExpertButton
+                      disabled={expertSelectionLocked || creating}
+                      colors={theme}
+                      onPress={openExpertSheet}
+                    />
+                  )}
+                </View>
+              )}
+              {voice.voiceActive ? null : (
                 <AttachmentDraftBar
                   attachments={attachments}
                   disabled={creating || uploadingAttachments}
@@ -641,7 +764,13 @@ export function NewSessionScreen() {
             <Text style={[styles.promptHint, { color: promptError ? theme.danger : theme.textSecondary }]}>
               {promptError ?? '建议写清任务目标、范围和验收标准。'}
             </Text>
-            {locked ? <Text style={[styles.lockedHint, { color: theme.textSecondary }]}>为避免重复提交，本次设备、工作区、模式、模型、首条指令和附件已锁定；失败附件仍可单独重试。</Text> : null}
+            {locked ? (
+              <Text style={[styles.lockedHint, { color: theme.textSecondary }]}>
+                {expertReselectionAllowed
+                  ? '设备、工作区、模式、模型、首条指令和附件已锁定，专家可在重新选择后重试。'
+                  : '为避免重复提交，本次设备、工作区、模式、模型、专家、首条指令和附件已锁定；失败附件仍可单独重试。'}
+              </Text>
+            ) : null}
             <Text style={[styles.security, { color: theme.textSecondary }]}>仅使用已授权工作区，桌面审批策略保持不变。</Text>
           </ScrollView>
 
@@ -672,6 +801,10 @@ export function NewSessionScreen() {
           setMoreOptionsOpen(false);
           openModelSheet();
         }}
+        onOpenExpert={openExpertSheet}
+        expertLabel={selectedExpert?.displayName ?? null}
+        expertDisabled={expertSelectionLocked || creating}
+        expertDisabledReason={expertDisabledReason}
       />
       <ModelSheet
         visible={modelSheetOpen}
@@ -684,6 +817,20 @@ export function NewSessionScreen() {
         onClose={() => setModelSheetOpen(false)}
         onRefresh={refreshModel}
         onSelect={selectDraftModel}
+      />
+      <GeneratedExpertSheet
+        visible={expertSheetOpen}
+        data={generatedExperts}
+        loading={generatedExpertsLoading}
+        refreshing={generatedExpertsRefreshing}
+        error={generatedExpertsError}
+        selected={selectedExpert}
+        disabled={expertSelectionLocked || creating}
+        bottomInset={insets.bottom}
+        colors={theme}
+        onClose={() => setExpertSheetOpen(false)}
+        onRefresh={() => { void refreshGeneratedExperts(); }}
+        onSelect={chooseExpert}
       />
       </KeyboardAvoidingView>
     </AdaptivePage>
@@ -704,6 +851,8 @@ const styles = StyleSheet.create({
   banner: { borderWidth: 1, borderRadius: 12, padding: 11, marginBottom: 14, gap: 5 },
   bannerText: { fontSize: Typography.body, lineHeight: 20, fontWeight: '600' },
   bannerHint: { fontSize: Typography.secondary, lineHeight: 20 },
+  bannerAction: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 5, marginTop: 2 },
+  bannerActionText: { fontSize: Typography.secondary, lineHeight: 19, fontWeight: '700' },
   hero: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 16, padding: 14 },
   heroIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   heroIconText: { fontSize: 23, lineHeight: 26 },
@@ -727,6 +876,7 @@ const styles = StyleSheet.create({
   promptLabel: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
   characterCount: { fontSize: Typography.caption, lineHeight: 18, marginBottom: 8 },
   promptCard: { position: 'relative', borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
+  promptChipRow: { paddingHorizontal: 10, paddingTop: 8 },
   promptComposerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 7, paddingVertical: 6 },
   promptInput: { flex: 1, minHeight: 112, maxHeight: 220, paddingHorizontal: 4, paddingVertical: 8, fontSize: Typography.reading, lineHeight: 24 },
   voiceSwitch: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },

@@ -17,6 +17,10 @@ export function MoreOptionsSheet({
   onPickAttachments,
   onClose,
   onOpenModel,
+  onOpenExpert,
+  expertLabel,
+  expertDisabled,
+  expertDisabledReason,
   attachmentPurpose = 'current',
 }: {
   visible: boolean;
@@ -27,14 +31,18 @@ export function MoreOptionsSheet({
   onPickAttachments: (source: AttachmentSource) => void;
   onClose: () => void;
   onOpenModel?: () => void;
+  onOpenExpert?: () => void;
+  expertLabel?: string | null;
+  expertDisabled?: boolean;
+  expertDisabledReason?: string | null;
   attachmentPurpose?: 'current' | 'first';
 }) {
   const theme = useAppTheme();
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
-  const modelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sheetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
-    if (modelTimer.current !== null) clearTimeout(modelTimer.current);
+    if (sheetTimer.current !== null) clearTimeout(sheetTimer.current);
   }, []);
   const diverged = catalog !== null && !sameModelSelection(catalog.effective, catalog.default);
   const pickersDisabled = attachmentSlots <= 0;
@@ -80,11 +88,11 @@ export function MoreOptionsSheet({
               accessibilityRole="button"
               accessibilityLabel="选择会话模型"
               onPress={() => {
-                if (modelTimer.current !== null) return;
+                if (sheetTimer.current !== null) return;
                 onClose();
                 // RNOH must finish dismissing the current native Modal before presenting ModelSheet.
-                modelTimer.current = setTimeout(() => {
-                  modelTimer.current = null;
+                sheetTimer.current = setTimeout(() => {
+                  sheetTimer.current = null;
                   onOpenModel?.();
                 }, 250);
               }}
@@ -100,6 +108,40 @@ export function MoreOptionsSheet({
                 </View>
               </View>
               {refreshing ? <ActivityIndicator color={theme.accent} size="small" /> : <Text style={[styles.chevron, { color: theme.textSecondary }]}>›</Text>}
+            </Pressable>
+          ) : null}
+          {onOpenExpert ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="选择专家"
+              accessibilityState={{ disabled: expertDisabled === true }}
+              disabled={expertDisabled === true}
+              onPress={() => {
+                if (sheetTimer.current !== null) return;
+                onClose();
+                // RNOH must finish dismissing the current native Modal before presenting the expert sheet.
+                sheetTimer.current = setTimeout(() => {
+                  sheetTimer.current = null;
+                  onOpenExpert?.();
+                }, 250);
+              }}
+              style={({ pressed }) => [
+                styles.modelAction,
+                {
+                  backgroundColor: pressed && expertDisabled !== true ? theme.surfaceMuted : 'transparent',
+                  opacity: expertDisabled === true ? 0.45 : 1,
+                },
+              ]}
+            >
+              <View style={styles.actionCopy}>
+                <Text style={[styles.actionTitle, { color: theme.text }]}>选择专家</Text>
+                <Text numberOfLines={1} style={[styles.currentModel, { color: theme.textSecondary }]}>
+                  {expertDisabled === true
+                    ? expertDisabledReason ?? (expertLabel ? `专家 · ${expertLabel}（当前不可更换）` : '当前不可选择专家')
+                    : expertLabel ? `专家 · ${expertLabel}` : '为当前消息选择本机专家'}
+                </Text>
+              </View>
+              <Text style={[styles.chevron, { color: theme.textSecondary }]}>›</Text>
             </Pressable>
           ) : null}
         </View>

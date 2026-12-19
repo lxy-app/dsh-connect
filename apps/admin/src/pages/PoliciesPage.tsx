@@ -25,7 +25,7 @@ import { formatDateTime } from '../utils/format';
 
 const { Title, Text } = Typography;
 
-const SCOPE_OPTIONS = ['read', 'prompt', 'cancel', 'approve'];
+const SCOPE_OPTIONS = ['read', 'prompt', 'cancel', 'approve', 'speech'];
 
 interface DraftRule extends AccessPolicyRule {
   key: string;

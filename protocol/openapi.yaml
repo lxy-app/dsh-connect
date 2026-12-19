@@ -1454,6 +1454,45 @@ paths:
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/devices/{deviceId}/generated-experts:
+    get:
+      tags: [mobileAccess]
+      operationId: listMobileGeneratedExperts
+      summary: List the desktop's local AI-created experts for one authorized workspace
+      description: |
+        Requires an effective user-policy `read` scope for the device and workspace.
+        Server relays `expert.generated.list`; the Connector re-checks its own
+        workspace grant and reads only complete local expert entries. The response
+        contains display metadata, the exact content revision and the read-only
+        invocation command; role instructions and desktop paths are never returned.
+        The Server does not cache or persist this directory. New experts are not
+        listed through the retired legacy `/experts` route.
+      security: [{mobileBearer: []}]
+      parameters:
+        - {name: deviceId, in: path, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      responses:
+        "200":
+          description: Current complete local experts and the count of unreadable entries.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileGeneratedExpertListResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: The Connector or Host cannot currently run local experts (`expert_unavailable`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "502":
+          description: The Connector is too old to list local experts (`method_not_supported`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/devices/{deviceId}/experts:
     get:
       tags: [mobileAccess]
@@ -1665,7 +1704,15 @@ paths:
       tags: [mobileAccess]
       operationId: promptMobileSession
       summary: Send a queued prompt from the phone
-      description: Requires an effective user-policy `prompt` scope. Server keeps prompt idempotency by requestId.
+      description: |
+        Requires an effective user-policy `prompt` scope. Server keeps prompt
+        idempotency by requestId. The optional `expert` object selects one local
+        AI-created expert for this message only and requires `mode=queue`. The
+        Connector re-checks the exact revision and availability before preparing
+        the Host prompt and constructs the `/dshc-expert-*` command itself; the
+        phone and Server never send that command as free-form text. A changed or
+        unavailable expert fails with `expert_changed` or `expert_unavailable`
+        (HTTP 409) without a fallback to the ordinary assistant.
       security:
         - mobileBearer: []
       parameters:
@@ -1685,7 +1732,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "409":
-          description: requestId was reused with different content.
+          description: requestId was reused with different content, or the selected expert is no longer current or available.
           content:
             application/json:
               schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
@@ -1779,6 +1826,289 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/devices/{deviceId}/speech/catalog:
+    get:
+      tags: [mobileAccess]
+      operationId: getMobileSpeechCatalog
+      summary: Read native ASR and read-aloud capabilities for a desktop
+      description: |
+        Requires an effective user-policy and desktop `speech` scope for the device
+        and workspace. Relays the unary `speech.catalog` command without starting
+        recognition or synthesis. Capability states distinguish preparing,
+        sign-in-required and unavailable services; login alone grants no access.
+      security:
+        - mobileBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/AdminDeviceId"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+      responses:
+        "200":
+          description: Current Host-native speech capabilities and limits.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechCatalogResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/speech/asr/start:
+    post:
+      tags: [mobileAccess]
+      operationId: startMobileSpeechASR
+      summary: Start an owner-bound native speech upload
+      description: |
+        Requires an effective user-policy and desktop `speech` scope. Creates an
+        in-memory Connector upload through `speech.asr.start`; no audio is included
+        in this request. `requestId` identifies this unary command for an identical
+        retry and is not a durable Server idempotency record. The response limits
+        govern all subsequent chunks.
+      security:
+        - mobileBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRStartRequest}
+      responses:
+        "200":
+          description: Owner-bound upload identity and Host recording limits.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRStartResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: The requestId was reused with different input or the upload state conflicts.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: The desktop already has too many active speech uploads.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/speech/asr/chunk:
+    post:
+      tags: [mobileAccess]
+      operationId: chunkMobileSpeechASR
+      summary: Append one bounded raw PCM chunk to a speech upload
+      description: |
+        Requires an effective user-policy and desktop `speech` scope and ownership
+        of the upload. `audioBase64` is canonical base64 of headerless little-endian
+        PCM16 at 16 kHz, mono, with whole samples and at most 16 KiB decoded bytes;
+        it is not WAV/RIFF. `seq` starts at zero and increases by one. Repeating a
+        sequence with identical audio is idempotent; reusing it with different
+        audio conflicts. Connector stores chunks only in memory and assembles the
+        WAV container when finish is called.
+      security:
+        - mobileBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRChunkRequest}
+      responses:
+        "200":
+          description: Chunk accepted; nextSeq is the next required zero-based sequence.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRChunkResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: A sequence was reused with different audio or transcription already started.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: The JSON request exceeds the configured Server payload limit.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/speech/asr/finish:
+    post:
+      tags: [mobileAccess]
+      operationId: finishMobileSpeechASR
+      summary: Finish PCM upload and return the final Host transcript
+      description: |
+        Requires an effective user-policy and desktop `speech` scope and ownership
+        of the upload. Connector concatenates the raw PCM chunks in sequence order,
+        adds the WAV container required by Host, and submits one complete recording
+        through `speech.asr.finish`. There are no partial-transcript events. Retain
+        `requestId` and identical input for an uncertain retry; do not start a second
+        transcription merely because the first response was lost.
+      security:
+        - mobileBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRFinishRequest}
+      responses:
+        "200":
+          description: Final transcript and Host-reported timing; no intermediate transcript exists.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRTranscript}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: The requestId was reused with different input or transcription is already in flight.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/speech/asr/cancel:
+    post:
+      tags: [mobileAccess]
+      operationId: cancelMobileSpeechASR
+      summary: Best-effort cleanup of an owned native speech upload
+      description: |
+        This is owner-bound best-effort cleanup, not a new speech operation. A valid
+        mobile login may cancel only its registered upload and does not need a current
+        `speech` grant, so policy or desktop-grant revocation cannot strand paid Host
+        work. Unknown, non-owned, already-finished and already-cancelled IDs return
+        `cancelled=true, absent=true`; Connector offline/timeout after owner removal
+        has the same best-effort result. Revocation and logout also trigger detached
+        cleanup automatically. No audio or transcript is returned.
+      security:
+        - mobileBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRCancelRequest}
+      responses:
+        "200":
+          description: Best-effort cleanup acknowledged; absent does not reveal another login's operation.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechASRCancelResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/speech/tts/start:
+    post:
+      tags: [mobileAccess]
+      operationId: startMobileSpeechTTS
+      summary: Start native read-aloud for a persistent assistant message
+      description: |
+        Requires an effective user-policy and desktop `speech` scope. Connector also
+        verifies real Session-to-workspace ownership and asks Host for a read-aloud
+        plan for the specified completed, persistent assistant message. The response
+        creates an owner-bound playback but returns no audio. Retain `requestId` and
+        identical input for an uncertain retry; it is not a durable Server
+        idempotency record.
+      security:
+        - mobileBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechTTSStartRequest}
+      responses:
+        "200":
+          description: Playback identity, PCM sample rate, segment plan and selected Host voice.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechTTSStartResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: The requestId was reused with different input or the read-aloud plan conflicts.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: The desktop already has too many active speech playbacks.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/speech/tts/next:
+    post:
+      tags: [mobileAccess]
+      operationId: nextMobileSpeechTTS
+      summary: Pull the next one or two native PCM playback frames
+      description: |
+        Requires an effective user-policy and desktop `speech` scope and ownership
+        of the playback. This unary pull provides client-driven backpressure and
+        bounded responses instead of putting audio on Session events. `maxFrames`
+        is optional and must be 1 or 2 (default 1). `requestId` identifies one pull:
+        retry an uncertain pull with the identical body, and use a fresh requestId
+        for the next distinct pull. Each response frame is canonical base64 raw
+        little-endian PCM16 mono at the start response's sampleRate, not WAV.
+        `done=true` means no further frames; segmentIndex tracks the Host plan.
+      security:
+        - mobileBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechTTSNextRequest}
+      responses:
+        "200":
+          description: Up to two transient PCM frames and playback completion state.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechTTSNextResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: The requestId was reused with different input or another frame pull is in flight.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/speech/tts/stop:
+    post:
+      tags: [mobileAccess]
+      operationId: stopMobileSpeechTTS
+      summary: Best-effort cleanup of an owned native speech playback
+      description: |
+        This is owner-bound best-effort cleanup, not a new speech operation. A valid
+        mobile login may stop only its registered playback and does not need a current
+        `speech` grant, so policy or desktop-grant revocation cannot strand paid Host
+        work. Unknown, non-owned, already-finished and already-stopped IDs return
+        `stopped=true, absent=true`; Connector offline/timeout after owner removal
+        has the same best-effort result. Revocation and logout also trigger detached
+        cleanup automatically. No audio or transcript is returned.
+      security:
+        - mobileBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechTTSStopRequest}
+      responses:
+        "200":
+          description: Best-effort cleanup acknowledged; absent does not reveal another login's operation.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/speech.schema.json#/$defs/MobileSpeechTTSStopResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
         "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/interactions:
     get:
