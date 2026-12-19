@@ -299,6 +299,12 @@ export interface WorkspaceRegistry {
   list(): HostWorkspace[];
 }
 
+export interface HostSessionQuery {
+  traceSession(sessionId: string, signal?: AbortSignal): Promise<{
+    readonly ancestors: readonly { readonly header: { readonly id: string } }[];
+  }>;
+}
+
 export interface Peer {
   readonly principal: { readonly kind: string };
 }
@@ -503,6 +509,7 @@ export interface HostContext {
   readonly modelController: HostModelController;
   readonly llm: LlmRuntime;
   readonly workspaceRegistry: WorkspaceRegistry;
+  readonly sessionQuery?: HostSessionQuery;
   readonly connection: HostConnection;
   readonly webServer: HostWebServer;
   readonly workspaceFiles?: WorkspaceFilesService;
@@ -533,7 +540,7 @@ export interface HostContext {
   on?(name: string, listener: (...args: never[]) => unknown, options?: { readonly prepend?: boolean }): () => void;
 }
 
-export type RuntimeHostContext = Pick<HostContext, 'sessionController' | 'modelController' | 'llm' | 'workspaceRegistry' | 'on' | 'get' | 'workspaceFiles' | 'attachments' | 'fileUploads'>;
+export type RuntimeHostContext = Pick<HostContext, 'sessionController' | 'modelController' | 'llm' | 'workspaceRegistry' | 'sessionQuery' | 'on' | 'get' | 'workspaceFiles' | 'attachments' | 'fileUploads'>;
 
 /** DSH 0.3.0-rc.4 experimental speech surfaces; resolved optionally at runtime. */
 export interface HostSpeechProviderView {

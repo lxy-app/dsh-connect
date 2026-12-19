@@ -9,7 +9,11 @@ import { foldLog } from '../src/lib/experts/projection.js';
 
 const expert = { expertId: 'legacy', version: '1', sha256: 'a'.repeat(64) };
 const intent = { v: 1, sessionId: 's1', workspaceId: 'ws1', requestId: 'req-1', expert };
-function fixture({ native = true }: { readonly native?: boolean } = {}) {
+function fixture({ native = true, workspaceSessionIds = ['s1'], ancestors = [] }: {
+  readonly native?: boolean;
+  readonly workspaceSessionIds?: readonly string[];
+  readonly ancestors?: readonly string[];
+} = {}) {
   const events: SessionWireEvent[] = [];
   const session: ExpertHostSession = { id: 's1', inheritedEventCount: 0, snapshotEvents: () => events };
   const agent: ExpertHostAgent = { id: 's1', session, status: 'idle',
@@ -21,6 +25,7 @@ function fixture({ native = true }: { readonly native?: boolean } = {}) {
   const preselectState = (): PreselectState => events.reduce<PreselectState>(foldPreselect, emptyPreselectState());
   const append = (type: string, data: unknown) => events.push({ type, data, seq: events.length, time: Date.now() });
   let preStepListener: ((payload: { agent: ExpertHostAgent }, next: () => Promise<{ readonly kind: 'enter' }>) => Promise<unknown>) | undefined;
+  let traceCalls = 0;
   const ctx = {
     sessionController: {
       resolveAgent: async () => ({ agent }),
@@ -31,7 +36,12 @@ function fixture({ native = true }: { readonly native?: boolean } = {}) {
         setRequiredPromptGuards: () => {},
       } : {},
     },
-    workspaceRegistry: { list: () => [{ id: 'ws1', path: '/work', title: 'work', sessionIds: ['s1'], createdAt: '', updatedAt: '' }] },
+    workspaceRegistry: { list: () => [{ id: 'ws1', path: '/work', title: 'work', sessionIds: workspaceSessionIds, createdAt: '', updatedAt: '' }] },
+    sessionQuery: { traceSession: async (sessionId: string, signal?: AbortSignal) => {
+      traceCalls += 1;
+      signal?.throwIfAborted();
+      return { target: { header: { id: sessionId } }, ancestors: ancestors.map((id) => ({ header: { id } })) };
+    } },
     commands: { register: (definition: { name: string }) => { registeredCommands.push(definition.name); return () => {}; } },
     get: (name: string) => native && name === 'agentLoop' ? { registerClaimGuard: (id: string, guard: (a: ExpertHostAgent) => void) => {
       claim.set(id, guard); return () => claim.delete(id);
@@ -49,12 +59,33 @@ function fixture({ native = true }: { readonly native?: boolean } = {}) {
   } as unknown as ExpertHostContext;
   const runtime = new ExpertRuntime(ctx, ctx.workspaceRegistry);
   return { runtime, append, events, registeredCommands,
+    traceCalls: () => traceCalls,
     prompt: () => prompt.get(EXPERT_GUARD_ID)?.(agent), claim: () => claim.get(EXPERT_GUARD_ID)?.(agent),
     preStep: async () => {
       assert.ok(preStepListener);
       return preStepListener({ agent }, async () => ({ kind: 'enter' as const }));
     } };
 }
+
+test('subagent status resolves its workspace through ancestry without hiding retired history', async () => {
+  const f = fixture({ native: false, workspaceSessionIds: ['root'], ancestors: ['parent', 'root'] });
+  await f.runtime.ready();
+  assert.deepEqual(await f.runtime.getSession('s1'), { sessionId: 's1', workspaceId: 'ws1', status: 'ready' });
+  await assert.rejects(f.runtime.getSession('s1', 'ws-other'), { code: 'workspace_mismatch' });
+  f.append('command/run', { name: 'expert-preselect', commandId: 'cmd-child', args: JSON.stringify(intent) });
+  assert.deepEqual(await f.runtime.getSession('s1'), {
+    sessionId: 's1', workspaceId: 'ws1', status: 'unknown', error: 'legacy_expert_retired',
+  });
+  assert.equal(f.traceCalls(), 3);
+  await f.runtime.dispose();
+});
+
+test('session status still denies a lineage without a workspace member', async () => {
+  const f = fixture({ workspaceSessionIds: ['root'], ancestors: ['missing'] });
+  await f.runtime.ready();
+  await assert.rejects(f.runtime.getSession('s1'), { code: 'workspace_forbidden' });
+  await f.runtime.dispose();
+});
 
 test('retired native preselection command is absent but historical prompt and claim guards remain', async () => {
   const f = fixture(); await f.runtime.ready();

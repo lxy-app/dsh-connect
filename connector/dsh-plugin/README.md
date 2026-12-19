@@ -36,7 +36,7 @@
 - 插件卸载/断连时取消 Host 调用和旧 follow；恢复以 DSH snapshot 为准。
 - 通过同一条已认证出站 WSS 发送 `request` 信封：`pair.updateGrants` 更新桌面自身授权范围，`interaction.audience` 查询当前有无具备用户级 `approve` 权限的 active 手机（旧 Server 仍按“正在轮询”判定）。
 - 旧 Expert 专用链已进入**停写退役**：全局 `/expert` 命令不再注册，旧桌面 Owner RPC 的新建/准备/提交/目录安装/专用发送，以及旧移动远程目录和专用发送均明确返回 `method_not_supported`，不会回落普通 `session.prompt`。旧 `/dsc-expert-*` 草稿与手输 `/expert` 在浏览器 Client 正常加载时由墓碑 Source 拦截并留稿；旧 Session 投影、冻结请求只读对账、Admin 历史详情与原数据仍保留，不声称已永久清库。已接受的旧 requestId 仍按 Server 持久结果回放，未知结果不得换 ID 盲重发。
-- 旧 Runtime 保留 `dshConnectExpert` 历史事件折叠与当前角色的只读防护；当前 Connector 会在普通远端 prompt 准入前检查旧请求事实，在 `agent/pre-step` 拒绝历史旧会话进入模型，新「＋ 专家」浮层也拒绝在旧状态/未知状态会话插入新 Skill 引用；旧会话风险提示与核对状态改在输入框上方的 Composer dock 常驻横幅展示，不再进入 28px 工具行（`dsc-expert-warning`），避免长文案撑高输入框。当前 DSH rc.5 缺少可验证的原生发送前强守卫：旧 Session 的浏览器原生 Send 仍可能先写入 user/message 或清除草稿，即使随后拒绝模型请求。应新建普通会话继续；插件缺席/半加载时 `/expert` 仍可能被当普通文本。新本机 AI 创建/单条 `dshc-expert-*` Skill 路径独立，不受旧命令退役影响。物理数据删除及迁移需另行确认，参见 [退役计划](../../docs/19-legacy-expert-retirement-plan.md)。
+- 旧 Runtime 保留 `dshConnectExpert` 历史事件折叠与当前角色的只读防护；当前 Connector 会在普通远端 prompt 准入前检查旧请求事实，在 `agent/pre-step` 拒绝历史旧会话进入模型，新「＋ 专家」浮层也拒绝在旧状态/未知状态会话插入新 Skill 引用；旧会话风险提示与核对状态改在输入框上方的 Composer dock 常驻横幅展示，不再进入 28px 工具行（`dsc-expert-warning`），避免长文案撑高输入框。专家状态读取对未直接加入 Workspace 的子智能体/侧边 Session 使用 `sessionQuery.traceSession()` 沿 `parentSession` 血缘解析所属 Workspace；普通子智能体不再误报旧专家风险，血缘或历史仍无法确认时继续失败关闭。当前 DSH rc.5 缺少可验证的原生发送前强守卫：旧 Session 的浏览器原生 Send 仍可能先写入 user/message 或清除草稿，即使随后拒绝模型请求。应新建普通会话继续；插件缺席/半加载时 `/expert` 仍可能被当普通文本。新本机 AI 创建/单条 `dshc-expert-*` Skill 路径独立，不受旧命令退役影响。物理数据删除及迁移需另行确认，参见 [退役计划](../../docs/19-legacy-expert-retirement-plan.md)。
 
 ## 安全边界
 

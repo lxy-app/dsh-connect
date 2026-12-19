@@ -33,7 +33,7 @@ import type { GeneratedExpertService } from './lib/host-session-adapter.js';
 
 export const name = 'dsh-connect-connector';
 export const inject = [
-  'sessionController', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads',
+  'sessionController', 'sessionQuery', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads',
   'modelController', 'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
 ];
 

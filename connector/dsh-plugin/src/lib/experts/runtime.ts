@@ -76,7 +76,7 @@ export class ExpertRuntime {
 
   async getSession(sessionId: string, workspaceId?: string, signal?: AbortSignal): Promise<SessionExpertGetResult> {
     await this.ready();
-    const actualWorkspace = this.requireWorkspace(sessionId, workspaceId);
+    const actualWorkspace = await this.requireWorkspaceForRead(sessionId, workspaceId, signal);
     const projection = await this.ctx.sessionController.projections({ sessionId }, signal ?? new AbortController().signal);
     const result = sessionProjectionResult(sessionId, actualWorkspace, projection);
     if (result.status !== 'ready') return result;
@@ -211,6 +211,24 @@ export class ExpertRuntime {
     if (!selected?.expert) return '';
     if (!this.#store) throw protocolError('expert_unavailable', 'Expert storage not ready');
     return this.#store.roleFor(selected.expert);
+  }
+
+  /** Subagent and side Sessions inherit their creator's Workspace instead of a direct membership row. */
+  private async requireWorkspaceForRead(sessionId: string, claimed?: string, signal?: AbortSignal): Promise<string> {
+    try {
+      return this.requireWorkspace(sessionId, claimed);
+    } catch (error) {
+      if (!this.ctx.sessionQuery || !isRecord(error) || error.code !== 'workspace_forbidden') throw error;
+      const lineage = await this.ctx.sessionQuery.traceSession(sessionId, signal);
+      signal?.throwIfAborted();
+      const workspace = this.workspaces.list().find((entry) =>
+        lineage.ancestors.some((ancestor) => entry.sessionIds.includes(ancestor.header.id)));
+      if (!workspace) throw error;
+      if (claimed !== undefined && workspace.id !== claimed) {
+        throw protocolError('workspace_mismatch', 'Session belongs to another workspace');
+      }
+      return workspace.id;
+    }
   }
 
   private requireWorkspace(sessionId: string, claimed?: string): string {
