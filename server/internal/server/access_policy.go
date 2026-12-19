@@ -246,6 +246,7 @@ func (s *Server) closeAccessPolicyStreams(policies ...store.AccessPolicyRecord) 
 		}
 	}
 	for userID := range userIDs {
+		s.cancelSpeechOperations(func(op speechOperation) bool { return op.UserID == userID })
 		s.events.CloseUser(userID)
 	}
 }

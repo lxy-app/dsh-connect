@@ -217,6 +217,7 @@ func (s *Server) handleMobileLogout(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not revoke mobile session", true))
 		return
 	}
+	s.cancelSpeechOperations(func(op speechOperation) bool { return op.MobileDeviceID == actor.Device.Device.MobileDeviceID })
 	s.events.CloseMobile(actor.Device.Device.MobileDeviceID)
 	s.audit(store.AuditEntry{
 		OccurredAt: now,
@@ -269,6 +270,7 @@ func (s *Server) handleAdminRevokeMobileDevice(w http.ResponseWriter, r *http.Re
 		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not revoke mobile device", true))
 		return
 	}
+	s.cancelSpeechOperations(func(op speechOperation) bool { return op.MobileDeviceID == mobileDeviceID })
 	s.events.CloseMobile(mobileDeviceID)
 	s.audit(store.AuditEntry{
 		OccurredAt: nowUTC(),

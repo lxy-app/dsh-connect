@@ -1473,6 +1473,11 @@ export class HostSessionAdapter {
     }
   }
 
+  /** Revalidates session ownership for memory-only native speech operations. */
+  async authorizeSpeechSession(sessionId: string, workspaceId: string): Promise<string> {
+    return this.#authorizeSession(sessionId, 'speech', workspaceId);
+  }
+
   async #authorizeSession(sessionId: string, scope: ConnectorScope, claimedWorkspaceId?: string): Promise<string> {
     this.#requireScope(scope);
     sessionAddress(sessionId);

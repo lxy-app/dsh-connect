@@ -15,6 +15,7 @@ import { VoicePickerSheet } from './voice-picker-sheet';
 const PROVIDERS: { id: VoiceServiceProvider; name: string }[] = [
   { id: 'volcengine', name: '火山 Agent Plan' },
   { id: 'system', name: '系统语音' },
+  { id: 'dsh', name: 'DSH 原生（桌面）' },
 ];
 
 export function VoiceSettingsScreen() {
@@ -123,7 +124,7 @@ function VoiceSettingsContent() {
             </View>
             <Text style={[styles.note, { color: theme.textSecondary }]}>Resource-Id：{VOLC_ASR_RESOURCE_ID}{'\n'}16 kHz · 单声道 · Int16 PCM · {form.asrProtocol === 'ws-bidirectional' ? 'bigmodel_async' : 'bigmodel_nostream'}</Text>
           </>
-        ) : (
+        ) : form.asrProvider === 'system' ? (
           <>
             <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>系统识别语言</Text>
             <View style={styles.choices}>
@@ -132,6 +133,8 @@ function VoiceSettingsContent() {
               ))}
             </View>
           </>
+        ) : (
+          <Text style={[styles.note, { color: theme.textSecondary }]}>录音将分片上传到所选桌面，由 DSH 当前识别的 Provider 做一次完整转写。不会在手机保存音频或 DSH 凭据。</Text>
         )}
       </Section>
 
@@ -154,8 +157,10 @@ function VoiceSettingsContent() {
               <Text style={[styles.chevron, { color: theme.textSecondary }]}>›</Text>
             </Pressable>
           </>
-        ) : (
+        ) : form.ttsProvider === 'system' ? (
           <Text style={[styles.note, { color: theme.textSecondary }]}>系统 TTS 无需 API Key，可直接朗读回复。</Text>
+        ) : (
+          <Text style={[styles.note, { color: theme.textSecondary }]}>使用桌面 DSH 当前音色与凭据朗读已完成的持久回复，支持开始和停止，不支持暂停、语速或任意文本试听。</Text>
         )}
       </Section>
 
@@ -168,10 +173,14 @@ function VoiceSettingsContent() {
       ) : null}
 
       <Section title="播报偏好" theme={theme}>
-        <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>播放语速</Text>
-        <View style={styles.choices}>
-          {[0.75, 1, 1.25, 1.5].map((rate) => <Choice key={rate} label={`${rate}×`} selected={form.rate === rate} onPress={() => patch({ rate })} theme={theme} />)}
-        </View>
+        {form.ttsProvider !== 'dsh' ? (
+          <>
+            <Text style={[styles.fieldLabel, { color: theme.textSecondary }]}>播放语速</Text>
+            <View style={styles.choices}>
+              {[0.75, 1, 1.25, 1.5].map((rate) => <Choice key={rate} label={`${rate}×`} selected={form.rate === rate} onPress={() => patch({ rate })} theme={theme} />)}
+            </View>
+          </>
+        ) : null}
         <View style={styles.row}>
           <View style={styles.rowText}>
             <Text style={[styles.rowLabel, { color: theme.text }]}>自动播报回复</Text>
@@ -179,7 +188,7 @@ function VoiceSettingsContent() {
           </View>
           <Switch value={form.autoPlay} onValueChange={(autoPlay) => { patch({ autoPlay }); void updateSettings({ autoPlay }); }} trackColor={{ true: theme.accent, false: theme.border }} />
         </View>
-        <ActionButton label={previewing ? '正在请求语音…' : '试听当前配置'} loading={previewing} onPress={() => void preview()} variant="secondary" />
+        {form.ttsProvider !== 'dsh' ? <ActionButton label={previewing ? '正在请求语音…' : '试听当前配置'} loading={previewing} onPress={() => void preview()} variant="secondary" /> : null}
         <ActionButton label={saving ? '正在保存…' : '保存配置'} loading={saving} onPress={() => void save()} variant="primary" />
       </Section>
       <VoicePickerSheet

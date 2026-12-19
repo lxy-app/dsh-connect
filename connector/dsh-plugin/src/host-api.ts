@@ -535,6 +535,57 @@ export interface HostContext {
 
 export type RuntimeHostContext = Pick<HostContext, 'sessionController' | 'modelController' | 'llm' | 'workspaceRegistry' | 'on' | 'get' | 'workspaceFiles' | 'attachments' | 'fileUploads'>;
 
+/** DSH 0.3.0-rc.4 experimental speech surfaces; resolved optionally at runtime. */
+export interface HostSpeechProviderView {
+  readonly id: string;
+  readonly name: string;
+  readonly location: 'host-local' | 'cloud';
+  readonly languages: readonly string[];
+  readonly preparation: { readonly phase: string; readonly reason?: string };
+}
+
+export interface HostSpeechCatalog {
+  readonly providers: readonly HostSpeechProviderView[];
+  readonly selection: { readonly providerId: string; readonly language: string };
+  readonly maxAudioBytes: number;
+  readonly maxDurationSeconds: number;
+}
+
+export interface HostSpeechController {
+  catalog(): HostSpeechCatalog;
+  transcribe(request: {
+    readonly audioBase64: string;
+    readonly providerId?: string;
+    readonly language?: string;
+  }, signal: AbortSignal): Promise<{ readonly text: string; readonly audioSeconds: number; readonly inferenceSeconds: number }>;
+}
+
+export interface HostReadAloudStatus {
+  readonly state: 'ready' | 'sign-in-required' | 'unavailable';
+  readonly synthesis?: { readonly voices: readonly string[]; readonly voice: string; readonly sampleRate: number };
+}
+
+export interface HostReadingPlan {
+  readonly seq: number;
+  readonly segments: readonly { readonly start: number; readonly end: number }[];
+  readonly dispatchBelowMs: number;
+  readonly sampleRate: number;
+  readonly voice: string;
+}
+
+export interface HostReadAloud {
+  follow(signal: AbortSignal): AsyncIterable<HostReadAloudStatus>;
+  plan(target: { readonly sessionId: string; readonly messageId: string }, signal: AbortSignal): Promise<HostReadingPlan>;
+  synthesize(request: {
+    readonly sessionId: string;
+    readonly messageId: string;
+    readonly seq: number;
+    readonly voice: string;
+    readonly start: number;
+    readonly end: number;
+  }, signal: AbortSignal): AsyncIterable<{ readonly pcm: string }>;
+}
+
 /** Minimal agent identity carried by DSH interaction requests. */
 export interface InteractionAgent {
   readonly id: string;

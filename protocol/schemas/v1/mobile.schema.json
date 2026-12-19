@@ -246,7 +246,8 @@
               "read",
               "prompt",
               "approve",
-              "cancel"
+              "cancel",
+              "speech"
             ]
           },
           "description": "Effective user-policy scopes for this workspace when returned in a desktop access overview."
@@ -293,7 +294,8 @@
               "read",
               "prompt",
               "cancel",
-              "approve"
+              "approve",
+              "speech"
             ]
           }
         }
@@ -344,7 +346,8 @@
               "read",
               "prompt",
               "cancel",
-              "approve"
+              "approve",
+              "speech"
             ]
           }
         },
@@ -450,7 +453,8 @@
               "read",
               "prompt",
               "approve",
-              "cancel"
+              "cancel",
+              "speech"
             ]
           }
         },

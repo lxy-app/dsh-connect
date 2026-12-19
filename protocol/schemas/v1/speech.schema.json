@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-connect.local/schemas/v1/speech.schema.json",
+  "title": "DSH Connect native speech DTOs v1",
+  "description": "Mobile native ASR/TTS REST DTOs and Server-to-Connector command params. Audio is transient and never becomes a Session event. REST requestId fields are carried by the Connector command envelope; ownerId is derived by Server and is never accepted from mobile REST callers.",
+  "$defs": {
+    "ID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "OwnerID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Opaque Server-derived binding for the owning user and mobile login device. Connector checks it on every operation; it is not a mobile-supplied credential."
+    },
+    "SpeechState": {
+      "type": "string",
+      "enum": ["ready", "preparing", "sign-in-required", "unavailable"]
+    },
+    "ASRAudioBase64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 4,
+      "maxLength": 21848,
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+      "description": "Canonical standard base64 of 2 to 16384 bytes of headerless little-endian PCM16, 16 kHz, mono. Every chunk contains whole samples and is not a WAV/RIFF container; Connector assembles the WAV only when finishing."
+    },
+    "TTSFrameBase64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "minLength": 4,
+      "maxLength": 32768,
+      "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+      "description": "Canonical standard base64 of one transient little-endian PCM16 mono frame at the playback sampleRate. This is raw PCM, not WAV; one next response carries at most 24 KiB decoded across all frames."
+    },
+    "MobileSpeechASRCatalog": {
+      "type": "object",
+      "required": ["state", "maxPcmBytes", "maxDurationSeconds"],
+      "properties": {
+        "state": {"$ref": "#/$defs/SpeechState"},
+        "maxPcmBytes": {"type": "integer", "minimum": 0},
+        "maxDurationSeconds": {"type": "number", "minimum": 0},
+        "providerId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "providerName": {"type": "string", "minLength": 1, "maxLength": 256},
+        "providerLocation": {"type": "string", "minLength": 1, "maxLength": 128},
+        "language": {"type": "string", "minLength": 1, "maxLength": 32}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechTTSCatalog": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": {"$ref": "#/$defs/SpeechState"},
+        "voices": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 128},
+          "uniqueItems": true
+        },
+        "voice": {"type": "string", "minLength": 1, "maxLength": 128},
+        "sampleRate": {"type": "integer", "minimum": 1, "maximum": 192000}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechCatalogResponse": {
+      "type": "object",
+      "required": ["asr", "tts"],
+      "properties": {
+        "asr": {"$ref": "#/$defs/MobileSpeechASRCatalog"},
+        "tts": {"$ref": "#/$defs/MobileSpeechTTSCatalog"}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRStartRequest": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "requestId"],
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/ID"},
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "requestId": {"$ref": "#/$defs/ID"},
+        "language": {"type": "string", "minLength": 1, "maxLength": 32}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRStartResponse": {
+      "type": "object",
+      "required": ["uploadId", "maxChunkBytes", "maxPcmBytes", "maxDurationSeconds"],
+      "properties": {
+        "uploadId": {"$ref": "#/$defs/ID"},
+        "maxChunkBytes": {"type": "integer", "minimum": 1, "maximum": 16384},
+        "maxPcmBytes": {"type": "integer", "minimum": 1},
+        "maxDurationSeconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRChunkRequest": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "uploadId", "seq", "audioBase64"],
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/ID"},
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "uploadId": {"$ref": "#/$defs/ID"},
+        "seq": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "audioBase64": {"$ref": "#/$defs/ASRAudioBase64"}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRChunkResponse": {
+      "type": "object",
+      "required": ["accepted", "nextSeq", "bufferedBytes"],
+      "properties": {
+        "accepted": {"const": true},
+        "nextSeq": {"type": "integer", "minimum": 1, "maximum": 10001},
+        "bufferedBytes": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRFinishRequest": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "uploadId", "requestId"],
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/ID"},
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "uploadId": {"$ref": "#/$defs/ID"},
+        "requestId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRTranscript": {
+      "type": "object",
+      "required": ["uploadId", "text", "audioSeconds", "inferenceSeconds"],
+      "properties": {
+        "uploadId": {"$ref": "#/$defs/ID"},
+        "text": {"type": "string", "maxLength": 65536},
+        "audioSeconds": {"type": "number", "minimum": 0},
+        "inferenceSeconds": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRCancelRequest": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "uploadId"],
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/ID"},
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "uploadId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechASRCancelResponse": {
+      "type": "object",
+      "required": ["cancelled", "absent"],
+      "properties": {
+        "cancelled": {"const": true},
+        "absent": {
+          "type": "boolean",
+          "description": "True when no owned upload remained, or best-effort cleanup could not reach the desktop after the local owner entry was removed."
+        }
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechTTSStartRequest": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "sessionId", "messageId", "requestId"],
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/ID"},
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "sessionId": {"$ref": "#/$defs/ID"},
+        "messageId": {"$ref": "#/$defs/ID"},
+        "requestId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechTTSStartResponse": {
+      "type": "object",
+      "required": ["playbackId", "sampleRate", "segmentCount", "dispatchBelowMs", "voice"],
+      "properties": {
+        "playbackId": {"$ref": "#/$defs/ID"},
+        "sampleRate": {"type": "integer", "minimum": 8000, "maximum": 192000},
+        "segmentCount": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "dispatchBelowMs": {"type": "integer", "minimum": 0},
+        "voice": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechTTSNextRequest": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "playbackId", "requestId"],
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/ID"},
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "playbackId": {"$ref": "#/$defs/ID"},
+        "requestId": {"$ref": "#/$defs/ID"},
+        "maxFrames": {"type": "integer", "enum": [1, 2], "default": 1}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechTTSNextResponse": {
+      "type": "object",
+      "required": ["frames", "done", "segmentIndex"],
+      "properties": {
+        "frames": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {"$ref": "#/$defs/TTSFrameBase64"}
+        },
+        "done": {"type": "boolean"},
+        "segmentIndex": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechTTSStopRequest": {
+      "type": "object",
+      "required": ["deviceId", "workspaceId", "playbackId"],
+      "properties": {
+        "deviceId": {"$ref": "#/$defs/ID"},
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "playbackId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    },
+    "MobileSpeechTTSStopResponse": {
+      "type": "object",
+      "required": ["stopped", "absent"],
+      "properties": {
+        "stopped": {"const": true},
+        "absent": {
+          "type": "boolean",
+          "description": "True when no owned playback remained, or best-effort cleanup could not reach the desktop after the local owner entry was removed."
+        }
+      },
+      "additionalProperties": false
+    },
+    "SpeechCatalogParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"}
+      },
+      "additionalProperties": false
+    },
+    "SpeechASRStartParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"},
+        "language": {"type": "string", "minLength": 1, "maxLength": 32}
+      },
+      "additionalProperties": false
+    },
+    "SpeechASRChunkParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId", "uploadId", "seq", "audioBase64"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"},
+        "uploadId": {"$ref": "#/$defs/ID"},
+        "seq": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "audioBase64": {"$ref": "#/$defs/ASRAudioBase64"}
+      },
+      "additionalProperties": false
+    },
+    "SpeechASRFinishParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId", "uploadId"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"},
+        "uploadId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    },
+    "SpeechASRCancelParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId", "uploadId"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"},
+        "uploadId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    },
+    "SpeechTTSStartParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId", "sessionId", "messageId"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"},
+        "sessionId": {"$ref": "#/$defs/ID"},
+        "messageId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    },
+    "SpeechTTSNextParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId", "playbackId"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"},
+        "playbackId": {"$ref": "#/$defs/ID"},
+        "maxFrames": {"type": "integer", "enum": [1, 2], "default": 1}
+      },
+      "additionalProperties": false
+    },
+    "SpeechTTSStopParams": {
+      "type": "object",
+      "required": ["workspaceId", "ownerId", "playbackId"],
+      "properties": {
+        "workspaceId": {"$ref": "#/$defs/ID"},
+        "ownerId": {"$ref": "#/$defs/OwnerID"},
+        "playbackId": {"$ref": "#/$defs/ID"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

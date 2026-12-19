@@ -50,7 +50,15 @@
             "session.expert.get",
             "session.expert.prompt",
             "session.generated-expert.prompt",
-            "interaction.respond"
+            "interaction.respond",
+            "speech.catalog",
+            "speech.asr.start",
+            "speech.asr.chunk",
+            "speech.asr.finish",
+            "speech.asr.cancel",
+            "speech.tts.start",
+            "speech.tts.next",
+            "speech.tts.stop"
           ]
         },
         "params": {
@@ -535,6 +543,14 @@
     "ExpertSubmissionCreateParams": {"$ref": "expert.schema.json#/$defs/ExpertSubmissionCreateParams"},
     "ExpertCatalogListParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogListParams"},
     "ExpertCatalogGetParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogGetParams"},
+    "SpeechCatalogParams": {"$ref": "speech.schema.json#/$defs/SpeechCatalogParams"},
+    "SpeechASRStartParams": {"$ref": "speech.schema.json#/$defs/SpeechASRStartParams"},
+    "SpeechASRChunkParams": {"$ref": "speech.schema.json#/$defs/SpeechASRChunkParams"},
+    "SpeechASRFinishParams": {"$ref": "speech.schema.json#/$defs/SpeechASRFinishParams"},
+    "SpeechASRCancelParams": {"$ref": "speech.schema.json#/$defs/SpeechASRCancelParams"},
+    "SpeechTTSStartParams": {"$ref": "speech.schema.json#/$defs/SpeechTTSStartParams"},
+    "SpeechTTSNextParams": {"$ref": "speech.schema.json#/$defs/SpeechTTSNextParams"},
+    "SpeechTTSStopParams": {"$ref": "speech.schema.json#/$defs/SpeechTTSStopParams"},
     "ConnectorRequest": {
       "type": "object",
       "required": [

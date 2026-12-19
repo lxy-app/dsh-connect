@@ -9,9 +9,14 @@ import { openVolcAsrSession, type VolcAsrSession } from '@/lib/volc-asr';
 import { useVoice } from '@/providers/voice-provider';
 import { HARMONY_AUDIO_STREAM_UNAVAILABLE, useAudioStream } from '@/shims/expo-audio-stream';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from '@/shims/expo-speech-recognition';
+import { useMobileSession } from '@/providers/mobile-session-provider';
+import { DshAsrUploadSession } from '@shared/lib/dsh-asr-upload';
+import type { MobileSpeechScope } from '@shared/types/mobile';
+import { cancelMobileSpeechAsr, createRequestId, finishMobileSpeechAsr, startMobileSpeechAsr, uploadMobileSpeechAsrChunk } from '@/lib/mobile-api';
 
-export function useVoiceTranscription(onTranscript: (text: string) => void) {
+export function useVoiceTranscription(onTranscript: (text: string) => void, scope?: MobileSpeechScope) {
   const { settings, hydrated: voiceHydrated, pauseSpeaking, restorePlaybackAudioMode } = useVoice();
+  const { authorized } = useMobileSession();
   const [voiceMode, setVoiceMode] = useState(false);
   const [voicePreparing, setVoicePreparing] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
@@ -26,6 +31,7 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
   const voiceCancelArmedRef = useRef(false);
   const voiceStartGeneration = useRef(0);
   const cloudSessionRef = useRef<VolcAsrSession | null>(null);
+  const dshSessionRef = useRef<DshAsrUploadSession | null>(null);
   const pendingPcmRef = useRef<Uint8Array | null>(null);
   const audioStreamOwnerRef = useRef<number | null>(null);
   const audioStreamStopRef = useRef<() => void>(() => undefined);
@@ -66,6 +72,7 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
   const finishCloudVoice = useCallback((text: string) => {
     clearVoiceFinishTimer();
     cloudSessionRef.current = null;
+    dshSessionRef.current = null;
     stopCloudAudio();
     resetVoice();
     const transcript = text.trim();
@@ -75,6 +82,8 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
     clearVoiceFinishTimer();
     cloudSessionRef.current?.abort();
     cloudSessionRef.current = null;
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     stopCloudAudio();
     resetVoice();
     Alert.alert('语音识别未完成', cause instanceof Error ? cause.message : '请稍后重试。');
@@ -85,6 +94,19 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
     channels: 1,
     encoding: 'int16',
     onBuffer: (buffer) => {
+      const dshSession = dshSessionRef.current;
+      if (dshSession) {
+        if (buffer.sampleRate !== 16_000 || buffer.channels !== 1) {
+          failCloudVoice(new Error(`当前麦克风输出为 ${buffer.sampleRate} Hz / ${buffer.channels} 声道，无法按 16 kHz 单声道识别。`));
+          return;
+        }
+        try {
+          dshSession.push(new Uint8Array(buffer.data.slice(0)));
+        } catch (cause) {
+          failCloudVoice(cause);
+        }
+        return;
+      }
       const session = cloudSessionRef.current;
       if (!session) return;
       if (buffer.sampleRate !== 16_000 || buffer.channels !== 1) {
@@ -100,7 +122,7 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
       }
     },
     onError: (cause) => {
-      if (cloudSessionRef.current) failCloudVoice(cause);
+      if (cloudSessionRef.current || dshSessionRef.current) failCloudVoice(cause);
     },
   });
   useEffect(() => {
@@ -164,6 +186,8 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
     clearVoiceFinishTimer();
     ExpoSpeechRecognitionModule.abort();
     cloudSessionRef.current?.abort();
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     stopCloudAudio();
   }, [clearVoiceFinishTimer, stopCloudAudio]);
 
@@ -229,6 +253,47 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
     cloudSessionRef.current = session;
   };
 
+  const startDshVoice = async (generation: number) => {
+    if (!audioStream.isSupported) throw new Error(HARMONY_AUDIO_STREAM_UNAVAILABLE);
+    if (!scope?.deviceId || !scope.workspaceId) throw new Error('请先选择使用语音的桌面和工作区。');
+    const permission = await requestRecordingPermissionsAsync();
+    if (!permission.granted) throw new Error('请允许麦克风权限后重试。');
+    const session = new DshAsrUploadSession({
+      start: (signal) => authorized((serverUrl, token) => startMobileSpeechAsr(serverUrl, token, scope, {
+        requestId: createRequestId('asr_start'), language: 'auto', signal,
+      })),
+      upload: (uploadId, seq, pcm, signal) => authorized((serverUrl, token) => uploadMobileSpeechAsrChunk(serverUrl, token, {
+        ...scope, uploadId, seq,
+      }, pcm, signal)),
+      finish: async (uploadId, requestId, signal) => {
+        const result = await authorized((serverUrl, token) => finishMobileSpeechAsr(serverUrl, token, { ...scope, uploadId, requestId }, signal));
+        return result.text;
+      },
+      cancel: (uploadId) => authorized((serverUrl, token) => cancelMobileSpeechAsr(serverUrl, token, { ...scope, uploadId })),
+    }, createRequestId('asr_finish'));
+    dshSessionRef.current = session;
+    await session.start();
+    if (generation !== voiceStartGeneration.current || voiceStopRequested.current) {
+      await session.cancel();
+      return;
+    }
+    audioStreamOwnerRef.current = generation;
+    await setAudioModeAsync(RECORDING_AUDIO_MODE);
+    await audioStream.start();
+    if (generation !== voiceStartGeneration.current || voiceStopRequested.current) {
+      stopCloudAudio(generation);
+      await session.cancel();
+      return;
+    }
+    if (audioStream.sampleRate !== 16_000 || audioStream.channels !== 1) {
+      throw new Error(`当前麦克风输出为 ${audioStream.sampleRate} Hz / ${audioStream.channels} 声道，无法按 16 kHz 单声道识别。`);
+    }
+    voiceStarting.current = false;
+    setVoicePreparing(false);
+    setVoiceListening(true);
+    setVoiceStopping(false);
+  };
+
   const startVoice = async () => {
     if (!voiceHydrated || !settings.enabled || voiceListening || voiceStarting.current || !systemVoiceGuard.canStart()) return;
     const generation = ++voiceStartGeneration.current;
@@ -247,6 +312,10 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
       // resume from the same position after the user finishes speaking.
       await pauseSpeaking({ forRecording: true });
       if (generation !== voiceStartGeneration.current || voiceStopRequested.current) return;
+      if (settings.asrProvider === 'dsh') {
+        await startDshVoice(generation);
+        return;
+      }
       if (settings.asrProvider === 'volcengine') {
         await startCloudVoice(generation);
         return;
@@ -260,7 +329,7 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
       ExpoSpeechRecognitionModule.start({ lang: settings.language, interimResults: true, continuous: false, maxAlternatives: 1 });
     } catch (cause) {
       if (generation !== voiceStartGeneration.current) return;
-      if (settings.asrProvider === 'volcengine') failCloudVoice(cause);
+      if (settings.asrProvider === 'volcengine' || settings.asrProvider === 'dsh') failCloudVoice(cause);
       else {
         resetVoice();
         Alert.alert('无法启动语音识别', cause instanceof Error ? cause.message : '请稍后重试。');
@@ -273,6 +342,8 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
       voiceStartGeneration.current += 1;
       cloudSessionRef.current?.abort();
       cloudSessionRef.current = null;
+      void dshSessionRef.current?.cancel();
+      dshSessionRef.current = null;
       if (settings.asrProvider === 'system') {
         markSystemVoiceClosing();
         ExpoSpeechRecognitionModule.abort();
@@ -285,6 +356,21 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
     voiceCancelArmedRef.current = false;
     setVoiceCancelArmed(false);
     setVoiceStopping(true);
+    if (settings.asrProvider === 'dsh') {
+      const session = dshSessionRef.current;
+      if (!session) {
+        resetVoice();
+        return;
+      }
+      const currentGeneration = voiceStartGeneration.current;
+      stopCloudAudio();
+      void session.finish().then((text) => {
+        if (currentGeneration === voiceStartGeneration.current) finishCloudVoice(text);
+      }).catch((cause: unknown) => {
+        if (currentGeneration === voiceStartGeneration.current) failCloudVoice(cause);
+      });
+      return;
+    }
     if (settings.asrProvider === 'volcengine') {
       const session = cloudSessionRef.current;
       if (!session) {
@@ -312,6 +398,8 @@ export function useVoiceTranscription(onTranscript: (text: string) => void) {
     clearVoiceFinishTimer();
     cloudSessionRef.current?.abort();
     cloudSessionRef.current = null;
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     if (settings.asrProvider === 'system') {
       markSystemVoiceClosing();
       ExpoSpeechRecognitionModule.abort();

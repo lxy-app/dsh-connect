@@ -14,6 +14,7 @@
 - 旧 Expert 选择器与专用 prompt 发送已从双端实际页面及 API 调用下线；旧数据与历史会话不删除。旧 Expert 投影仍按授权范围只读查询。未接入页面的旧组件源码暂保留，不是可用入口。
 - `lib/format.ts`：时间、权限等展示格式化。
 - `lib/pcm-stream.ts`：PCM 流式分片与 WAV 包装。
+- `lib/dsh-asr-upload.ts`：DSH 原生 ASR 的 16 KiB 顺序分片、有界待上传内存、取消与稳定 finish requestId；不包含平台或凭据实现。
 - `lib/speech-segments.ts`：播报文本分段。
 - `lib/tts-cache-policy.ts`：TTS 缓存键与淘汰策略。
 - `lib/pending-reply.ts`：提示词发送后的持久进度对齐。

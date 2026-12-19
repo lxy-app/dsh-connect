@@ -126,9 +126,6 @@ export function NewSessionScreen() {
     setPrompt((current) => appendNewSessionTranscript(current, text));
     setPromptError(null);
   }, []);
-  const voice = useVoiceTranscription(onVoiceTranscript);
-  const { voiceTouchStartY: voiceTouchStartYRef, voiceCancelArmedRef } = voice;
-
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -171,7 +168,9 @@ export function NewSessionScreen() {
       ? lastSession.workspaceId
       : undefined);
   const workspace = workspaces.find((item) => item.id === requestedWorkspaceId) ?? authorizedWorkspaces[0];
-  const locked = attemptStarted || creating;
+  const voice = useVoiceTranscription(onVoiceTranscript, desktop?.deviceId && workspace?.id ? { deviceId: desktop.deviceId, workspaceId: workspace.id } : undefined);
+  const { voiceTouchStartY: voiceTouchStartYRef, voiceCancelArmedRef } = voice;
+  const locked = attemptStarted || creating || voice.voiceActive;
   const {
     catalog: modelCatalog,
     selection: modelSelection,

@@ -6,6 +6,7 @@
 - `schemas/v1/admin.schema.json`：Web Admin 登录、用户、设备、访问策略、运行会话、概览指标、审计与桌面配对生命周期 DTO；Admin 配对通过稳定 `pairingId` 跟踪，明文 code 仅在创建响应出现。
 - `schemas/v1/mobile.schema.json`：手机用户登录、设备身份、有效用户权限、移动会话与令牌轮换 DTO。
 - `schemas/v1/interaction.schema.json`：远程审批/提问事件、一次性决定与手机投影 DTO。
+- `schemas/v1/speech.schema.json`：DSH 原生 ASR/TTS 手机 REST DTO 与 Connector command params；音频只作为临时 unary 结果，不进入 Session 事件。
 
 所有 WebSocket 信封的 `v` 均为 `1`。REST 错误响应为 `{v:1,error:{code,message,retryable,details?}}`。Connector 可按 `requestId` 返回扩展错误码，Server 原样中继。
 
@@ -50,6 +51,33 @@ App REST         POST /v1/mobile/interactions/{interactionId}/decision
 `GET /v1/mobile/workspaces/{workspaceId}/model?deviceId=...` 同样复用 `session.model.catalog` 与 `read` scope，但 command params 仅含 `workspaceId`，用于新建会话草稿目录。Connector 只校验工作区 read grant 并调用 Host `modelCatalog`，不创建 Session、不 resolve Agent、不读 projections；响应省略 `sessionId`，`projectionKind=new-session`，`default=effective=catalog.default`，且 `lastUsed=next=null`。
 
 `GET /v1/mobile/sessions/{id}/preset?deviceId=...&workspaceId=...` 通过只读 `session.preset.get` 查询当前 Agent 预设。Connector 先执行 `authorizeSession(sessionId, 'read', workspaceId)`，再调用 Host `projections({sessionId}, signal)`；仅 `kind=sequenced` 且 `values.agentPreset` 为非空 `standard|cordis` 时返回 `{sessionId,workspaceId,agentPreset,status:"ready"}`。迁移待处理、缺失、空白或未知值均返回 `status:"unknown"` 且省略 `agentPreset`，绝不把缓存提示或缺省当成 `standard`；Host 返回 `null` 时映射 404。该查询不创建/修改会话、不 resolve Agent、不改桌面默认，也不写持久幂等记录。
+
+## DSH 原生语音 v1
+
+原生语音使用独立的 `speech` scope。手机配对、`read` 或 `prompt` 本身都不授予语音权限；Server 校验有效用户策略与桌面授权，Connector 再校验自己的 workspace grant，TTS 还复核真实 Session → workspace 归属和 Host 持久 assistant 消息。
+
+```text
+Connector commands:
+  speech.catalog
+  speech.asr.start / speech.asr.chunk / speech.asr.finish / speech.asr.cancel
+  speech.tts.start / speech.tts.next / speech.tts.stop
+
+Mobile REST:
+  GET  /v1/mobile/devices/{deviceId}/speech/catalog?workspaceId=...
+  POST /v1/mobile/speech/asr/start
+  POST /v1/mobile/speech/asr/chunk
+  POST /v1/mobile/speech/asr/finish
+  POST /v1/mobile/speech/asr/cancel
+  POST /v1/mobile/speech/tts/start
+  POST /v1/mobile/speech/tts/next
+  POST /v1/mobile/speech/tts/stop
+```
+
+- 除下述 cancel/stop 清理例外，所有方法都要求目标 desktop + workspace 的有效 `speech` 授权。请求体严格匹配 `server/internal/protocol/speech.go`，拒绝未定义字段；REST 的 `requestId` 由 Server 放进 Connector command 信封，Connector params 另带 Server 派生的 `ownerId`，手机不能直接提供 `ownerId`。
+- ASR start 返回 `uploadId` 与限制。chunk 的 `audioBase64` 是**无文件头的 little-endian PCM16、16 kHz、mono**，按 canonical standard base64 编码，每片 decoded bytes 为偶数且不超过 16 KiB；手机不得发送 WAV/RIFF。`seq` 从 0 连续递增，同 seq + 同音频可重放，异音频冲突。Connector 只在内存按序拼接 PCM，finish 时才增加 Host 所需 WAV 头并一次转写；没有边说边出的临时字幕。
+- TTS start 只返回 playback plan。next 是 unary pull，body 必须含本次 `requestId`，可选 `maxFrames=1|2`（默认 1）；一次不确定 pull 用相同 requestId 和 body 重试，下一批音频使用新的 requestId。响应含最多两个 canonical base64 的 little-endian PCM16 mono frames，采用 start 返回的 `sampleRate`，另有 `done/segmentIndex`；音频不是 WAV。start/finish/TTS start/next 的 requestId 只依赖 Connector 进程内命令去重，不是 Server 持久幂等记录。
+- 音频不加入 AsyncAPI 的 Connector/App/Mobile Session events，也不写入 Session Log、附件或审计详情。音频是临时操作结果，不是可恢复的 `(sessionId,seq)` 事实；unary REST → command 让每片 ASR 和每次 TTS 响应保持有界，并由手机拉动实现播放 backpressure，避免临时音频游标与持久事件恢复混用。
+- `speech.asr.cancel` 与 `speech.tts.stop` 仅能做 owner-bound best-effort cleanup，不能启动/继续语音或返回音频、转写。有效手机登录即使已失去 `speech` 策略/桌面 grant，仍可清理由该登录登记的操作；未知、非本人、已完成或已清理 ID 返回 `{cancelled|stopped:true,absent:true}`，不泄露他人操作。owner 记录删除后 Connector offline/timeout 也按 absent best-effort 返回。策略/授权收窄、吊销或登出时 Server 另用脱离原请求上下文的清理命令；已吊销的手机凭证本身不能重新认证调用 REST。
 
 ## 消息反馈 v1
 

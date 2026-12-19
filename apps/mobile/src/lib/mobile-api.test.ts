@@ -21,9 +21,68 @@ import {
   promptMobileSession,
   selectMobileSessionModel,
   uploadMobileAttachment,
+  startMobileSpeechAsr,
+  uploadMobileSpeechAsrChunk,
+  finishMobileSpeechAsr,
+  startMobileSpeechPlayback,
+  nextMobileSpeechPlayback,
+  stopMobileSpeechPlayback,
 } from './mobile-api';
 
 const mobileExpert = { expertId: 'pm', version: 'v1.0.0', sha256: 'a'.repeat(64), effectiveFromTurn: 1, selectionSeq: 2 };
+
+test('native speech ASR API streams bounded base64 chunks and preserves paid request ids', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const requests: { url: string; body: Record<string, unknown>; authorization?: string }[] = [];
+  globalThis.fetch = async (input, init) => {
+    requests.push({
+      url: String(input),
+      body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      authorization: new Headers(init?.headers).get('Authorization') ?? undefined,
+    });
+    const path = String(input);
+    const payload = path.endsWith('/start')
+      ? { uploadId: 'asr-1', maxChunkBytes: 16384, maxPcmBytes: 4194260, maxDurationSeconds: 120 }
+      : path.endsWith('/chunk')
+        ? { accepted: true, nextSeq: 1, bufferedBytes: 2 }
+        : { uploadId: 'asr-1', text: '识别结果', audioSeconds: 1, inferenceSeconds: 0.2 };
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  const scope = { deviceId: 'dev-1', workspaceId: 'ws-1' };
+  await startMobileSpeechAsr('https://connect.example.com', 'token', scope, { requestId: 'start-1', language: 'auto' });
+  await uploadMobileSpeechAsrChunk('https://connect.example.com', 'token', { ...scope, uploadId: 'asr-1', seq: 0 }, new Uint8Array([1, 0]));
+  const result = await finishMobileSpeechAsr('https://connect.example.com', 'token', { ...scope, uploadId: 'asr-1', requestId: 'finish-1' });
+  assert.equal(result.text, '识别结果');
+  assert.equal(requests[1]?.body.audioBase64, 'AQA=');
+  assert.equal(requests[2]?.body.requestId, 'finish-1');
+  assert.equal(requests.every((request) => request.authorization === 'Bearer token'), true);
+});
+
+test('native speech playback uses persistent message identity and one-frame pull requests', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const requests: { url: string; body: Record<string, unknown> }[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    requests.push({ url, body });
+    const payload = url.endsWith('/start')
+      ? { playbackId: 'tts-1', sampleRate: 24000, segmentCount: 1, dispatchBelowMs: 15000, voice: 'stella' }
+      : url.endsWith('/next')
+        ? { frames: ['AQA='], done: true, segmentIndex: 1 }
+        : { stopped: true, absent: false };
+    return new Response(JSON.stringify(payload), { status: 200 });
+  };
+  const scope = { deviceId: 'dev-1', workspaceId: 'ws-1' };
+  await startMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, sessionId: 'sess-1', messageId: 'assistant-1', requestId: 'start-tts' });
+  const next = await nextMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1', requestId: 'next-tts' });
+  assert.deepEqual(next.frames, ['AQA=']);
+  assert.equal(requests[1]?.body.maxFrames, 1);
+  assert.equal(requests[1]?.body.requestId, 'next-tts');
+  await stopMobileSpeechPlayback('https://connect.example.com', 'token', { ...scope, playbackId: 'tts-1' });
+  assert.equal(requests[2]?.url.endsWith('/speech/tts/stop'), true);
+});
 
 test('session list allows Server command timeout before aborting without extending access calls', async (t) => {
   const originalFetch = globalThis.fetch;

@@ -17,6 +17,8 @@ import { WorkspacePolicy } from './workspace-policy.js';
 import type { ExpertRuntime } from './experts/runtime.js';
 import { ExpertConnectorCommands } from './experts/connector.js';
 import type { GeneratedExpertPresentation } from './generated-expert-presentation.js';
+import { NativeSpeechBridge } from './native-speech.js';
+import type { HostReadAloud, HostSpeechController } from '../host-api.js';
 
 export interface ConnectorRuntimeOptions {
   readonly ctx: RuntimeHostContext;
@@ -44,6 +46,7 @@ export class ConnectorRuntime extends EventEmitter {
   readonly #sessionListDiagnostics = new SessionListDiagnostics();
   #host: HostSessionAdapter | null = null;
   #commands: CommandHandler | null = null;
+  #speech: NativeSpeechBridge | null = null;
   #interactions: InteractionBridge | null = null;
   readonly #serverRequests = new Map<string, {
     resolve(value: unknown): void;
@@ -96,6 +99,7 @@ export class ConnectorRuntime extends EventEmitter {
       this.#interactions?.handoffAllToDesktop();
       // DSH remains the source of truth; clients follow a fresh snapshot.
       this.#host?.dispose();
+      this.#speech?.dispose(protocolError('connector_offline', 'Server connection was lost', true));
       this.#commands?.dispose(protocolError('connector_offline', 'Server connection was lost', true));
       this.#rejectServerRequests(protocolError('connector_offline', 'Server connection was lost', true));
       this.emit('state', 'offline');
@@ -154,6 +158,7 @@ export class ConnectorRuntime extends EventEmitter {
     this.#interactions?.dispose();
     this.#interactions = null;
     this.#host?.dispose();
+    this.#speech?.dispose();
     this.#commands?.dispose();
     this.#rejectServerRequests(protocolError('connector_stopped', 'Connector stopped'));
     this.#transport.stop();
@@ -333,6 +338,7 @@ export class ConnectorRuntime extends EventEmitter {
   #configureHost({ deviceId, workspaces, scopes }: WorkspaceGrants & { readonly deviceId: string }): void {
     this.#interactions?.dispose();
     this.#host?.dispose();
+    this.#speech?.dispose(protocolError('connector_reconfigured', 'Connector Host configuration changed'));
     this.#commands?.dispose(protocolError('connector_reconfigured', 'Connector Host configuration changed'));
     this.#policy.replace({ workspaces, scopes });
     const attachments = this.#attachmentWiring();
@@ -367,6 +373,12 @@ export class ConnectorRuntime extends EventEmitter {
       graceMs: interactionGraceMs(),
     });
     this.#interactions.attach();
+    this.#speech = new NativeSpeechBridge({
+      policy: this.#policy,
+      speechController: () => this.#ctx.get?.('speechController') as HostSpeechController | undefined,
+      readAloud: () => this.#ctx.get?.('readAloud') as HostReadAloud | undefined,
+      authorizeSession: (sessionId, workspaceId) => this.#host!.authorizeSpeechSession(sessionId, workspaceId),
+    });
     const expertCommands = this.#experts
       ? new ExpertConnectorCommands(this.#experts, this.#policy, this.#ctx.workspaceRegistry, this.#host)
       : undefined;
@@ -375,6 +387,7 @@ export class ConnectorRuntime extends EventEmitter {
       host: this.#host,
       ...(expertCommands ? { experts: expertCommands } : {}),
       interactions: this.#interactions,
+      speech: this.#speech,
       logger: { info: (message: string) => {
         this.#sessionListDiagnostics.record(message);
         this.#logger.info?.(message);

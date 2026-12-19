@@ -1,7 +1,7 @@
 import type { ConnectorScope, WorkspaceGrant, WorkspaceGrants } from '../types.js';
 import { protocolError } from './request-cache.js';
 
-const VALID_SCOPES: ReadonlySet<string> = new Set(['read', 'prompt', 'approve', 'cancel']);
+const VALID_SCOPES: ReadonlySet<string> = new Set(['read', 'prompt', 'approve', 'cancel', 'speech']);
 
 /** Fail-closed workspace and action authorization for every Host operation. */
 export class WorkspacePolicy {

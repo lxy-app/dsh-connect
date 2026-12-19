@@ -254,7 +254,7 @@ window.__ModuleLoader__.load({
     // Single source for action order and labels; the pairing screen and the
     // post-pairing grant editor must offer exactly the same vocabulary.
     const SCOPE_OPTIONS: ReadonlyArray<readonly [ConnectorScope, string]> = [
-      ['read', 'read'], ['prompt', 'prompt'], ['approve', 'approve'], ['cancel', 'cancelRun'],
+      ['read', 'read'], ['prompt', 'prompt'], ['approve', 'approve'], ['cancel', 'cancelRun'], ['speech', 'speech'],
     ];
     const scopeLabel = (t: Translate, scope: ConnectorScope): string => t(scope === 'cancel' ? 'cancelRun' : scope);
     const creationModelKey = (choice: CreationModelChoice): string => JSON.stringify([choice.provider, choice.model]);
@@ -791,7 +791,7 @@ window.__ModuleLoader__.load({
         changeServerConfirm: '更换 Server 将断开当前连接、清除本机设备凭据，并要求重新配对授权。是否继续？',
         cancel: '取消', back: '返回', retry: '重新连接', disconnect: '断开连接', rePair: '重新配对',
         challengeTitle: '核对设备并选择授权范围', challengeCopy: '当前尚未配对完成。请核对指纹并选择工作区；点击“确认授权并上线”后才会完成配对，此前 Server 不能读取任何会话。',
-        workspace: '工作区授权', scopes: '允许的动作', read: '查看会话', prompt: '发送指令', approve: '远程审批', cancelRun: '取消 Turn',
+        workspace: '工作区授权', scopes: '允许的动作', read: '查看会话', prompt: '发送指令', approve: '远程审批', cancelRun: '取消 Turn', speech: '语音转写与朗读（使用本机 DSH 凭据计费）',
         connected: '已连接', offline: '已离线', fingerprint: '设备指纹', deviceId: '设备 ID', version: 'Connector 版本',
         listDiagnosticTitle: '最近会话列表诊断', listDiagnosticEmpty: '尚无列表请求。',
         listReceived: '已收到', listHostStarted: '正在读取 Host 列表', listHostPending: 'Host 超时仍未结束',
@@ -874,7 +874,7 @@ window.__ModuleLoader__.load({
         changeServerConfirm: 'Changing the Server will disconnect this desktop, remove its local device credential, and require pairing and authorization again. Continue?',
         cancel: 'Cancel', back: 'Back', retry: 'Reconnect', disconnect: 'Disconnect', rePair: 'Pair again',
         challengeTitle: 'Verify this device and choose grants', challengeCopy: 'Pairing is not complete yet. Verify the fingerprint and choose workspaces; it completes only after you select Authorize and go online. The Server cannot read sessions before then.',
-        workspace: 'Workspace grants', scopes: 'Allowed actions', read: 'Read sessions', prompt: 'Send prompts', approve: 'Remote approvals', cancelRun: 'Cancel turns',
+        workspace: 'Workspace grants', scopes: 'Allowed actions', read: 'Read sessions', prompt: 'Send prompts', approve: 'Remote approvals', cancelRun: 'Cancel turns', speech: 'Speech transcription and read-aloud (billed to this desktop’s DSH credentials)',
         connected: 'Connected', offline: 'Offline', fingerprint: 'Device fingerprint', deviceId: 'Device ID', version: 'Connector version',
         listDiagnosticTitle: 'Recent session-list diagnostics', listDiagnosticEmpty: 'No list request yet.',
         listReceived: 'Received', listHostStarted: 'Reading Host list', listHostPending: 'Host still pending after timeout',
@@ -1832,7 +1832,7 @@ window.__ModuleLoader__.load({
       const [pairingCode, setPairingCode] = useState('');
       const [deviceName, setDeviceName] = useState('DSH Desktop');
       const [selected, setSelected] = useState<string[]>([]);
-      const [scopes, setScopes] = useState<Record<ConnectorScope, boolean>>({ read: true, prompt: false, approve: false, cancel: false });
+      const [scopes, setScopes] = useState<Record<ConnectorScope, boolean>>({ read: true, prompt: false, approve: false, cancel: false, speech: false });
       // null means "no pending edit": the card then mirrors the persisted grant.
       const [grantDraft, setGrantDraft] = useState<{ workspaces: string[]; scopes: ConnectorScope[] } | null>(null);
       const [grantWorkspaceQuery, setGrantWorkspaceQuery] = useState('');

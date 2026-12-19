@@ -3,7 +3,7 @@ import type { SessionListDiagnostic } from './lib/session-list-diagnostics.js';
 export type UnknownRecord = Record<string, unknown>;
 export type TransportEnvelope = Record<string, unknown>;
 
-export const CONNECTOR_SCOPES = ['read', 'prompt', 'approve', 'cancel'] as const;
+export const CONNECTOR_SCOPES = ['read', 'prompt', 'approve', 'cancel', 'speech'] as const;
 export type ConnectorScope = (typeof CONNECTOR_SCOPES)[number];
 
 export interface WorkspaceGrant {

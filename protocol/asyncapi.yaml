@@ -66,6 +66,22 @@ channels:
         the Server does not persist feedback results or idempotency copies. Connector
         de-duplicates only while its process cache survives; Host CAS and absent-on-delete
         protect uncertain retries after that cache is lost.
+
+        Native DSH speech adds only unary request/result commands on this existing
+        channel: `speech.catalog`, `speech.asr.start/chunk/finish/cancel`, and
+        `speech.tts.start/next/stop`. Normal methods require the explicit `speech`
+        workspace grant; ASR cancel and TTS stop are restricted owner-bound cleanup
+        that may still be dispatched after that grant is revoked. Each ASR chunk is
+        one small command containing canonical base64 headerless PCM16 (16 kHz mono,
+        at most 16 KiB decoded), never WAV; Connector assembles WAV only at finish.
+        TTS uses client-driven `speech.tts.next` pulls of one or two base64 PCM frames.
+
+        Audio and transcripts are deliberately not Session events on either the
+        Connector or mobile event channels. They are transient operation results,
+        not `(sessionId,seq)` Session Log facts, and must not be replayed as history.
+        Unary REST-to-command pulls keep each Connector WebSocket result bounded,
+        preserve playback backpressure, and avoid mixing ephemeral audio cursors
+        with durable event recovery. No speech audio event kind is defined.
       message:
         oneOf:
           - $ref: schemas/v1/pairing.schema.json#/$defs/PairChallenge
@@ -95,6 +111,9 @@ channels:
       display-safe frames: `assistant.stream` deltas, compact `session.snapshot`,
       user/assistant/turn/model-selection events and connector errors. Raw tool payloads are filtered
       at the Server. Native clients use the transcript HTTP endpoint as fallback.
+      Native speech audio and transcripts are excluded for the same reason: clients
+      use the unary `/v1/mobile/speech/*` REST routes, whose ASR chunks and TTS frame
+      pulls are transient and cannot participate in Session event recovery.
     parameters:
       deviceId:
         schema: {type: string}

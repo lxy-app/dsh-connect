@@ -230,6 +230,64 @@ export type MobileMessage = {
 
 export type MobileMessageFeedbackRating = 'positive' | 'negative';
 
+export type MobileSpeechState = 'ready' | 'preparing' | 'sign-in-required' | 'unavailable';
+
+export type MobileSpeechCatalog = {
+  asr: {
+    state: MobileSpeechState;
+    maxPcmBytes: number;
+    maxDurationSeconds: number;
+    providerId?: string;
+    providerName?: string;
+    providerLocation?: 'host-local' | 'cloud';
+    language?: string;
+  };
+  tts: {
+    state: MobileSpeechState;
+    voices?: string[];
+    voice?: string;
+    sampleRate?: number;
+  };
+};
+
+export type MobileSpeechScope = {
+  deviceId: string;
+  workspaceId: string;
+};
+
+export type MobileSpeechTarget = MobileSpeechScope & {
+  sessionId: string;
+  messageId: string;
+};
+
+export type MobileSpeechAsrStart = {
+  uploadId: string;
+  maxChunkBytes: number;
+  maxPcmBytes: number;
+  maxDurationSeconds: number;
+};
+
+export type MobileSpeechTranscript = {
+  uploadId: string;
+  text: string;
+  audioSeconds: number;
+  inferenceSeconds: number;
+};
+
+export type MobileSpeechPlaybackStart = {
+  playbackId: string;
+  sampleRate: number;
+  segmentCount: number;
+  dispatchBelowMs: number;
+  voice: string;
+};
+
+export type MobileSpeechPlaybackNext = {
+  frames: string[];
+  done: boolean;
+  segmentIndex: number;
+};
+
 export type MobileMessageFeedbackCategory =
   | 'task-result'
   | 'instruction-following'

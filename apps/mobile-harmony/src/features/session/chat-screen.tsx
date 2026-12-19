@@ -94,7 +94,12 @@ import {
   MobileApiError,
   promptMobileSession,
   uploadMobileAttachment,
+  startMobileSpeechAsr,
+  uploadMobileSpeechAsrChunk,
+  finishMobileSpeechAsr,
+  cancelMobileSpeechAsr,
 } from '@/lib/mobile-api';
+import { DshAsrUploadSession } from '@shared/lib/dsh-asr-upload';
 import { formatTime } from '@shared/lib/format';
 import { markdownToPlainText } from '@/lib/markdown';
 import { resolvePendingReply } from '@shared/lib/pending-reply';
@@ -164,6 +169,7 @@ function ChatScreenContent() {
   const deviceId = single(params.deviceId);
   const workspaceId = single(params.workspaceId);
   const playbackScope = `${deviceId}:${workspaceId}:${sessionId}`;
+  useEffect(() => () => { void stopSpeaking(); }, [playbackScope, stopSpeaking]);
   const title = single(params.title) || '会话';
   const deviceName = single(params.deviceName) || '';
   const workspaceName = single(params.workspaceName) || '';
@@ -249,6 +255,7 @@ function ChatScreenContent() {
   const voiceCancelArmedRef = useRef(false);
   const voiceStartGeneration = useRef(0);
   const cloudSessionRef = useRef<VolcAsrSession | null>(null);
+  const dshSessionRef = useRef<DshAsrUploadSession | null>(null);
   const pendingPcmRef = useRef<Uint8Array | null>(null);
   const audioStreamOwnerRef = useRef<number | null>(null);
   const audioStreamStopRef = useRef<() => void>(() => undefined);
@@ -306,6 +313,7 @@ function ChatScreenContent() {
   const finishCloudVoice = useCallback((text: string) => {
     clearVoiceFinishTimer();
     cloudSessionRef.current = null;
+    dshSessionRef.current = null;
     stopCloudAudio();
     resetVoice();
     const transcript = text.trim();
@@ -315,6 +323,8 @@ function ChatScreenContent() {
     clearVoiceFinishTimer();
     cloudSessionRef.current?.abort();
     cloudSessionRef.current = null;
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     stopCloudAudio();
     resetVoice();
     Alert.alert('语音识别未完成', cause instanceof Error ? cause.message : '请稍后重试。');
@@ -325,6 +335,19 @@ function ChatScreenContent() {
     channels: 1,
     encoding: 'int16',
     onBuffer: (buffer) => {
+      const dshSession = dshSessionRef.current;
+      if (dshSession) {
+        if (buffer.sampleRate !== 16_000 || buffer.channels !== 1) {
+          failCloudVoice(new Error(`当前麦克风输出为 ${buffer.sampleRate} Hz / ${buffer.channels} 声道，无法按 16 kHz 单声道识别。`));
+          return;
+        }
+        try {
+          dshSession.push(new Uint8Array(buffer.data.slice(0)));
+        } catch (cause) {
+          failCloudVoice(cause);
+        }
+        return;
+      }
       const session = cloudSessionRef.current;
       if (!session) return;
       if (buffer.sampleRate !== 16_000 || buffer.channels !== 1) {
@@ -409,6 +432,8 @@ function ChatScreenContent() {
     clearVoiceFinishTimer();
     ExpoSpeechRecognitionModule.abort();
     cloudSessionRef.current?.abort();
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     stopCloudAudio();
   }, [clearVoiceFinishTimer, stopCloudAudio]);
 
@@ -773,10 +798,17 @@ function ChatScreenContent() {
     // enabling auto-play is not required again after the recording ends.
     if (voiceMode || transcript?.active || streamText) return;
     lastSpokenSeq.current = latest.seq;
-    void speak(markdownToPlainText(latest.text), { key: `${playbackScope}:turn-${lastCompletedTurn.key}` }).catch((cause: unknown) => {
+    if (voiceSettings.ttsProvider === 'dsh' && latest.idPersistent !== true) {
+      lastSpokenSeq.current = latest.seq;
+      return;
+    }
+    void speak(markdownToPlainText(latest.text), {
+      key: `${playbackScope}:turn-${lastCompletedTurn.key}`,
+      ...(voiceSettings.ttsProvider === 'dsh' ? { target: { deviceId, workspaceId, sessionId, messageId: latest.id } } : {}),
+    }).catch((cause: unknown) => {
       Alert.alert('语音播报失败', cause instanceof Error ? cause.message : '请稍后重试。');
     });
-  }, [lastCompletedTurn, playbackScope, speak, streamText, transcript?.active, voiceHydrated, voiceMode, voiceSettings.autoPlay]);
+  }, [deviceId, lastCompletedTurn, playbackScope, sessionId, speak, streamText, transcript?.active, voiceHydrated, voiceMode, voiceSettings.autoPlay, voiceSettings.ttsProvider, workspaceId]);
 
   const loadOlder = useCallback(async () => {
     if (!olderCursor || loadingOlder) return;
@@ -1166,6 +1198,43 @@ function ChatScreenContent() {
       // resume from the same position after the user finishes speaking.
       await pauseSpeaking({ forRecording: true });
       if (generation !== voiceStartGeneration.current || voiceStopRequested.current) return;
+      if (voiceSettings.asrProvider === 'dsh') {
+        const permission = await requestRecordingPermissionsAsync();
+        if (!permission.granted) throw new Error('请允许麦克风权限后重试。');
+        const scope = { deviceId, workspaceId };
+        const session = new DshAsrUploadSession({
+          start: (signal) => authorized((serverUrl, token) => startMobileSpeechAsr(serverUrl, token, scope, {
+            requestId: createRequestId('asr_start'), language: 'auto', signal,
+          })),
+          upload: (uploadId, seq, pcm, signal) => authorized((serverUrl, token) => uploadMobileSpeechAsrChunk(serverUrl, token, {
+            ...scope, uploadId, seq,
+          }, pcm, signal)),
+          finish: async (uploadId, requestId, signal) => {
+            const result = await authorized((serverUrl, token) => finishMobileSpeechAsr(serverUrl, token, { ...scope, uploadId, requestId }, signal));
+            return result.text;
+          },
+          cancel: (uploadId) => authorized((serverUrl, token) => cancelMobileSpeechAsr(serverUrl, token, { ...scope, uploadId })),
+        }, createRequestId('asr_finish'));
+        dshSessionRef.current = session;
+        await session.start();
+        if (generation !== voiceStartGeneration.current || voiceStopRequested.current) {
+          await session.cancel();
+          return;
+        }
+        audioStreamOwnerRef.current = generation;
+        await setAudioModeAsync(RECORDING_AUDIO_MODE);
+        await audioStream.start();
+        if (generation !== voiceStartGeneration.current || voiceStopRequested.current) {
+          stopCloudAudio(generation);
+          await session.cancel();
+          return;
+        }
+        voiceStarting.current = false;
+        setVoicePreparing(false);
+        setVoiceListening(true);
+        setVoiceStopping(false);
+        return;
+      }
       if (voiceSettings.asrProvider === 'volcengine') {
         await startCloudVoice(generation);
         return;
@@ -1179,7 +1248,7 @@ function ChatScreenContent() {
       ExpoSpeechRecognitionModule.start({ lang: voiceSettings.language, interimResults: true, continuous: false, maxAlternatives: 1 });
     } catch (cause) {
       if (generation !== voiceStartGeneration.current) return;
-      if (voiceSettings.asrProvider === 'volcengine') failCloudVoice(cause);
+      if (voiceSettings.asrProvider === 'volcengine' || voiceSettings.asrProvider === 'dsh') failCloudVoice(cause);
       else {
         resetVoice();
         Alert.alert('无法启动语音识别', cause instanceof Error ? cause.message : '请稍后重试。');
@@ -1192,6 +1261,8 @@ function ChatScreenContent() {
       voiceStartGeneration.current += 1;
       cloudSessionRef.current?.abort();
       cloudSessionRef.current = null;
+      void dshSessionRef.current?.cancel();
+      dshSessionRef.current = null;
       if (voiceSettings.asrProvider === 'system') {
         markSystemVoiceClosing();
         ExpoSpeechRecognitionModule.abort();
@@ -1204,6 +1275,21 @@ function ChatScreenContent() {
     voiceCancelArmedRef.current = false;
     setVoiceCancelArmed(false);
     setVoiceStopping(true);
+    if (voiceSettings.asrProvider === 'dsh') {
+      const session = dshSessionRef.current;
+      if (!session) {
+        resetVoice();
+        return;
+      }
+      const currentGeneration = voiceStartGeneration.current;
+      stopCloudAudio();
+      void session.finish().then((text) => {
+        if (currentGeneration === voiceStartGeneration.current) finishCloudVoice(text);
+      }).catch((cause: unknown) => {
+        if (currentGeneration === voiceStartGeneration.current) failCloudVoice(cause);
+      });
+      return;
+    }
     if (voiceSettings.asrProvider === 'volcengine') {
       const session = cloudSessionRef.current;
       if (!session) {
@@ -1231,6 +1317,8 @@ function ChatScreenContent() {
     clearVoiceFinishTimer();
     cloudSessionRef.current?.abort();
     cloudSessionRef.current = null;
+    void dshSessionRef.current?.cancel();
+    dshSessionRef.current = null;
     if (voiceSettings.asrProvider === 'system') {
       markSystemVoiceClosing();
       ExpoSpeechRecognitionModule.abort();
@@ -1406,6 +1494,7 @@ function ChatScreenContent() {
                   liveText={running ? streamText : ''}
                   now={nowTick}
                   playbackScope={playbackScope}
+                  speechTarget={{ deviceId, workspaceId, sessionId }}
                   running={running}
                   readAloudDisabled={voiceMode}
                   feedback={group.final ? messageFeedback.state.items[group.final.id] ?? null : null}

@@ -967,6 +967,7 @@ func (s *Server) connectorUpdateGrants(ctx context.Context, deviceID string, par
 	if err != nil {
 		return protocol.Device{}, errorPtr(protocol.NewError(protocol.CodeInternalError, "could not update desktop grants", true))
 	}
+	s.cancelSpeechOperations(func(op speechOperation) bool { return op.DeviceID == deviceID })
 	s.events.CloseDevice(deviceID)
 	s.audit(store.AuditEntry{OccurredAt: nowUTC(), Actor: "connector", Action: "pair.grants.update", DeviceID: deviceID, Result: "success"})
 	return updated.Device, nil
@@ -1018,7 +1019,7 @@ func orderScopes(values []string) []string {
 	return result
 }
 
-var canonicalScopes = []string{"read", "prompt", "approve", "cancel"}
+var canonicalScopes = []string{"read", "prompt", "approve", "cancel", "speech"}
 
 func hasScope(scopes []string, scope string) bool {
 	for _, value := range scopes {
