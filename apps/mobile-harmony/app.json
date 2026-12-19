@@ -2,7 +2,7 @@
   "expo": {
     "name": "DSH Connect",
     "slug": "dsh-connect",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "dshconnect",
@@ -36,7 +36,7 @@
       "orientation": "default",
       "bundleName": "app.lxy.dshconnect",
       "label": "DSH Connect",
-      "versionCode": 2,
+      "versionCode": 3,
       "compatibleSdkVersion": 21,
       "permissions": [
         {

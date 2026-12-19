@@ -2,7 +2,7 @@
 
 这是实际的 DeepSeek Harness 桌面 Connector，不是根目录的交互原型。
 
-当前兼容 **DSH `^0.3.0-rc.1`**（对应插件 `0.3.0`），不再支持 0.2.x；Node 要求 `^24.22.3 || >=26.13.1`。DSH `0.3.0-rc.1` 及以上请安装 `@lxyapp/dsh-connect@0.3.0`；DSH `0.2.x` 请安装 `@lxyapp/dsh-connect@0.2.x`。DSH 按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围外会在启动时直接禁用 bundle，侧边栏不会出现 Connector 面板，不能使用“版本豁免”代替适配。
+当前兼容 **DSH `^0.3.0-rc.1`**（对应插件 `0.3.1`），不再支持 0.2.x；Node 要求 `^24.22.3 || >=26.13.1`。DSH `0.3.0-rc.1` 及以上请安装 `@lxyapp/dsh-connect@0.3.1`；DSH `0.2.x` 请安装 `@lxyapp/dsh-connect@0.2.x`。DSH 按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围外会在启动时直接禁用 bundle，侧边栏不会出现 Connector 面板，不能使用“版本豁免”代替适配。
 
 0.3 适配核对了 `v0.2.3-alpha.1` 至 `v0.2.3-alpha.4` 以及 `v0.3.0-alpha.1` 的相关升级指南和实际运行接口：模型目录改用 `modelController.catalog()`，Session list 只发送 `cursor` 并继续在 Connector 内做工作区归属与授权过滤；`agents.create()`、Session projection、反馈、附件、上传和交互事件的现有调用保持兼容。历史读取仍使用 `SessionController.events()`，省略 `throughSeq` 时采用 Host 返回的精确 `cursor`；模型选择仍使用公开的 `resolveAgent + llm + agent.model.select`，不调用会保存桌面默认值的 `selectModel`。旧专家 guard API 缺席不会跳过历史预选事实检查，含退役历史的 Session 继续失败关闭。Web Client 改用 Slot 标准 `useTheme` 读取活动明暗配色，并使用插件自有控件，不再导入私有 Client 包。
 
@@ -93,7 +93,7 @@ APP='/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
 CLI='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
 
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop add \
-  '/absolute/path/to/lxyapp-dsh-connect-0.3.0.tgz'
+  '/absolute/path/to/lxyapp-dsh-connect-0.3.1.tgz'
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop why \
   '@lxyapp/dsh-connect'
 ```

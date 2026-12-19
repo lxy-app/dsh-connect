@@ -75,7 +75,7 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
    | DSH 版本 | Connector 安装包 |
    | --- | --- |
-   | `0.3.0-rc.1` 及以上 | `@lxyapp/dsh-connect@0.3.0` |
+   | `0.3.0-rc.1` 及以上 | `@lxyapp/dsh-connect@0.3.1` |
    | `0.2.x` | `@lxyapp/dsh-connect@0.2.x` |
 
    不要将 0.3.x Connector 安装到 DSH 0.2.x，也不要在 DSH 0.3.0-rc.1 及以上继续使用 0.2.x Connector。[npm 包主页](https://www.npmjs.com/package/@lxyapp/dsh-connect)。自行打包时，从仓库根目录进入 `connector/dsh-plugin`，依次运行 `npm ci`、`npm run build`、`npm pack`，选用输出的 `.tgz`。在 Plugins 页确认 active。[桌面安装说明](connector/dsh-plugin/README.md)

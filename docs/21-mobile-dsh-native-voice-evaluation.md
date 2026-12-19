@@ -1,7 +1,7 @@
 # 移动端使用 DSH 原生语音能力评估
 
 - 评估日期：2026-12-19
-- 核对环境：本机 DSH Desktop `0.3.0-rc.4`（`Runtime.getVersion`）、DSH Connect `0.3.0`；Connector 声明兼容 DSH `^0.3.0-rc.1`。
+- 核对环境：本机 DSH Desktop `0.3.0-rc.4`（`Runtime.getVersion`）、DSH Connect `0.3.1`；Connector 声明兼容 DSH `^0.3.0-rc.1`。
 - 核对方式：只读查看已安装 DSH 的服务目录、配置目录与语音相关源码，以及本仓库现有移动端语音实现。**没有调用真实识别/合成服务、没有修改 DSH Profile，也没有做真机验收。** 下文“可行”是架构可行性判断；后续实现及静态/仿真验证状态见下节。
 
 ## 结论摘要
