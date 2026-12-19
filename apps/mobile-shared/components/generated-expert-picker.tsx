@@ -66,33 +66,6 @@ export function GeneratedExpertChip({
   );
 }
 
-/** Visible composer entry for sessions without a selected expert. */
-export function GeneratedExpertButton({
-  disabled,
-  colors,
-  onPress,
-}: {
-  disabled?: boolean;
-  colors: GeneratedExpertColors;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="选择专家"
-      accessibilityState={{ disabled: disabled === true }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.entry,
-        { borderColor: colors.border, backgroundColor: colors.surface, opacity: disabled ? 0.45 : pressed ? 0.75 : 1 },
-      ]}
-    >
-      <Text style={[styles.entryText, { color: colors.accent }]}>＋ 专家</Text>
-    </Pressable>
-  );
-}
-
 /** Modal directory picker for one message. It never edits the selected draft text. */
 export function GeneratedExpertSheet({
   visible,
@@ -300,8 +273,6 @@ const styles = StyleSheet.create({
   done: { borderRadius: 12, alignItems: 'center', justifyContent: 'center', minHeight: 46, marginTop: 8 },
   doneText: { fontSize: 15, fontWeight: '700' },
   chip: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 999, paddingLeft: 10, marginBottom: 6 },
-  entry: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6, marginBottom: 6 },
-  entryText: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
   chipMain: { paddingVertical: 6, paddingRight: 4, maxWidth: 260 },
   chipText: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
   chipRemove: { paddingHorizontal: 8, paddingVertical: 4 },

@@ -20,7 +20,7 @@ import { File } from 'expo-file-system';
 
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
 import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
-import { GeneratedExpertButton, GeneratedExpertChip, GeneratedExpertSheet } from '@shared/components/generated-expert-picker';
+import { GeneratedExpertChip, GeneratedExpertSheet } from '@shared/components/generated-expert-picker';
 import { UserMessageText } from '@shared/components/user-message-text';
 import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
 import { useSessionQueue } from '@shared/hooks/use-session-queue';
@@ -1609,22 +1609,14 @@ function ChatScreenContent() {
               </Pressable>
             </View>
           ) : null}
-          {!voiceActive ? (
-            selectedExpert ? (
-              <GeneratedExpertChip
-                label={`专家 · ${selectedExpert.displayName}`}
-                disabled={expertSelectionBlocked}
-                colors={theme}
-                onPress={openExpertSheet}
-                onRemove={() => setSelectedExpert(null)}
-              />
-            ) : (
-              <GeneratedExpertButton
-                disabled={expertSelectionBlocked}
-                colors={theme}
-                onPress={openExpertSheet}
-              />
-            )
+          {!voiceActive && selectedExpert ? (
+            <GeneratedExpertChip
+              label={`专家 · ${selectedExpert.displayName}`}
+              disabled={expertSelectionBlocked}
+              colors={theme}
+              onPress={openExpertSheet}
+              onRemove={() => setSelectedExpert(null)}
+            />
           ) : null}
           {voiceActive ? null : (
             <AttachmentDraftBar

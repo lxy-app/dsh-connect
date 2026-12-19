@@ -18,7 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActionButton } from '@/components/action-button';
 import { AdaptivePage } from '@/components/adaptive-page';
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
-import { GeneratedExpertButton, GeneratedExpertChip, GeneratedExpertSheet } from '@shared/components/generated-expert-picker';
+import { GeneratedExpertChip, GeneratedExpertSheet } from '@shared/components/generated-expert-picker';
 import { ChatIcon } from '@/components/chat-icon';
 import { EmptyState } from '@/components/empty-state';
 import { ModelSheet } from '@/features/session/model-sheet';
@@ -650,25 +650,17 @@ export function NewSessionScreen() {
                   </View>
                 </View>
               ) : null}
-              {voice.voiceActive ? null : (
+              {!voice.voiceActive && selectedExpert ? (
                 <View style={styles.promptChipRow}>
-                  {selectedExpert ? (
-                    <GeneratedExpertChip
-                      label={`专家 · ${selectedExpert.displayName}`}
-                      disabled={expertSelectionLocked || creating}
-                      colors={theme}
-                      onPress={openExpertSheet}
-                      onRemove={() => chooseExpert(null)}
-                    />
-                  ) : (
-                    <GeneratedExpertButton
-                      disabled={expertSelectionLocked || creating}
-                      colors={theme}
-                      onPress={openExpertSheet}
-                    />
-                  )}
+                  <GeneratedExpertChip
+                    label={`专家 · ${selectedExpert.displayName}`}
+                    disabled={expertSelectionLocked || creating}
+                    colors={theme}
+                    onPress={openExpertSheet}
+                    onRemove={() => chooseExpert(null)}
+                  />
                 </View>
-              )}
+              ) : null}
               {voice.voiceActive ? null : (
                 <AttachmentDraftBar
                   attachments={attachments}
