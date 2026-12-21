@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Avatar, Button, Dropdown, Grid, Layout, Menu, Result, Space, Spin, Tag, Typography, theme } from 'antd';
 import {
@@ -75,12 +75,17 @@ export function App() {
   const { user, loading, signOut } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
+  const contentRef = useRef<HTMLElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const { token } = theme.useToken();
   const { dark, toggle: toggleTheme } = useAdminTheme();
   const screens = Grid.useBreakpoint();
   const narrow = !screens.md;
   const effectiveCollapsed = collapsed || narrow;
+
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [location.pathname]);
 
   if (loading) {
     return (
@@ -131,7 +136,7 @@ export function App() {
     );
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
+    <Layout className="admin-shell">
       <Sider
         className={`admin-sidebar${effectiveCollapsed ? ' admin-sidebar--collapsed' : ''}`}
         collapsible
@@ -179,12 +184,13 @@ export function App() {
         {canViewManagement && !effectiveCollapsed ? <div className="admin-sidebar-footer">DSH CONNECT · ADMIN</div> : null}
       </Sider>
 
-      <Layout>
+      <Layout className="admin-workspace">
         <Header
+          className="admin-header"
           style={{
             background: token.colorBgContainer,
             borderBottom: `1px solid ${token.colorBorderSecondary}`,
-            paddingInline: 20,
+            paddingInline: narrow ? 12 : 20,
             display: 'flex',
             alignItems: 'center',
             gap: 12,
@@ -197,10 +203,10 @@ export function App() {
             aria-label={effectiveCollapsed ? '展开导航' : '收起导航'}
             onClick={() => setCollapsed(!effectiveCollapsed)}
           />
-          <Text strong style={{ fontSize: 16 }}>
+          <Text strong style={{ fontSize: 16, flexShrink: 0, whiteSpace: 'nowrap' }}>
             {navItems.find((item) => item.key === selected)?.label ?? '账号访问'}
           </Text>
-          <Space style={{ marginLeft: 'auto' }}>
+          <Space size={narrow ? 4 : 8} style={{ marginLeft: 'auto', flexShrink: 0 }}>
             <Button
               type="text"
               icon={dark ? <SunOutlined /> : <MoonOutlined />}
@@ -208,7 +214,7 @@ export function App() {
               title={dark ? '切换为浅色主题' : '切换为深色主题'}
               onClick={toggleTheme}
             />
-            <Tag color={roleColors[user.role]}>{roleLabels[user.role] ?? user.role}</Tag>
+            {narrow ? null : <Tag color={roleColors[user.role]}>{roleLabels[user.role] ?? user.role}</Tag>}
             <Dropdown
               menu={{
                 items: [{ key: 'logout', icon: <LogoutOutlined />, label: '退出登录', danger: true }],
@@ -219,12 +225,16 @@ export function App() {
             >
               <Space style={{ cursor: 'pointer' }}>
                 <Avatar size="small" icon={<UserOutlined />} />
-                <span>{user.displayName}</span>
+                {narrow ? null : <span>{user.displayName}</span>}
               </Space>
             </Dropdown>
           </Space>
         </Header>
-        <Content style={{ padding: narrow ? 16 : 24, background: token.colorBgLayout, overflow: 'auto' }}>
+        <Content
+          ref={contentRef}
+          className="admin-content"
+          style={{ padding: narrow ? 16 : 24, background: token.colorBgLayout }}
+        >
           <Suspense
             fallback={
               <div style={{ minHeight: 240, display: 'grid', placeItems: 'center' }}>

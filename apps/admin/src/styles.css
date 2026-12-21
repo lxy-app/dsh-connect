@@ -37,11 +37,44 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The sidebar follows the lightweight grouped-navigation preview in both themes. */
+/* Keep the authenticated shell in the viewport and give Content the only main vertical scrollbar. */
+.admin-shell {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.admin-shell .admin-sidebar {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .admin-sidebar .ant-layout-sider-children {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100%;
+  min-height: 0;
+}
+
+.admin-workspace {
+  min-width: 0;
+  min-height: 0;
+}
+
+.admin-header {
+  flex: 0 0 64px;
+  min-width: 0;
+}
+
+.admin-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
 }
 
 .admin-sidebar-brand {

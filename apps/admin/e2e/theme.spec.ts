@@ -48,6 +48,11 @@ test('uses the purple app icon and palette, persists dark mode and stays within 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(logo).toBeVisible();
   await expect(page.locator('.admin-sidebar-nav .ant-menu-item-group-title').first()).toBeHidden();
+  await expect(page.locator('.admin-header .ant-tag')).toHaveCount(0);
+  await expect(page.locator('.admin-header').getByText('Theme Owner')).toHaveCount(0);
+  expect(await page.locator('.admin-header').evaluate((header) => header.scrollWidth <= header.clientWidth)).toBe(true);
+  await expect(page.locator('.admin-header > .ant-typography')).toHaveCSS('white-space', 'nowrap');
+  expect(await page.locator('.admin-header > .ant-typography').evaluate((title) => title.getBoundingClientRect().height)).toBeLessThanOrEqual(26);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath('overview-narrow.png'), fullPage: true });
 });
