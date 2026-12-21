@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件面向在本仓库中工作的编码代理。修改 `apps/mobile/`、`apps/mobile-harmony/` 或 `apps/mobile-shared/` 时，还必须遵守对应目录下更具体的 `AGENTS.md`。
+本文件面向在本仓库中工作的编码代理。修改 `apps/mobile/`、`apps/mobile-harmony/`、`apps/mobile-shared/` 或 `server-rs/` 时，还必须遵守对应目录下更具体的 `AGENTS.md`。
 
 ## 项目概览
 
@@ -21,6 +21,7 @@ server/internal/server/      REST/WSS、Hub、认证、授权与事件中继
 server/internal/store/       PostgreSQL/SQLite + ent 持久化
 server/ent/schema/           ent schema（手写）
 server/ent/                  ent 生成代码（除 schema 外不要手改）
+server-rs/                   Rust Server + AI/运维 CLI（初始化阶段；PostgreSQL 18 only）
 docs/                        架构、产品、实施路线与验收说明
 prototype/                   独立 HTML 交互原型（产品 + 官网），不连接真实服务
 ```
@@ -37,6 +38,7 @@ prototype/                   独立 HTML 交互原型（产品 + 官网），不
 - `entgo.io/ent` 当前指向含 Go 1.27 代码生成修复的 master 伪版本；升级与退场条件见 `server/README.md` 的 ent schema 小节，改动 `ent/schema/` 前先确认生成器版本与 go.mod 一致。
 - 使用 **Node.js 24**；Connector 的 `engines.node` 明确要求 `^24.22.3 || >=26.13.1`。
 - 默认数据库为 **PostgreSQL 18**，单实例可选择 **SQLite**；PostgreSQL 集成测试需要 Docker，SQLite 测试使用临时文件。
+- Rust 工具链固定在 `server-rs/rust-toolchain.toml`；Rust Server 只支持 **PostgreSQL 18**，不兼容 SQLite，当前仅为初始化骨架。
 - Connector 通过 `engines.dsh` 声明兼容 **DSH `^0.3.0-rc.1`**，不再支持 0.2.x。升级 DSH 到未验证版本后必须核对 Host 方法签名、事件 DTO、插件生命周期和真实 Agent 闭环，不能只改版本范围。
 - 各 npm 工程有独立 `package-lock.json`。在对应目录使用 `npm ci` 或 `npm install`，不要假设根目录能执行 npm 脚本。
 - 新增或升级 Expo 原生模块时，在对应 App 目录使用 `npx expo install <package>`，不要直接用普通 `npm install <package>` 选择版本。
@@ -51,6 +53,7 @@ prototype/                   独立 HTML 交互原型（产品 + 官网），不
 # 本地运行
 make db-up                 # 启动默认 PostgreSQL 18，保留数据卷（SQLite 不需要）
 make run-server            # 自动迁移并引导 Owner，默认 127.0.0.1:8787
+make run-server-rs         # Rust 健康检查骨架，不连接数据库、不实现业务协议
 make admin-install
 make run-admin             # Vite：http://127.0.0.1:5173
 make mobile-install
@@ -61,6 +64,7 @@ make run-mobile-harmony    # 鸿蒙 Metro；需要 DevEco/RNOH 环境与 HAP
 # 分层验证
 make vet                   # go vet ./...
 make test-server           # Go 单元/集成测试
+make check-server-rs       # Rust 格式、Clippy 与 workspace 测试
 make test-connector        # Connector 类型检查、构建与 Node 测试
 make test-e2e              # 真实 Go Server + Connector + 可控 Host 仿真
 make test-admin            # Admin TypeScript 检查
@@ -109,6 +113,11 @@ Server 测试由 `internal/dbtest` 选择数据库，`make test-server` 会用�
 - 数据持久化使用 PostgreSQL（默认）或单实例 SQLite + ent，共用同一套 schema 和 Store；SQLite 不启用多副本或网络文件系统。只手改 `server/ent/schema/`，随后运行 `make ent-gen`；不要手改其余 `server/ent/` 生成文件。
 - Server 不直接读取 DSH 文件，也不保存会话正文。
 - 新增 REST 输入时保持严格解码：未定义字段应被拒绝，而不是静默忽略。
+
+### Rust Server 与 CLI
+
+- 修改 `server-rs/` 前阅读 `server-rs/AGENTS.md` 和 `server-rs/README.md`，保持 COLA 与 Rust crate 边界，不机械复制 Java 模式。
+- Rust 迁移不得改变现有 Go 命令和发布物语义；未完成差分、故障与真实链路验收前，不宣称协议兼容或生产可替换。
 
 ### Connector
 

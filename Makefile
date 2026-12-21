@@ -35,7 +35,7 @@ endif
 .PHONY: help db-up db-down db-reset test test-server test-connector test-e2e \
 	test-admin test-admin-e2e test-mobile test-mobile-harmony vet check run-server run-admin run-mobile run-mobile-harmony admin-install \
 	admin-build website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build ent-gen \
-	ent-upgrade-check run-preview-worker
+	ent-upgrade-check run-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs
 
 help:
 	@echo "db-up          启动 PostgreSQL 18（docker compose）"
@@ -43,10 +43,12 @@ help:
 	@echo "db-reset       停止数据库并删除数据卷（破坏性）"
 	@echo "run-server     启动 Go Server（自动执行 ent 迁移与 Owner 引导）"
 	@echo "run-preview-worker 启动独立 Office 转 PDF Worker（需 LibreOffice）"
+	@echo "run-server-rs  启动 Rust Server 初始化骨架（非生产实现）"
 	@echo "run-admin      启动管理后台开发服务器（Vite）"
 	@echo "run-mobile     启动 Expo Metro（需先安装 Development Build）"
 	@echo "test           全部既有测试（Server + Connector）"
 	@echo "check          vet + Server/Connector 测试与 E2E + Admin 组件测试 + Mobile 检查"
+	@echo "check-server-rs Rust workspace 格式、Clippy 与单元测试"
 	@echo "ent-gen        修改 ent/schema 后重新生成实体代码"
 	@echo "ent-upgrade-check 检查 ent 是否已发布含 Go 1.27 修复的正式版"
 	@echo "website-deploy 编译 Website，使用 SSH 密钥通过 SCP 部署到 lxy.app"
@@ -75,6 +77,17 @@ test: test-server test-connector
 test-server:
 	DSH_CONNECT_TEST_DATABASE_DIALECT=postgres go -C server test ./...
 	DSH_CONNECT_TEST_DATABASE_DIALECT=sqlite go -C server test ./...
+
+fmt-server-rs:
+	cd server-rs && cargo fmt --all -- --check
+
+vet-server-rs:
+	cd server-rs && cargo clippy --workspace --all-targets --locked -- -D warnings
+
+test-server-rs:
+	cd server-rs && cargo test --workspace --locked
+
+check-server-rs: fmt-server-rs vet-server-rs test-server-rs
 
 test-connector:
 	npm --prefix connector/dsh-plugin test
@@ -108,6 +121,9 @@ check: vet test test-e2e test-admin test-mobile test-mobile-harmony
 
 run-server:
 	go -C server run ./cmd/server
+
+run-server-rs:
+	cd server-rs && cargo run --locked -p dsh-connect-server
 
 run-preview-worker:
 	go -C server run ./cmd/preview-worker

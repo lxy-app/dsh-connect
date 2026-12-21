@@ -1,0 +1,51 @@
+[workspace]
+members = [
+    "crates/adapter",
+    "crates/app",
+    "crates/cli",
+    "crates/domain",
+    "crates/infrastructure",
+    "crates/protocol",
+    "crates/server",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.4.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+repository = "https://github.com/lxy-app/dsh-connect"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1.0"
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+dsh-connect-adapter = { path = "crates/adapter", version = "0.4.0" }
+dsh-connect-app = { path = "crates/app", version = "0.4.0" }
+dsh-connect-infrastructure = { path = "crates/infrastructure", version = "0.4.0" }
+dsh-connect-protocol = { path = "crates/protocol", version = "0.4.0" }
+http-body-util = "0.1"
+secrecy = "0.10"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = [
+    "macros",
+    "net",
+    "rt",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "deny"

@@ -30,6 +30,7 @@ jobs:
     outputs:
       full: ${{ steps.manual.outputs.full || steps.filter.outputs.full }}
       server: ${{ steps.filter.outputs.server }}
+      server_rs: ${{ steps.filter.outputs.server_rs }}
       connector: ${{ steps.filter.outputs.connector }}
       e2e: ${{ steps.filter.outputs.e2e }}
       admin: ${{ steps.filter.outputs.admin }}
@@ -62,6 +63,9 @@ jobs:
               - 'scripts/ci/**'
             server:
               - 'server/**'
+              - 'protocol/**'
+            server_rs:
+              - 'server-rs/**'
               - 'protocol/**'
             connector:
               - 'connector/dsh-plugin/**'
@@ -207,6 +211,24 @@ jobs:
       - name: Verify npm package contents
         working-directory: connector/dsh-plugin
         run: npm pack --dry-run
+
+  server_rs:
+    name: Rust Server Bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: changes
+    if: ${{ needs.changes.outputs.full == 'true' || needs.changes.outputs.server_rs == 'true' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+
+      - name: Check Rust workspace
+        run: make check-server-rs
 
   e2e:
     name: Cross-component E2E
@@ -409,7 +431,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: always()
-    needs: [changes, workflow_lint, server, connector, e2e, admin, mobile, harmony, website, docker]
+    needs: [changes, workflow_lint, server, server_rs, connector, e2e, admin, mobile, harmony, website, docker]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -420,6 +442,7 @@ jobs:
             "changes=$CHANGES_RESULT" \
             "workflow_lint=$WORKFLOW_LINT_RESULT" \
             "server=$SERVER_RESULT" \
+            "server_rs=$SERVER_RS_RESULT" \
             "connector=$CONNECTOR_RESULT" \
             "e2e=$E2E_RESULT" \
             "admin=$ADMIN_RESULT" \
@@ -431,6 +454,7 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           WORKFLOW_LINT_RESULT: ${{ needs.workflow_lint.result }}
           SERVER_RESULT: ${{ needs.server.result }}
+          SERVER_RS_RESULT: ${{ needs.server_rs.result }}
           CONNECTOR_RESULT: ${{ needs.connector.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
           ADMIN_RESULT: ${{ needs.admin.result }}

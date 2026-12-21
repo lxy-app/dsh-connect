@@ -258,6 +258,18 @@ make run-admin        # http://127.0.0.1:5173
 
 详细配置、迁移和管理 API 见 [server/README.md](server/README.md)，管理后台见 [apps/admin/README.md](apps/admin/README.md)，移动工程见 [apps/mobile/README.md](apps/mobile/README.md)，Connector 见 [connector/dsh-plugin/README.md](connector/dsh-plugin/README.md)。
 
+### Rust Server 与 AI 管理 CLI（v0.4 初始化）
+
+`server-rs/` 是并行开发的 Rust workspace，采用融合 COLA 职责边界的 crate 结构。当前只包含健康检查、配置与运行时骨架，以及 `dsh-connect --help` CLI 入口；不实现业务 API，不连接数据库，不替换 Go Server。Rust 版数据库目标仅为 PostgreSQL 18，不提供 SQLite 兼容。
+
+```sh
+make check-server-rs
+make run-server-rs
+cd server-rs && cargo run -p dsh-connect-cli -- --help
+```
+
+架构、依赖方向、CLI 安全约束和后续顺序见 [Rust Server 说明](server-rs/README.md)。
+
 ### 调试示例
 
 ```sh
@@ -278,6 +290,7 @@ make test-admin    # 管理后台类型检查与组件测试
 make test-admin-e2e # 管理后台浏览器测试，需先安装 Chromium
 make test-mobile   # 主线移动端 ESLint、TypeScript 与单元测试
 make test-mobile-harmony # 鸿蒙壳 ESLint、TypeScript 与单元测试
+make check-server-rs # Rust workspace 格式、Clippy 与单元测试
 make check         # go vet、Server/Connector 测试与 E2E、Admin 和两套移动端检查与单测
 ```
 
@@ -319,6 +332,7 @@ dsh-connect/
 │   ├── cmd/server/               # Go Server 入口
 │   ├── ent/                      # ent schema 与生成的实体代码
 │   └── internal/                 # API、Hub、路由、协议、Store 与 dbtest/pgtest
+├── server-rs/                    # Rust Server + AI/运维 CLI（初始化；PostgreSQL 18 only）
 ├── website/                      # 项目官网与用户手册
 ├── docs/                         # 产品、架构、原型与实施路线
 └── prototype/                    # 独立 HTML 交互原型（产品 + 官网）
@@ -342,6 +356,7 @@ dsh-connect/
 | [20-expert-ai-creation-mvp.md](docs/20-expert-ai-creation-mvp.md) | 当前本机 AI 创建与逐条专家调用范围、验证与风险 |
 | [11-ci-cd.md](docs/11-ci-cd.md) | GitHub Actions 质量门禁、组件发布、Website 部署与运维边界 |
 | [server/README.md](server/README.md) | Server 配置、PostgreSQL/SQLite + ent 迁移与管理 API |
+| [server-rs/README.md](server-rs/README.md) | Rust Server 的 COLA 融合结构、PG-only 约束与 AI 管理 CLI 初始化 |
 | [apps/admin/README.md](apps/admin/README.md) | 管理后台开发、页面与权限模型 |
 | [apps/mobile/README.md](apps/mobile/README.md) | iOS/Android Expo 工程、Development Build、模块与安全边界 |
 | [apps/mobile-harmony/README.md](apps/mobile-harmony/README.md) | 鸿蒙 SDK 55 + RNOH 壳、HAP 构建、签名与真机验证 |

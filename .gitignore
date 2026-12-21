@@ -11,6 +11,7 @@ connector/dsh-plugin/data/
 # Build outputs
 bin/
 dist/
+/server-rs/target/
 .test-build/
 coverage/
 test-results/

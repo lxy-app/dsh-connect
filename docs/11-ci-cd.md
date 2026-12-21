@@ -20,12 +20,13 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 - `main` 分支推送。
 - 手动 `workflow_dispatch`；此时运行全部组件检查。
 
-工作流使用 Go 1.26、Node.js 24 和 PostgreSQL 18。Server 测试设置 `DSH_CONNECT_REQUIRE_PG=1`，PostgreSQL 不可用或测试失败不会被当作跳过成功。
+工作流使用 Go 1.26、Node.js 24、Rust 1.100.1 和 PostgreSQL 18。Server 测试设置 `DSH_CONNECT_REQUIRE_PG=1`，PostgreSQL 不可用或测试失败不会被当作跳过成功。
 
 | 检查 | 内容 | 默认变更范围 |
 |---|---|---|
 | Workflow Lint | 使用固定版本 actionlint 检查所有 GitHub Actions 工作流 | 任一 workflow、Dependabot Actions 配置或完整检查 |
 | Server | gofmt、`go vet`、PostgreSQL/SQLite 测试 | `server/`、`protocol/` |
+| Rust Server Bootstrap | rustfmt、Clippy `-D warnings`、workspace 单元测试；不连接数据库、不替代 Go 验收 | `server-rs/`、`protocol/` |
 | ent 一致性 | 重新生成并检查生成代码无差异 | ent schema、`go.mod`、`go.sum` 或完整检查 |
 | Connector | 严格 TypeScript、构建、Node 测试、npm pack dry-run | Connector、`protocol/` |
 | Cross-component E2E | 真实 Go Server + Connector + 可控 Host，分别覆盖两种数据库 | Server、Connector、`protocol/` |
@@ -44,6 +45,8 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 仓库设置中应把 **`CI Gate`** 配置为 `main` 的必需状态检查，而不是分别要求所有可能按路径跳过的组件任务。
 
 ## 3. Server + Admin 镜像发布
+
+当前发布流程仍只构建和发布 Go Server；`server-rs/` 初始化骨架不进入现有镜像，也不具备业务兼容或生产发布资格。
 
 工作流：`.github/workflows/release-server.yml`。
 
