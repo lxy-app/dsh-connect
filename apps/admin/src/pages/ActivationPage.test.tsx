@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
+import { AdminThemeProvider } from '../theme/ThemeProvider';
 import { ActivationPage } from './ActivationPage';
 
 const apiMocks = vi.hoisted(() => ({
@@ -40,13 +41,15 @@ function LocationProbe() {
 
 function renderPage(initialEntry = '/activate') {
   return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
-      <LocationProbe />
-      <Routes>
-        <Route path="/activate" element={<ActivationPage />} />
-        <Route path="/my/devices" element={<div>首台设备引导</div>} />
-      </Routes>
-    </MemoryRouter>,
+    <AdminThemeProvider>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <LocationProbe />
+        <Routes>
+          <Route path="/activate" element={<ActivationPage />} />
+          <Route path="/my/devices" element={<div>首台设备引导</div>} />
+        </Routes>
+      </MemoryRouter>
+    </AdminThemeProvider>,
   );
 }
 

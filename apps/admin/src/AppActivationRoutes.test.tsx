@@ -9,7 +9,7 @@ const activateMock = vi.hoisted(() => vi.fn());
 
 vi.mock('./auth/AuthProvider', () => ({ useAuth: useAuthMock }));
 vi.mock('./theme/ThemeProvider', () => ({
-  useAdminTheme: () => ({ dark: false, toggleTheme: vi.fn() }),
+  useAdminTheme: () => ({ dark: false, toggle: vi.fn() }),
 }));
 
 beforeEach(() => {
@@ -46,5 +46,8 @@ it('keeps the existing login route and its invitation entry', async () => {
 
   expect(await screen.findByRole('button', { name: /登\s*录/ })).toBeInTheDocument();
   expect(screen.getByRole('link', { name: '有邀请码？加入内测' })).toHaveAttribute('href', '/activate');
+  expect(screen.getByText('邀请制内测中')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '切换为深色主题' })).toBeInTheDocument();
+  expect(screen.getByPlaceholderText('请输入密码')).toBeInTheDocument();
   expect(screen.queryByText('受邀访客 · 三步激活账号')).not.toBeInTheDocument();
 });

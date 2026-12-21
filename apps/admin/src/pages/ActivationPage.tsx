@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Card, Checkbox, Form, Input, Space, Steps, Typography, theme } from 'antd';
+import { Alert, Button, Checkbox, Form, Input, Space, Steps, Typography } from 'antd';
 import { KeyOutlined, LockOutlined, MailOutlined, UserOutlined } from '@ant-design/icons';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ApiError, publicApi } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
+import { AuthLayout } from '../components/AuthLayout';
 
-const { Paragraph, Text, Title } = Typography;
+const { Paragraph } = Typography;
 
 const API_ERROR_MESSAGES: Record<string, string> = {
   invitation_invalid: '邀请码无效，请检查后重试',
@@ -67,7 +68,6 @@ export function ActivationPage() {
   const { activate } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const { token } = theme.useToken();
   const [invitationForm] = Form.useForm<InvitationFormValues>();
   const [emailForm] = Form.useForm<EmailFormValues>();
   const [accountForm] = Form.useForm<AccountFormValues>();
@@ -211,25 +211,7 @@ export function ActivationPage() {
   };
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'grid',
-        placeItems: 'center',
-        gridTemplateColumns: 'minmax(0, 1fr)',
-        width: '100%',
-        boxSizing: 'border-box',
-        background: `linear-gradient(160deg, ${token.colorBgLayout} 0%, ${token.colorBgContainer} 100%)`,
-        padding: 24,
-      }}
-    >
-      <Card style={{ width: 560, maxWidth: '100%', boxShadow: '0 18px 60px rgba(23, 33, 63, 0.12)' }}>
-        <div style={{ marginBottom: 24 }}>
-          <Title level={3} style={{ marginBottom: 4 }}>
-            DSH Connect
-          </Title>
-          <Text type="secondary">受邀访客 · 三步激活账号</Text>
-        </div>
+    <AuthLayout title="DSH Connect" subtitle="受邀访客 · 三步激活账号" width={560}>
         <Steps
           current={current}
           size="small"
@@ -419,7 +401,6 @@ export function ActivationPage() {
             </Space>
           </Form>
         ) : null}
-      </Card>
-    </div>
+    </AuthLayout>
   );
 }

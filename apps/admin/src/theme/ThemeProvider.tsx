@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ConfigProvider, theme } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
@@ -25,7 +25,9 @@ function initialDarkMode(): boolean {
 
 export function AdminThemeProvider({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState(initialDarkMode);
-  useEffect(() => {
+  // Layout effect: `data-theme` drives the CSS variables of the auth pages and body,
+  // so it has to land before the first paint instead of flashing the other theme.
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     try {
       localStorage.setItem(STORAGE_KEY, dark ? 'dark' : 'light');
@@ -44,6 +46,8 @@ export function AdminThemeProvider({ children }: { children: ReactNode }) {
           algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
           token: {
             colorPrimary: dark ? '#928BFF' : '#625BF6',
+            // Links follow the brand violet instead of antd's default blue (colorInfo).
+            colorLink: dark ? '#A8A2FF' : '#625BF6',
             colorPrimaryBg: dark ? '#322F51' : '#EEEDFF',
             colorPrimaryBgHover: dark ? '#322F51' : '#EEEDFF',
             colorBgLayout: dark ? '#17181E' : '#F4F5F9',
