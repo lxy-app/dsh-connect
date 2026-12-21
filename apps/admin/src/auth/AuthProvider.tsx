@@ -1,13 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { adminApi, getAuthToken, setAuthToken, setUnauthorizedHandler } from '../api/client';
-import type { AdminUser } from '../api/client';
+import { adminApi, getAuthToken, publicApi, setAuthToken, setUnauthorizedHandler } from '../api/client';
+import type { ActivateInvitationInput, AdminUser } from '../api/client';
 
 interface AuthState {
   user: AdminUser | null;
   loading: boolean;
   error: string | null;
   signIn: (email: string, password: string) => Promise<void>;
+  activate: (input: ActivateInvitationInput) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -54,6 +55,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(response.user);
   }, []);
 
+  const activate = useCallback(async (input: ActivateInvitationInput) => {
+    setError(null);
+    const response = await publicApi.activateInvitation(input);
+    setAuthToken(response.token);
+    setUser(response.user);
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       await adminApi.logout();
@@ -63,8 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSession]);
 
   const value = useMemo<AuthState>(
-    () => ({ user, loading, error, signIn, signOut }),
-    [user, loading, error, signIn, signOut],
+    () => ({ user, loading, error, signIn, activate, signOut }),
+    [user, loading, error, signIn, activate, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

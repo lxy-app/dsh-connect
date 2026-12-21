@@ -258,6 +258,90 @@ var (
 			},
 		},
 	}
+	// InvitationsColumns holds the columns for the "invitations" table.
+	InvitationsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString, Unique: true},
+		{Name: "code_hash", Type: field.TypeString, Unique: true},
+		{Name: "code_suffix", Type: field.TypeString},
+		{Name: "created_by", Type: field.TypeString},
+		{Name: "internal_note", Type: field.TypeString, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "redeemed_by_user_id", Type: field.TypeString, Nullable: true},
+		{Name: "redeemed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "revoked_by", Type: field.TypeString, Nullable: true},
+		{Name: "revoked_at", Type: field.TypeTime, Nullable: true},
+	}
+	// InvitationsTable holds the schema information for the "invitations" table.
+	InvitationsTable = &schema.Table{
+		Name:       "invitations",
+		Columns:    InvitationsColumns,
+		PrimaryKey: []*schema.Column{InvitationsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "invitation_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{InvitationsColumns[6]},
+			},
+			{
+				Name:    "invitation_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{InvitationsColumns[5]},
+			},
+			{
+				Name:    "invitation_redeemed_by_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{InvitationsColumns[7]},
+			},
+		},
+	}
+	// InvitationVerificationsColumns holds the columns for the "invitation_verifications" table.
+	InvitationVerificationsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString, Unique: true},
+		{Name: "invitation_id", Type: field.TypeString},
+		{Name: "email", Type: field.TypeString},
+		{Name: "code_hash", Type: field.TypeString},
+		{Name: "code_expires_at", Type: field.TypeTime},
+		{Name: "last_sent_at", Type: field.TypeTime},
+		{Name: "failed_attempts", Type: field.TypeInt, Default: 0},
+		{Name: "activation_token_hash", Type: field.TypeString, Unique: true, Nullable: true},
+		{Name: "activation_expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "verified_at", Type: field.TypeTime, Nullable: true},
+		{Name: "consumed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "activation_request_id", Type: field.TypeString, Nullable: true},
+		{Name: "activation_request_hash", Type: field.TypeString, Nullable: true},
+		{Name: "activated_user_id", Type: field.TypeString, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// InvitationVerificationsTable holds the schema information for the "invitation_verifications" table.
+	InvitationVerificationsTable = &schema.Table{
+		Name:       "invitation_verifications",
+		Columns:    InvitationVerificationsColumns,
+		PrimaryKey: []*schema.Column{InvitationVerificationsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "invitationverification_invitation_id_email",
+				Unique:  true,
+				Columns: []*schema.Column{InvitationVerificationsColumns[1], InvitationVerificationsColumns[2]},
+			},
+			{
+				Name:    "invitationverification_invitation_id",
+				Unique:  false,
+				Columns: []*schema.Column{InvitationVerificationsColumns[1]},
+			},
+			{
+				Name:    "invitationverification_email",
+				Unique:  false,
+				Columns: []*schema.Column{InvitationVerificationsColumns[2]},
+			},
+			{
+				Name:    "invitationverification_code_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{InvitationVerificationsColumns[4]},
+			},
+		},
+	}
 	// MobileAccessGrantsColumns holds the columns for the "mobile_access_grants" table.
 	MobileAccessGrantsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeString, Unique: true},
@@ -521,6 +605,8 @@ var (
 		ExpertsTable,
 		ExpertReleasesTable,
 		IdempotencyRecordsTable,
+		InvitationsTable,
+		InvitationVerificationsTable,
 		MobileAccessGrantsTable,
 		MobileDevicesTable,
 		MobilePairingCodesTable,

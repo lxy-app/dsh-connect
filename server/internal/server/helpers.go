@@ -113,7 +113,7 @@ func httpStatus(code string) int {
 		return http.StatusUnauthorized
 	case protocol.CodeForbidden:
 		return http.StatusForbidden
-	case protocol.CodeInvalidRequest, protocol.CodeExpertDependencyUnsupported, protocol.CodeUnsupportedContent:
+	case protocol.CodeInvalidRequest, protocol.CodeExpertDependencyUnsupported, protocol.CodeUnsupportedContent, protocol.CodeInvitationInvalid, protocol.CodeInvitationVerificationInvalid:
 		return http.StatusBadRequest
 	case protocol.CodeRateLimited:
 		return http.StatusTooManyRequests
@@ -121,8 +121,12 @@ func httpStatus(code string) int {
 		return http.StatusNotFound
 	case protocol.CodePayloadTooLarge:
 		return http.StatusRequestEntityTooLarge
-	case protocol.CodePairingCodeUsed, protocol.CodePairingCodeExpired, protocol.CodePairingChallengeExpired, protocol.CodePairingAlreadyCompleted, protocol.CodeRequestInFlight, protocol.CodeIdempotencyConflict, protocol.CodeConflict, protocol.CodeExpertVersionConflict, protocol.CodeExpertChanged, protocol.CodeExpertUnavailable, protocol.CodeModelUnavailable, protocol.CodeSessionMigrationRequired, protocol.CodePreviewFailed:
+	case protocol.CodePairingCodeUsed, protocol.CodePairingCodeExpired, protocol.CodePairingChallengeExpired, protocol.CodePairingAlreadyCompleted, protocol.CodeRequestInFlight, protocol.CodeIdempotencyConflict, protocol.CodeConflict, protocol.CodeExpertVersionConflict, protocol.CodeExpertChanged, protocol.CodeExpertUnavailable, protocol.CodeModelUnavailable, protocol.CodeSessionMigrationRequired, protocol.CodePreviewFailed, protocol.CodeInvitationUsed, protocol.CodeInvitationExpired, protocol.CodeInvitationRevoked, protocol.CodeInvitationVerificationExpired, protocol.CodeInvitationActivationInvalid, protocol.CodeInvitationActivationConflict:
 		return http.StatusConflict
+	case protocol.CodeInvitationVerificationAttempts:
+		return http.StatusTooManyRequests
+	case protocol.CodeInvitationEmailUnavailable, protocol.CodeInvitationEmailFailed:
+		return http.StatusServiceUnavailable
 	case protocol.CodePreviewUnsupported:
 		return http.StatusUnsupportedMediaType
 	case protocol.CodePreviewUnavailable:

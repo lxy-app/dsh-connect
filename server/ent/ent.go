@@ -21,6 +21,8 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/expert"
 	"github.com/deepseek/dsh-connect/server/ent/expertrelease"
 	"github.com/deepseek/dsh-connect/server/ent/idempotencyrecord"
+	"github.com/deepseek/dsh-connect/server/ent/invitation"
+	"github.com/deepseek/dsh-connect/server/ent/invitationverification"
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
@@ -97,6 +99,8 @@ func checkColumn(t, c string) error {
 			expert.Table:                    expert.ValidColumn,
 			expertrelease.Table:             expertrelease.ValidColumn,
 			idempotencyrecord.Table:         idempotencyrecord.ValidColumn,
+			invitation.Table:                invitation.ValidColumn,
+			invitationverification.Table:    invitationverification.ValidColumn,
 			mobileaccessgrant.Table:         mobileaccessgrant.ValidColumn,
 			mobiledevice.Table:              mobiledevice.ValidColumn,
 			mobilepairingcode.Table:         mobilepairingcode.ValidColumn,

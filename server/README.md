@@ -2,7 +2,7 @@
 
 单实例 Go 中继 Server。它只通过 Connector 调用 `session.*` 方法并中继事件，**不读取 DSH 文件、不直接调用 DSH Service，也不保存会话正文**。
 
-持久层为 **PostgreSQL 18（默认）或 SQLite + ent ORM**：配对码、设备凭据 hash、create/普通 prompt/model.select 幂等结果、旧专家 requestId 与发布/审核历史（仅保留兼容读取和审计，不再允许新写入）、管理账号与浏览器会话、手机登录设备与移动令牌、用户访问策略。所有密钥只以 SHA-256 存储。两种数据库共用同一套 ent schema 和 Store 业务代码，由 `DSH_CONNECT_DATABASE_URL` 的 scheme 选择。
+持久层为 **PostgreSQL 18（默认）或 SQLite + ent ORM**：配对码、邀请码与邮箱验证记录、设备凭据 hash、create/普通 prompt/model.select 幂等结果、旧专家 requestId 与发布/审核历史（仅保留兼容读取和审计，不再允许新写入）、管理账号与浏览器会话、手机登录设备与移动令牌、用户访问策略。配对码、邀请码和令牌等秘密只保存 hash，邮箱验证码使用 keyed HMAC，密码使用 bcrypt 哈希。两种数据库共用同一套 ent schema 和 Store 业务代码，由 `DSH_CONNECT_DATABASE_URL` 的 scheme 选择。
 
 ## 运行
 
@@ -40,6 +40,15 @@ DSH_CONNECT_DATABASE_URL=sqlite://./data/dsh-connect.db
 | `DSH_CONNECT_BOOTSTRAP_OWNER_NAME` | `Owner` | Owner 显示名 |
 | `DSH_CONNECT_ADMIN_ORIGIN` | 空（仅 loopback） | 管理后台允许的 CORS origin，逗号分隔；同源部署无需设置 |
 | `DSH_CONNECT_ADMIN_DIR` | 空 | 可选的 Admin 构建产物目录；设置后同源托管静态文件与 SPA 路由 |
+| `DSH_CONNECT_INVITATION_EMAIL_MODE` | `disabled` | 邀请验证邮件模式：`disabled` 或 `smtp` |
+| `DSH_CONNECT_INVITATION_CODE_TTL` | `15m` | 6 位邮箱验证码有效期，正 Go duration |
+| `DSH_CONNECT_INVITATION_ACTIVATION_TTL` | `15m` | 邮箱确认后 `activationToken` 的有效期，正 Go duration |
+| `DSH_CONNECT_INVITATION_SMTP_ADDR` | 空 | SMTP `host:port`；`smtp` 模式必填 |
+| `DSH_CONNECT_INVITATION_SMTP_TLS` | `starttls` | `starttls`、`implicit` 或 `off` |
+| `DSH_CONNECT_INVITATION_SMTP_USERNAME` | 空 | SMTP 用户名；必须与密码同时设置或同时留空 |
+| `DSH_CONNECT_INVITATION_SMTP_PASSWORD` | 空 | SMTP 密码；属于本地秘密，不写入日志或提交 |
+| `DSH_CONNECT_INVITATION_SMTP_FROM` | 空 | 验证邮件发件邮箱；`smtp` 模式必填且必须是有效邮箱地址 |
+| `DSH_CONNECT_INVITATION_SMTP_TIMEOUT` | `15s` | SMTP 连接与读写超时，正 Go duration |
 | `DSH_CONNECT_MOBILE_ACCESS_TTL` | `15m` | 手机 Access Token 有效期，Go duration |
 | `DSH_CONNECT_MOBILE_REFRESH_TTL` | `720h` | 手机 Refresh Token 有效期，Go duration |
 | `DSH_CONNECT_MOBILE_REFRESH_REUSE_GRACE` | `24h` | 轮换后旧 Refresh Token 仍可重试的宽限窗口；`0` 表示立即失效 |
@@ -53,9 +62,13 @@ DSH_CONNECT_DATABASE_URL=sqlite://./data/dsh-connect.db
 
 Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不会被覆盖或重置密码。
 
+邀请邮件默认关闭：`disabled` 不初始化 SMTP sender，创建/列表/作废邀请和公开邀请码校验仍可使用，但创建邮箱验证码会返回可重试的 `invitation_email_unavailable`，无法继续确认邮箱和激活账号；Server 不提供开发验证码、日志明文或跳过邮箱的公开回退。启用公开邀请激活前必须配置 `smtp` 及必需的地址、发件人。
+
+`starttls` 先建立普通连接并强制要求服务端支持 STARTTLS；`implicit` 从连接建立时使用 TLS；`off` 使用明文 SMTP，只适合明确受控的可信环境，跨不可信网络不得使用。前两种 TLS 模式最低 TLS 1.2。`CODE_TTL` 控制邮箱验证码，`ACTIVATION_TTL` 控制确认后令牌，两者都不改变单枚邀请码创建时确定的过期时间。
+
 ## HTTP 路由分组
 
-主 Server 使用 `net/http` Handler + Chi v5，对外仍保持原有 `/v1/*` URL、方法、DTO 与 WebSocket 协议。`internal/server/routes.go` 负责组装，`routes_admin.go`、`routes_personal.go`、`routes_mobile.go`、`routes_connector.go`、`routes_bootstrap.go` 分别集中注册 Web 管理端、个人自助端、手机端、桌面 Connector 和 bootstrap-only 调试入口；业务处理器不直接注册路由。
+主 Server 使用 `net/http` Handler + Chi v5，对外仍保持原有 `/v1/*` URL、方法、DTO 与 WebSocket 协议。`internal/server/routes.go` 负责组装，`routes_admin.go`、`invitations.go`、`routes_personal.go`、`routes_mobile.go`、`routes_connector.go`、`routes_bootstrap.go` 分别集中注册 Web 管理端、公开邀请激活、个人自助端、手机端、桌面 Connector 和 bootstrap-only 调试入口；业务处理器不直接注册路由。
 
 - Admin 按已登录、owner/admin/auditor 可读、owner/admin 可管理、owner-only 分组复用鉴权与角色中间件；手机设备管理虽操作手机记录，仍归 Admin 权限组。
 - Personal `/v1/me` 复用 Web Admin 登录会话，但只返回当前账号资源；Member 可自助配对和管理本人桌面/手机，Mobile Token 与 bootstrap token 不能执行个人写操作。
@@ -90,7 +103,7 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 | GET | `/v1/admin/overview` | owner/admin/auditor | 设备/账号计数、活跃会话、prompt 准入趋势、待处理交互与最近 8 条审计；可选 IANA `tz` |
 | GET | `/v1/admin/sessions` | owner/admin/auditor | 并发聚合桌面会话元数据与部分失败 warning，不含正文或路径 |
 | GET | `/v1/admin/users` | owner/admin/auditor | 用户列表 |
-| POST | `/v1/admin/users` | owner/admin | 创建用户（仅 owner 可建 owner） |
+| POST | `/v1/admin/users` | owner/admin | 受信 break-glass 创建用户，不经过邀请或邮箱验证（仅 owner 可建 owner） |
 | PATCH | `/v1/admin/users/{id}` | owner/admin | 改非 Owner 账号显示名/密码；角色与状态仅 owner；admin 不能修改 owner |
 | DELETE | `/v1/admin/users/{id}` | owner | 删除用户并撤销其会话 |
 | GET | `/v1/admin/devices` | owner/admin/auditor | 设备列表（含 `hasToken`） |
@@ -100,6 +113,9 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 | GET | `/v1/admin/audit` | owner/admin/auditor | 审计查询：`action/actor/deviceId/result/from/to/limit/offset` |
 | POST | `/v1/admin/pairing-codes` | owner/admin | 生成一次性桌面配对码，返回稳定 `pairingId`；明文仅返回一次 |
 | GET | `/v1/admin/pairing-codes` | owner/admin/auditor | 最近 20 个配对码的 `pairingId` 与生命周期状态 |
+| POST | `/v1/admin/invitations` | owner/admin | 创建账号邀请；默认 168 小时，允许 1–720 小时；完整邀请码仅本次返回 |
+| GET | `/v1/admin/invitations` | owner/admin/auditor | 最近 200 条邀请的尾号、状态、备注和激活/作废元数据，不含明文或 hash |
+| POST | `/v1/admin/invitations/{id}/revoke` | owner/admin | 作废待激活邀请；已使用、已过期或已作废不能重复作废 |
 | GET | `/v1/admin/mobile-devices` | owner/admin/auditor | 手机设备列表，永不返回令牌 |
 | POST | `/v1/admin/mobile-devices/{id}/revoke` | owner/admin | 吊销手机及其访问/刷新令牌 |
 | GET/POST | `/v1/admin/policies` | 读含 auditor；写 owner/admin | 访问策略列表/创建 |
@@ -125,6 +141,28 @@ Owner 引导是幂等的：只在 `users` 表为空时创建，已有账号不�
 - 已吊销设备不会被断线回调改写回 `offline`（`revoked` 是终态）。
 - 配对码属于授权动作，只有 owner/admin 能生成；列表只暴露 `active/used/expired` 状态，明文码不可回读。
 - `/v1/pairing/desktop-codes` 与 `/v1/admin/pairing-codes` 共用同一实现，因此两者行为一致。
+- 账号邀请与桌面配对是不同凭据和生命周期：邀请只激活一个 Member，不授予设备、空间或 scope，也不能代替桌面配对码。`POST /v1/admin/users` 仍是受信 break-glass 通道，因此不能宣称所有 active 用户均经邀请与邮箱验证。
+
+### 邀请制账号激活 API
+
+管理端邀请生命周期由 Owner/Admin 创建和作废，Auditor 只读。未填写 `expiresInHours` 时默认 7 天，最大 720 小时；每枚邀请码在原子事务中只能消费一次并绑定一个账号。完整邀请码只在创建响应出现，Server 保存 hash 与末四位，列表不返回明文。
+
+以下 `/v1/invitations/*` 是公开凭据交换端点，不要求 Admin session，也不使用 Mobile Token：
+
+| 顺序 | 方法与路径 | 行为 |
+|---|---|---|
+| 1 | `POST /v1/invitations/validate` | 校验完整邀请码，返回 `invitationId/expiresAt`；无效、已使用、过期和作废分别失败关闭 |
+| 2 | `POST /v1/invitations/email-verifications` | 提交 `invitationId/email`，发送 6 位邮箱验证码，返回 `verificationId/email/expiresAt/resendAfterSeconds`；重发间隔 60 秒 |
+| 3 | `POST /v1/invitations/email-verifications/{verificationId}/confirm` | 校验邮箱验证码，返回短时 `activationToken` 及其 `expiresAt` |
+| 4 | `POST /v1/invitations/activate` | 提交 `requestId/verificationId/activationToken/displayName/password/acceptedTerms/acceptedPrivacy`，原子创建账号并消费邀请 |
+
+激活固定创建 `role=member`、`status=active` 的用户，密码为 8–72 UTF-8 字节（bcrypt 上限），且必须明确接受条款与隐私政策。成功响应与普通 Admin 登录相同，返回新的 Admin session `token/expiresAt/user`；首次创建返回 201。邀请激活不会创建桌面或手机设备、访问策略、工作区授权或 scope。
+
+`requestId` 是同一 verification ID 激活记录上的持久幂等键，并与 verification ID、activation token、显示名称和密码的请求哈希绑定。不同 verification 可以使用相同 requestId。相同验证记录上的相同 `requestId` 和完全相同输入重放时恢复已创建用户、返回 200 和一枚新的 Admin session，不会再次消费邀请或创建第二个账号；该验证记录上的同 ID 不同输入返回 `invitation_activation_conflict`。恢复只允许在 activation token 原有效期内进行，且 Server 会复核当前密码仍与请求密码一致；令牌过期或密码重置后旧请求返回 `invitation_activation_invalid`，不能另签会话。结果不确定的网络重试必须复用原 ID 与原输入，修改输入或重新完成邮箱验证后使用新 ID。
+
+邮箱验证码和 activation token 默认均有效 15 分钟；Server 只保存其 hash。邮件未配置时第二步返回 `invitation_email_unavailable`，SMTP 投递失败返回 `invitation_email_failed`，均不伪装已发送。邀请公开端点另按来源 IP、邮箱等维度限流；该限流是单进程机制，与单实例 Server 边界一致。
+
+Web 激活链接使用 `/activate#code=...` fragment，验证成功后清除 URL 中的邀请码。激活后跳转首台设备引导；Mobile 双端只接受已激活账号的邮箱密码登录，不在 App 内输入邀请码。完整运维与前端说明见 [docs/22](../docs/22-invite-only-beta-implementation.md)。
 
 ### 个人自助 API
 
@@ -168,7 +206,7 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 
 ## 手机用户登录与访问 API
 
-手机通过用户邮箱和密码登录，设备身份只管理移动凭据，不共享桌面 Connector 凭据。Web 管理后台的 **手机设备** 页面（`/mobile`）负责查看登录设备和吊销凭据：
+手机通过已激活或受信运维创建的账号邮箱和密码登录，设备身份只管理移动凭据，不共享桌面 Connector 凭据。邀请码不在 App 内使用，也不构成移动登录或授权凭据。Web 管理后台的 **手机设备** 页面（`/mobile`）负责查看登录设备和吊销凭据：
 
 | 方法/通道 | 路径 | 行为 |
 |---|---|---|
@@ -244,6 +282,8 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 | 表 | 用途 |
 |---|---|
 | `pairing_codes` | 一次性配对码 hash、可选 creator/owner 与消费状态 |
+| `invitations` | 一次性账号邀请 hash、尾号、有效期、激活账号与作废元数据 |
+| `invitation_verifications` | 邀请×邮箱的验证码 hash、失败次数、activation token hash、消费状态与激活 requestId/请求哈希 |
 | `devices` | 设备身份、可选 ownerUserId、授权工作区/scope、令牌 hash、在线状态 |
 | `idempotency_records` | `session.create` / `session.prompt` / `session.model.select` 持久幂等结果，按 actorUserId+requestId 唯一 |
 | `mobile_workspace_preferences` | 用户×设备×空间的移动展示设置；独立存储，不被 Connector grant 更新覆盖 |

@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dsh-connect.local/schemas/v1/invitation.schema.json",
+  "title": "DSH Connect invitation-only admission DTOs v1",
+  "$defs": {
+    "InvitationCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "readOnly": true,
+      "description": "Plaintext invitation code returned only when an Admin creates an invitation; only its hash is persisted."
+    },
+    "InvitationCodeInput": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "writeOnly": true,
+      "description": "Plaintext invitation code submitted for validation. Validation accepts case, surrounding whitespace and hyphen normalization."
+    },
+    "AdminCreateInvitationRequest": {
+      "type": "object",
+      "description": "Strictly decoded: unknown JSON fields are rejected. An empty object uses the seven-day default lifetime.",
+      "properties": {
+        "expiresInHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 720,
+          "default": 168
+        },
+        "internalNote": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\\x00\\r\\n]*$",
+          "description": "Optional Admin-only note, trimmed before storage; control newlines and NUL are rejected."
+        }
+      },
+      "additionalProperties": false
+    },
+    "AdminInvitationUser": {
+      "type": "object",
+      "description": "Display-safe projection of the account that redeemed the invitation.",
+      "required": ["id", "email", "displayName"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "email": {"type": "string", "format": "email", "maxLength": 254},
+        "displayName": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "additionalProperties": false
+    },
+    "AdminInvitation": {
+      "type": "object",
+      "description": "Invitation lifecycle metadata only. Plaintext codes, code hashes, activation tokens, session tokens and password material are never exposed.",
+      "required": ["invitationId", "codeSuffix", "status", "createdBy", "createdAt", "expiresAt"],
+      "properties": {
+        "invitationId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "codeSuffix": {
+          "type": "string",
+          "pattern": "^[A-Z2-7]{4}$",
+          "description": "Last four characters of the normalized code, suitable only for display correlation."
+        },
+        "status": {"type": "string", "enum": ["active", "redeemed", "expired", "revoked"]},
+        "createdBy": {"type": "string", "minLength": 1, "maxLength": 128},
+        "internalNote": {"type": "string", "maxLength": 256},
+        "createdAt": {"type": "string", "format": "date-time"},
+        "expiresAt": {"type": "string", "format": "date-time"},
+        "redeemedAt": {"type": "string", "format": "date-time"},
+        "redeemedBy": {"$ref": "#/$defs/AdminInvitationUser"},
+        "revokedBy": {"type": "string", "minLength": 1, "maxLength": 128},
+        "revokedAt": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    },
+    "AdminCreateInvitationResponse": {
+      "type": "object",
+      "description": "The plaintext invitation code is returned only in this creation response; only its hash is persisted.",
+      "required": ["invitation", "code"],
+      "properties": {
+        "invitation": {"$ref": "#/$defs/AdminInvitation"},
+        "code": {"$ref": "#/$defs/InvitationCode"}
+      },
+      "additionalProperties": false
+    },
+    "AdminInvitationListResponse": {
+      "type": "object",
+      "required": ["invitations"],
+      "properties": {
+        "invitations": {
+          "type": "array",
+          "maxItems": 200,
+          "description": "Up to 200 invitation lifecycle projections without plaintext or hashes.",
+          "items": {"$ref": "#/$defs/AdminInvitation"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "InvitationValidateRequest": {
+      "type": "object",
+      "description": "Strictly decoded: unknown JSON fields are rejected.",
+      "required": ["code"],
+      "properties": {
+        "code": {"$ref": "#/$defs/InvitationCodeInput"}
+      },
+      "additionalProperties": false
+    },
+    "InvitationValidateResponse": {
+      "type": "object",
+      "required": ["invitationId", "expiresAt"],
+      "properties": {
+        "invitationId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "expiresAt": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    },
+    "InvitationEmailVerificationCreateRequest": {
+      "type": "object",
+      "description": "Strictly decoded: unknown JSON fields are rejected. The email address is normalized before storage and delivery.",
+      "required": ["invitationId", "email"],
+      "properties": {
+        "invitationId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "email": {"type": "string", "format": "email", "maxLength": 254}
+      },
+      "additionalProperties": false
+    },
+    "InvitationEmailVerificationResponse": {
+      "type": "object",
+      "description": "Verification delivery metadata. The six-digit email code is delivered out of band and is never returned by this API.",
+      "required": ["verificationId", "email", "expiresAt", "resendAfterSeconds"],
+      "properties": {
+        "verificationId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "email": {"type": "string", "format": "email", "maxLength": 254},
+        "expiresAt": {"type": "string", "format": "date-time"},
+        "resendAfterSeconds": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "InvitationEmailVerificationConfirmRequest": {
+      "type": "object",
+      "description": "Strictly decoded: unknown JSON fields are rejected.",
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[0-9]{6}$",
+          "writeOnly": true,
+          "description": "Six-digit code delivered by email; never returned by the verification-create response."
+        }
+      },
+      "additionalProperties": false
+    },
+    "InvitationEmailVerificationConfirmResponse": {
+      "type": "object",
+      "required": ["invitationId", "email", "activationToken", "expiresAt"],
+      "properties": {
+        "invitationId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "email": {"type": "string", "format": "email", "maxLength": 254},
+        "activationToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "readOnly": true,
+          "description": "Short-lived plaintext activation credential returned only here; only its hash is persisted."
+        },
+        "expiresAt": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    },
+    "InvitationActivateRequest": {
+      "type": "object",
+      "description": "Strictly decoded atomic activation. Unknown fields, including role, invitationId or device grants, are rejected. The Server always creates an active member and never authorizes a desktop device.",
+      "required": ["requestId", "verificationId", "activationToken", "displayName", "password", "acceptedTerms", "acceptedPrivacy"],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Stable activation idempotency key; an identical retry returns 200, while different input with the same key returns 409."
+        },
+        "verificationId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "activationToken": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "writeOnly": true,
+          "description": "Plaintext credential obtained from email confirmation; never persisted or returned by activation."
+        },
+        "displayName": {"type": "string", "minLength": 1, "maxLength": 128},
+        "password": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 72,
+          "writeOnly": true,
+          "description": "Initial account password, limited to 72 UTF-8 bytes for bcrypt; only a one-way hash is persisted and neither form is returned."
+        },
+        "acceptedTerms": {"type": "boolean", "const": true},
+        "acceptedPrivacy": {"type": "boolean", "const": true}
+      },
+      "additionalProperties": false
+    }
+  }
+}

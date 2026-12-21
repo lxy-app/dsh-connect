@@ -46,6 +46,9 @@ func TestRouteTableCompatibility(t *testing.T) {
 	add(http.MethodGet, "/v1/admin/audit")
 	add(http.MethodPost, "/v1/admin/pairing-codes")
 	add(http.MethodGet, "/v1/admin/pairing-codes")
+	add(http.MethodGet, "/v1/admin/invitations")
+	add(http.MethodPost, "/v1/admin/invitations")
+	add(http.MethodPost, "/v1/admin/invitations/{invitationId}/revoke")
 	add(http.MethodGet, "/v1/admin/experts/submissions")
 	add(http.MethodGet, "/v1/admin/experts/submissions/{releaseId}")
 	add(http.MethodPost, "/v1/admin/experts/submissions/{releaseId}/approve")
@@ -113,6 +116,11 @@ func TestRouteTableCompatibility(t *testing.T) {
 	add(http.MethodPost, "/v1/sessions/{sessionId}/prompt")
 	add(http.MethodPost, "/v1/sessions/{sessionId}/cancel")
 	add(http.MethodGet, "/v1/events/ws")
+
+	add(http.MethodPost, "/v1/invitations/validate")
+	add(http.MethodPost, "/v1/invitations/email-verifications")
+	add(http.MethodPost, "/v1/invitations/email-verifications/{verificationId}/confirm")
+	add(http.MethodPost, "/v1/invitations/activate")
 
 	mux := chi.NewRouter()
 	(&Server{}).registerAPIRoutes(mux)

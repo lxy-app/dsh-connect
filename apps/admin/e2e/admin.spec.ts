@@ -402,7 +402,7 @@ test('shows grouped navigation without changing routes or role visibility', asyn
   const nav = page.locator('.admin-sidebar-nav');
   await expect(nav.locator('.ant-menu-item-group-title')).toHaveText(['工作台', '资源与权限', '系统']);
   await expect(nav.locator('.ant-menu-item')).toHaveText([
-    '概览', '运行会话', '远程审批', '用户与角色', '设备管理', '访问策略', '审计日志', '系统设置',
+    '概览', '运行会话', '远程审批', '用户与角色', '内测邀请', '设备管理', '访问策略', '审计日志', '系统设置',
   ]);
   await nav.getByText('运行会话', { exact: true }).click();
   await expect(page).toHaveURL(/\/running$/);
@@ -413,7 +413,7 @@ test('shows grouped navigation without changing routes or role visibility', asyn
   await mockAdminApi(auditorPage, auditor);
   await auditorPage.goto('/overview');
   await expect(auditorPage.locator('.admin-sidebar-nav .ant-menu-item-group-title')).toHaveText(['工作台', '资源与权限', '系统']);
-  await expect(auditorPage.locator('.admin-sidebar-nav .ant-menu-item')).toHaveCount(7);
+  await expect(auditorPage.locator('.admin-sidebar-nav .ant-menu-item')).toHaveCount(8);
   await expect(auditorPage.locator('.admin-sidebar-nav')).not.toContainText('系统设置');
   await auditorPage.close();
 });

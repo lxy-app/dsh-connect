@@ -33,6 +33,12 @@ type ExpertRelease func(*sql.Selector)
 // IdempotencyRecord is the predicate function for idempotencyrecord builders.
 type IdempotencyRecord func(*sql.Selector)
 
+// Invitation is the predicate function for invitation builders.
+type Invitation func(*sql.Selector)
+
+// InvitationVerification is the predicate function for invitationverification builders.
+type InvitationVerification func(*sql.Selector)
+
 // MobileAccessGrant is the predicate function for mobileaccessgrant builders.
 type MobileAccessGrant func(*sql.Selector)
 

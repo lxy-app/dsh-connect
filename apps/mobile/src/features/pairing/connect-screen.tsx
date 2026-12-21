@@ -93,7 +93,14 @@ export function ConnectScreen() {
                 登录 DSH Connect
               </Text>
               <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-                使用管理后台中的用户账号登录。桌面与工作区权限由账号的访问策略统一决定。
+                使用已激活的个人账号登录。可用桌面、空间与动作以账号权限和桌面明确授权为准。
+              </Text>
+            </View>
+
+            <View style={[styles.noticeCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <Text style={[styles.noticeTitle, { color: theme.text }]}>邀请制内测</Text>
+              <Text style={[styles.noticeText, { color: theme.textSecondary }]}>
+                首次使用？请先在浏览器打开邀请人提供的 DSH Connect 激活页面，使用邀请码和邮箱完成账号激活，再返回这里登录。邀请码不能在此直接代替账号密码。
               </Text>
             </View>
 

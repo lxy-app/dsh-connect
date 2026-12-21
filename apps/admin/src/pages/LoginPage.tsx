@@ -3,6 +3,7 @@ import { Alert, Button, Card, Form, Input, Typography, theme } from 'antd';
 import { LockOutlined, MailOutlined } from '@ant-design/icons';
 import { useAuth } from '../auth/AuthProvider';
 import { ApiError } from '../api/client';
+import { Link } from 'react-router-dom';
 
 const { Title, Text } = Typography;
 
@@ -39,6 +40,9 @@ export function LoginPage() {
         minHeight: '100vh',
         display: 'grid',
         placeItems: 'center',
+        gridTemplateColumns: 'minmax(0, 1fr)',
+        width: '100%',
+        boxSizing: 'border-box',
         background: `linear-gradient(160deg, ${token.colorBgLayout} 0%, ${token.colorBgContainer} 100%)`,
         padding: 24,
       }}
@@ -48,7 +52,7 @@ export function LoginPage() {
           <Title level={3} style={{ marginBottom: 4 }}>
             DSH Connect
           </Title>
-          <Text type="secondary">管理后台 · 登录以管理用户、设备与审计</Text>
+          <Text type="secondary">登录后管理你的设备与远程任务</Text>
         </div>
         {error ? <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} /> : null}
         <Form<LoginForm> layout="vertical" onFinish={submit} requiredMark={false} disabled={submitting}>
@@ -65,6 +69,12 @@ export function LoginPage() {
           <Button type="primary" htmlType="submit" size="large" block loading={submitting}>
             登录
           </Button>
+          <div style={{ marginTop: 20, textAlign: 'center' }}>
+            <Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
+              当前处于邀请制内测，仅受邀用户可以创建账号
+            </Text>
+            <Link to="/activate">有邀请码？加入内测</Link>
+          </div>
         </Form>
       </Card>
     </div>

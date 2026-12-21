@@ -24,6 +24,8 @@ type Server struct {
 	previewMu              sync.Mutex
 	previewJobs            map[string]*attachmentPreviewJob
 	mobileLoginRateLimiter *mobileLoginRateLimiter
+	invitationRateLimiter  *invitationRateLimiter
+	invitationEmailSender  InvitationEmailSender
 	speechMu               sync.Mutex
 	speechOperations       map[string]speechOperation
 	mobilePermissionMu     sync.RWMutex
@@ -39,6 +41,13 @@ func New(ctx context.Context, config Config) (*Server, error) {
 	var previewClient *preview.Client
 	if config.PreviewWorkerURL != "" {
 		previewClient, err = preview.NewClient(config.PreviewWorkerURL, config.PreviewWorkerToken, config.MaxPreviewBytes, config.PreviewTimeout)
+		if err != nil {
+			return nil, err
+		}
+	}
+	invitationEmailSender := config.InvitationEmailSender
+	if config.InvitationEmailMode == "smtp" && invitationEmailSender == nil {
+		invitationEmailSender, err = newSMTPInvitationEmailSender(config.InvitationSMTP)
 		if err != nil {
 			return nil, err
 		}
@@ -83,6 +92,8 @@ func New(ctx context.Context, config Config) (*Server, error) {
 		previewCache:           attachmentPreviewCache{dir: config.AttachmentDir},
 		previewJobs:            make(map[string]*attachmentPreviewJob),
 		mobileLoginRateLimiter: newMobileLoginRateLimiter(),
+		invitationRateLimiter:  newInvitationRateLimiter(),
+		invitationEmailSender:  invitationEmailSender,
 		speechOperations:       make(map[string]speechOperation),
 	}
 	s.interactions.SetEnabled(approvalPolicy.RemoteEnabled)

@@ -14,6 +14,8 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/expert"
 	"github.com/deepseek/dsh-connect/server/ent/expertrelease"
 	"github.com/deepseek/dsh-connect/server/ent/idempotencyrecord"
+	"github.com/deepseek/dsh-connect/server/ent/invitation"
+	"github.com/deepseek/dsh-connect/server/ent/invitationverification"
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
@@ -238,6 +240,60 @@ func init() {
 	idempotencyrecordDescCreatedAt := idempotencyrecordFields[10].Descriptor()
 	// idempotencyrecord.DefaultCreatedAt holds the default value on creation for the created_at field.
 	idempotencyrecord.DefaultCreatedAt = idempotencyrecordDescCreatedAt.Default.(func() time.Time)
+	invitationFields := schema.Invitation{}.Fields()
+	_ = invitationFields
+	// invitationDescCodeHash is the schema descriptor for code_hash field.
+	invitationDescCodeHash := invitationFields[1].Descriptor()
+	// invitation.CodeHashValidator is a validator for the "code_hash" field. It is called by the builders before save.
+	invitation.CodeHashValidator = invitationDescCodeHash.Validators[0].(func(string) error)
+	// invitationDescCodeSuffix is the schema descriptor for code_suffix field.
+	invitationDescCodeSuffix := invitationFields[2].Descriptor()
+	// invitation.CodeSuffixValidator is a validator for the "code_suffix" field. It is called by the builders before save.
+	invitation.CodeSuffixValidator = invitationDescCodeSuffix.Validators[0].(func(string) error)
+	// invitationDescCreatedBy is the schema descriptor for created_by field.
+	invitationDescCreatedBy := invitationFields[3].Descriptor()
+	// invitation.CreatedByValidator is a validator for the "created_by" field. It is called by the builders before save.
+	invitation.CreatedByValidator = invitationDescCreatedBy.Validators[0].(func(string) error)
+	// invitationDescCreatedAt is the schema descriptor for created_at field.
+	invitationDescCreatedAt := invitationFields[5].Descriptor()
+	// invitation.DefaultCreatedAt holds the default value on creation for the created_at field.
+	invitation.DefaultCreatedAt = invitationDescCreatedAt.Default.(func() time.Time)
+	// invitationDescID is the schema descriptor for id field.
+	invitationDescID := invitationFields[0].Descriptor()
+	// invitation.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	invitation.IDValidator = invitationDescID.Validators[0].(func(string) error)
+	invitationverificationFields := schema.InvitationVerification{}.Fields()
+	_ = invitationverificationFields
+	// invitationverificationDescInvitationID is the schema descriptor for invitation_id field.
+	invitationverificationDescInvitationID := invitationverificationFields[1].Descriptor()
+	// invitationverification.InvitationIDValidator is a validator for the "invitation_id" field. It is called by the builders before save.
+	invitationverification.InvitationIDValidator = invitationverificationDescInvitationID.Validators[0].(func(string) error)
+	// invitationverificationDescEmail is the schema descriptor for email field.
+	invitationverificationDescEmail := invitationverificationFields[2].Descriptor()
+	// invitationverification.EmailValidator is a validator for the "email" field. It is called by the builders before save.
+	invitationverification.EmailValidator = invitationverificationDescEmail.Validators[0].(func(string) error)
+	// invitationverificationDescCodeHash is the schema descriptor for code_hash field.
+	invitationverificationDescCodeHash := invitationverificationFields[3].Descriptor()
+	// invitationverification.CodeHashValidator is a validator for the "code_hash" field. It is called by the builders before save.
+	invitationverification.CodeHashValidator = invitationverificationDescCodeHash.Validators[0].(func(string) error)
+	// invitationverificationDescFailedAttempts is the schema descriptor for failed_attempts field.
+	invitationverificationDescFailedAttempts := invitationverificationFields[6].Descriptor()
+	// invitationverification.DefaultFailedAttempts holds the default value on creation for the failed_attempts field.
+	invitationverification.DefaultFailedAttempts = invitationverificationDescFailedAttempts.Default.(int)
+	// invitationverificationDescCreatedAt is the schema descriptor for created_at field.
+	invitationverificationDescCreatedAt := invitationverificationFields[14].Descriptor()
+	// invitationverification.DefaultCreatedAt holds the default value on creation for the created_at field.
+	invitationverification.DefaultCreatedAt = invitationverificationDescCreatedAt.Default.(func() time.Time)
+	// invitationverificationDescUpdatedAt is the schema descriptor for updated_at field.
+	invitationverificationDescUpdatedAt := invitationverificationFields[15].Descriptor()
+	// invitationverification.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	invitationverification.DefaultUpdatedAt = invitationverificationDescUpdatedAt.Default.(func() time.Time)
+	// invitationverification.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	invitationverification.UpdateDefaultUpdatedAt = invitationverificationDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// invitationverificationDescID is the schema descriptor for id field.
+	invitationverificationDescID := invitationverificationFields[0].Descriptor()
+	// invitationverification.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	invitationverification.IDValidator = invitationverificationDescID.Validators[0].(func(string) error)
 	mobileaccessgrantFields := schema.MobileAccessGrant{}.Fields()
 	_ = mobileaccessgrantFields
 	// mobileaccessgrantDescMobileDeviceID is the schema descriptor for mobile_device_id field.

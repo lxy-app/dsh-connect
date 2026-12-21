@@ -243,7 +243,10 @@ func TestAdminAccessPolicySchemas(t *testing.T) {
 
 	var details struct {
 		Properties map[string]struct {
-			Ref string `json:"$ref"`
+			Ref       string `json:"$ref"`
+			Type      string `json:"type"`
+			MinLength int    `json:"minLength"`
+			MaxLength int    `json:"maxLength"`
 		} `json:"properties"`
 		AdditionalProperties *bool `json:"additionalProperties"`
 	}
@@ -257,6 +260,10 @@ func TestAdminAccessPolicySchemas(t *testing.T) {
 		if details.Properties[field].Ref != "#/$defs/AccessPolicy" {
 			t.Fatalf("AdminAuditEntry details.%s must reference AccessPolicy", field)
 		}
+	}
+	invitationID := details.Properties["invitationId"]
+	if invitationID.Type != "string" || invitationID.MinLength != 1 || invitationID.MaxLength != 128 {
+		t.Fatalf("AdminAuditEntry details.invitationId must be a string of length 1..128: %+v", invitationID)
 	}
 }
 

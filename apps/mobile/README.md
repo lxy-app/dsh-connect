@@ -7,6 +7,7 @@ DSH Connect 的 iOS / Android 移动客户端，基于 **Expo SDK 58、React Nat
 已建立工程、Expo Router、明暗主题、原生首页，并完成真实用户登录、用户级桌面访问授权与会话查看：
 
 - 手动输入 Server 地址、用户邮箱和密码；密码不持久化。
+- 邀请制内测账号必须先在浏览器打开邀请人提供的 Web 激活链接，完成邀请码与邮箱验证；App 不提供邀请码输入或账号注册入口。
 - 调用 `/v1/mobile/auth/login` 获取独立登录设备身份与 Access/Refresh Token。
 - 使用系统 Keychain / Keystore 保存凭据。
 - 启动时校验 `/v1/mobile/me`，Access Token 即将过期时自动轮换；API 调用遇到 401 时自动刷新一次并重试。
@@ -85,11 +86,14 @@ npm install --registry=https://registry.npmjs.org
 
 ## 手机用户登录流程
 
-1. 管理员在 Web 管理后台创建用户，并在 **访问策略** 中为用户分配桌面、工作区和动作。无策略默认没有桌面权限。
-2. 在 App 首页点击“登录”，填写 Server 地址、用户邮箱和密码。密码只用于本次登录，不会写入 SecureStore、路由参数或日志。
-3. App 调用 `/v1/mobile/auth/login`，成功后把 Access/Refresh Token 写入 SecureStore，密码随即从登录页状态清除。
-4. 后续启动读取本机凭据并调用 `/v1/mobile/me` 验证；Access Token 临近过期时调用 `/v1/mobile/auth/refresh`，服务端同时轮换两枚 Token。启动恢复与页面请求共用单飞刷新任务，网络错误或超时会保留本机凭据供稍后重试。服务端对刚被轮换掉的 Refresh Token 保留 24 小时宽限：手机若丢失了轮换响应，可用手里的旧令牌重试，只会换发新的 Access Token，不会强制重新登录。
-5. “退出登录”删除本机凭据，并尽力调用 `/v1/mobile/auth/logout` 吊销当前登录设备。管理员也可在 `/v1/admin/mobile-devices/{id}/revoke` 强制吊销。
+1. Owner/Admin 在 Web“内测邀请”创建邀请；受邀用户先在浏览器完成账号激活，固定得到 `active` 的 Member。不要在 App 输入邀请码，邀请码也不能代替邮箱和密码登录。
+2. 个人桌面由该 Member 在 Web“我的设备”自助接入；跨用户共享仍由管理员在 **访问策略** 中分配桌面、工作区和动作。邀请激活本身不授予设备、空间或 scope，无权限来源时默认拒绝。
+3. 在 App 首页点击“登录”，填写 Server 地址、已激活账号的邮箱和密码。密码只用于本次登录，不会写入 SecureStore、路由参数或日志。
+4. App 调用 `/v1/mobile/auth/login`，成功后把 Access/Refresh Token 写入 SecureStore，密码随即从登录页状态清除。
+5. 后续启动读取本机凭据并调用 `/v1/mobile/me` 验证；Access Token 临近过期时调用 `/v1/mobile/auth/refresh`，服务端同时轮换两枚 Token。启动恢复与页面请求共用单飞刷新任务，网络错误或超时会保留本机凭据供稍后重试。服务端对刚被轮换掉的 Refresh Token 保留 24 小时宽限：手机若丢失了轮换响应，可用手里的旧令牌重试，只会换发新的 Access Token，不会强制重新登录。
+6. “退出登录”删除本机凭据，并尽力调用 `/v1/mobile/auth/logout` 吊销当前登录设备。管理员也可在 `/v1/admin/mobile-devices/{id}/revoke` 强制吊销。
+
+Owner/Admin 仍可通过 `POST /v1/admin/users` 为受信运维场景直接创建账号；这类账号无需邀请激活即可登录，但不能据此推断所有 active 用户都完成了邮箱验证。
 
 ## 用户级访问授权与会话
 

@@ -28,6 +28,12 @@ type Config struct {
 	AdminSessionTTL         time.Duration
 	AdminOrigin             string
 
+	InvitationCodeTTL       time.Duration
+	InvitationActivationTTL time.Duration
+	InvitationEmailMode     string
+	InvitationEmailSender   InvitationEmailSender
+	InvitationSMTP          SMTPInvitationEmailConfig
+
 	// AttachmentsMode is off | read | readwrite. "read" lets a phone download
 	// files a session declared; anything else is rejected at startup.
 	AttachmentsMode string
@@ -95,6 +101,19 @@ func (c Config) withDefaults() (Config, error) {
 	if c.AdminSessionTTL == 0 {
 		c.AdminSessionTTL = 12 * time.Hour
 	}
+	if c.InvitationCodeTTL == 0 {
+		c.InvitationCodeTTL = 15 * time.Minute
+	}
+	if c.InvitationActivationTTL == 0 {
+		c.InvitationActivationTTL = 15 * time.Minute
+	}
+	if c.InvitationEmailMode == "" {
+		if c.InvitationEmailSender != nil {
+			c.InvitationEmailMode = "custom"
+		} else {
+			c.InvitationEmailMode = "disabled"
+		}
+	}
 	if c.AttachmentsMode == "" {
 		c.AttachmentsMode = attachmentsModeRead
 	}
@@ -133,6 +152,18 @@ func (c Config) withDefaults() (Config, error) {
 	}
 	if c.AdminSessionTTL <= 0 {
 		return Config{}, errors.New("invalid admin session TTL")
+	}
+	if c.InvitationCodeTTL <= 0 || c.InvitationActivationTTL <= 0 {
+		return Config{}, errors.New("invalid invitation verification TTL configuration")
+	}
+	switch c.InvitationEmailMode {
+	case "disabled", "smtp":
+	case "custom":
+		if c.InvitationEmailSender == nil {
+			return Config{}, errors.New("custom invitation email mode requires InvitationEmailSender")
+		}
+	default:
+		return Config{}, errors.New("DSH_CONNECT_INVITATION_EMAIL_MODE must be disabled or smtp")
 	}
 	switch c.AttachmentsMode {
 	case attachmentsModeOff, attachmentsModeRead, attachmentsModeReadWrite:

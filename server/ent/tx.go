@@ -32,6 +32,10 @@ type Tx struct {
 	ExpertRelease *ExpertReleaseClient
 	// IdempotencyRecord is the client for interacting with the IdempotencyRecord builders.
 	IdempotencyRecord *IdempotencyRecordClient
+	// Invitation is the client for interacting with the Invitation builders.
+	Invitation *InvitationClient
+	// InvitationVerification is the client for interacting with the InvitationVerification builders.
+	InvitationVerification *InvitationVerificationClient
 	// MobileAccessGrant is the client for interacting with the MobileAccessGrant builders.
 	MobileAccessGrant *MobileAccessGrantClient
 	// MobileDevice is the client for interacting with the MobileDevice builders.
@@ -186,6 +190,8 @@ func (tx *Tx) init() {
 	tx.Expert = NewExpertClient(tx.config)
 	tx.ExpertRelease = NewExpertReleaseClient(tx.config)
 	tx.IdempotencyRecord = NewIdempotencyRecordClient(tx.config)
+	tx.Invitation = NewInvitationClient(tx.config)
+	tx.InvitationVerification = NewInvitationVerificationClient(tx.config)
 	tx.MobileAccessGrant = NewMobileAccessGrantClient(tx.config)
 	tx.MobileDevice = NewMobileDeviceClient(tx.config)
 	tx.MobilePairingCode = NewMobilePairingCodeClient(tx.config)

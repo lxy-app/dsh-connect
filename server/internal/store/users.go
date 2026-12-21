@@ -443,6 +443,18 @@ type AdminSession struct {
 // CreateAdminSession stores a hashed session token and returns the plaintext to
 // hand back to the browser.
 func (s *Store) CreateAdminSession(ctx context.Context, token, sessionID, userID string, ttl time.Duration, sourceIP, userAgent string) (string, error) {
+	return s.createAdminSession(ctx, token, sessionID, userID, ttl, sourceIP, userAgent, nil)
+}
+
+// CreateAdminSessionWithPassword issues a Web session only when the password
+// still matches under the same user-row lock. Invitation replay uses it so a
+// concurrent password reset cannot slip between credential recovery and session
+// creation. It is not a substitute for the ordinary login flow.
+func (s *Store) CreateAdminSessionWithPassword(ctx context.Context, token, sessionID, userID string, ttl time.Duration, sourceIP, userAgent, password string) (string, error) {
+	return s.createAdminSession(ctx, token, sessionID, userID, ttl, sourceIP, userAgent, &password)
+}
+
+func (s *Store) createAdminSession(ctx context.Context, token, sessionID, userID string, ttl time.Duration, sourceIP, userAgent string, password *string) (string, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	expiresAt := now.Add(ttl)
 	tx, err := s.client.Tx(ctx)
@@ -456,6 +468,15 @@ func (s *Store) CreateAdminSession(ctx context.Context, token, sessionID, userID
 	}
 	if !active {
 		return "", ErrUserDisabled
+	}
+	if password != nil {
+		account, err := tx.User.Query().Where(user.IDEQ(userID)).Only(ctx)
+		if err != nil {
+			return "", fmt.Errorf("load user for password-bound session: %w", err)
+		}
+		if !CheckPassword(account.PasswordHash, *password) {
+			return "", ErrInvitationActivationInvalid
+		}
 	}
 	if _, err := tx.AdminSession.Create().
 		SetID(sessionID).

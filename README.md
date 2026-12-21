@@ -6,6 +6,8 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 普通用户可以在 Web 个人工作台自助配对并管理自己的桌面，手机登录同一账号即可按桌面授权使用，无需管理员再配置策略。管理员仍可统一分配设备、配置跨用户访问策略和查看审计。桌面用户决定开放哪些工作区，以及能否读取、发送指令、停止执行或处理审批。
 
+当前账号入口支持邀请制内测：Owner/Admin 签发一次性邀请码，受邀用户在 Web 完成邮箱验证并设置密码，再以固定为 `active` 的 Member 账号接入自己的桌面。公开无邀请注册和找回密码尚未实现。
+
 ## 产品界面
 
 一套自托管链路，把桌面 DSH 会话安全延伸到手机：桌面保留最终授权，手机随时接手，后台统一治理。
@@ -50,6 +52,7 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 **Web 控制台 · 个人自助接入，团队统一治理。** 普通用户管理自己的设备和空间，管理员负责共享策略与审计。
 
+- **内测邀请**：Owner/Admin 在“内测邀请”创建、查看和作废邀请，Auditor 只读；受邀用户在公开激活页验证邀请码与邮箱，完整邀请码仅在创建时显示一次。
 - **个人工作台**：Member 在“我的设备”生成配对码、重命名或解除自己的桌面，并按空间设置是否在本人所有手机上展示；隐藏不影响桌面和其他用户，也可随时恢复。
 - **登录设备**：用户可查看并吊销本人的手机登录凭据，无需管理员介入。
 - **设备**：桌面 Connector 配对、吊销和重命名；手机登录设备查看与吊销，一次性桌面配对码带有效期。
@@ -73,7 +76,8 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 ### 首次连接与日常使用
 
-1. **用户生成个人桌面配对码。** 使用已有 Member 账号登录 Web，进入“我的设备” → “添加设备”。邀请制阶段账号仍可由管理员创建；公开自助注册属于后续 SaaS 运营能力。桌面用户在 Plugin Manager 的“包名或地址”中，按 DSH 版本填写对应的 Connector 安装包，确认安装并启用：
+1. **激活受邀账号。** Owner/Admin 在 Web“内测邀请”创建邀请，有效期默认 7 天，可设为 1–720 小时；完整邀请码和激活链接只显示一次。受邀用户打开 `/activate#code=...`，依次验证邀请码、接收并确认邮箱验证码、设置显示名称与密码。激活固定创建 `active` 的 Member，并直接建立 Web 会话。`POST /v1/admin/users` 仍保留为受信 break-glass 运维通道，因此不能据此认定所有 active 用户都经过邀请与邮箱验证；公开无邀请注册和找回密码仍未实现。
+2. **用户生成个人桌面配对码。** 使用已激活的 Member 账号登录 Web，进入“我的设备” → “添加设备”。桌面用户在 Plugin Manager 的“包名或地址”中，按 DSH 版本填写对应的 Connector 安装包，确认安装并启用：
 
    | DSH 版本 | Connector 安装包 |
    | --- | --- |
@@ -81,10 +85,10 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
    | `0.2.x` | `@lxyapp/dsh-connect@0.2.x` |
 
    不要将 0.3.x Connector 安装到 DSH 0.2.x，也不要在 DSH 0.3.0-rc.1 及以上继续使用 0.2.x Connector。[npm 包主页](https://www.npmjs.com/package/@lxyapp/dsh-connect)。自行打包时，从仓库根目录进入 `connector/dsh-plugin`，依次运行 `npm ci`、`npm run build`、`npm pack`，选用输出的 `.tgz`。在 Plugins 页确认 active。[桌面安装说明](connector/dsh-plugin/README.md)
-2. **桌面用户开放工作区。** 在 DSH Connect 面板填写 Server 地址和桌面配对码，点“保存并配对”，在桌面核对设备指纹，逐项选择工作区和控制级别，点“确认授权并上线”。设备自动归属配对码所属账号，无需再配置访问策略。
-3. **手机使用同一账号登录。** 手机打开 App →“登录”，填写 Server 地址、用户邮箱和密码。密码只用于本次登录，App 仅保存移动 Access/Refresh Token；同一账号的其他手机登录后获得相同权限。“设备”页分别展示我的设备和共享设备，全部空间隐藏时本人设备仍保留。
-4. **打开或创建第一个会话。** 在“会话”中打开已有会话；零会话时可直接点“新建会话”，复用设备、工作区、模式和首条指令流程。获准发送后，输入“请简要总结当前进度”，等待本轮回复结束。发送后网络中断时，先重连查看历史再决定下一步。
-5. **按需调整空间与后续操作。** Web“我的设备”可关闭某空间的“在手机端显示”，只对当前账号所有手机生效，不影响桌面或其他用户；恢复无需重新配对。停止执行需要取消权限，处理审批和提问需要远程审批权限。手机遗失时，用户可在 Web“登录设备”自行吊销，管理员也可强制吊销。
+3. **桌面用户开放工作区。** 在 DSH Connect 面板填写 Server 地址和桌面配对码，点“保存并配对”，在桌面核对设备指纹，逐项选择工作区和控制级别，点“确认授权并上线”。设备自动归属配对码所属账号，无需再配置访问策略。邀请码只用于账号激活，与这里的桌面配对码不同，不授予设备、空间或 scope。
+4. **手机使用同一账号登录。** 手机打开 App →“登录”，填写 Server 地址、用户邮箱和密码。双端 App 均要求先在 Web 激活账号，不提供在 App 内输入邀请码的注册流程。密码只用于本次登录，App 仅保存移动 Access/Refresh Token；同一账号的其他手机登录后获得相同权限。“设备”页分别展示我的设备和共享设备，全部空间隐藏时本人设备仍保留。
+5. **打开或创建第一个会话。** 在“会话”中打开已有会话；零会话时可直接点“新建会话”，复用设备、工作区、模式和首条指令流程。获准发送后，输入“请简要总结当前进度”，等待本轮回复结束。发送后网络中断时，先重连查看历史再决定下一步。
+6. **按需调整空间与后续操作。** Web“我的设备”可关闭某空间的“在手机端显示”，只对当前账号所有手机生效，不影响桌面或其他用户；恢复无需重新配对。停止执行需要取消权限，处理审批和提问需要远程审批权限。手机遗失时，用户可在 Web“登录设备”自行吊销，管理员也可强制吊销。
 
 需要把设备共享给其他账号时，管理员继续在“访问策略”中按成员、桌面、工作区和动作配置；其他用户无共享策略时仍默认拒绝。管理员通过旧管理配对码接入的历史设备保持未归属，不会被自动分配给个人。
 
@@ -155,6 +159,7 @@ docker buildx build --load --target preview-worker -t lxyapp/dsh-connect-preview
 | `DSH_CONNECT_ATTACHMENTS` | 需要手机上传图片或文件时填写 `readwrite`。缺省为 `read`。修改后用 Compose 重建 server 容器，在管理后台「设置」确认附件模式 |
 | `DSH_CONNECT_PREVIEW_WORKER_URL`、`DSH_CONNECT_PREVIEW_WORKER_TOKEN` | 可选 Office 预览。Compose 同时启用 `office-preview` profile，URL 填 `http://preview-worker:8788`；Token 使用独立随机值，主 Server 与 Worker 共用 |
 | `DSH_CONNECT_ADMIN_ORIGIN` | Admin 独立域名部署时填写其完整 origin，如 `https://admin.example.com`；同源部署可留空 |
+| `DSH_CONNECT_INVITATION_EMAIL_MODE` 与 `DSH_CONNECT_INVITATION_*` | 邀请激活邮件默认 `disabled`；此模式下可管理邀请和校验邀请码，但发送邮箱验证码会返回 `invitation_email_unavailable`，无法继续公开激活。启用 SMTP 及 TLS、发件人和超时配置见 [Server 邀请配置](server/README.md#邀请制账号激活-api) |
 
 #### 部署验证
 
@@ -221,7 +226,7 @@ npm start
 | 审批与提问 | 有审批权限的手机在前台检查待处理项时，优先收到一次性请求。默认 6 秒内未作答，Connector 先撤回手机卡片，再转交桌面。系统通知（APNs/FCM）尚未接入。 |
 | 收发附件 | 手机可全屏查看图片，应用内阅读 MD/TXT/PDF；Word、PowerPoint、Excel 可通过可选 preview-worker 转 PDF 后预览。iOS/Android 与 HarmonyOS 均可拍照、选图或选文件，上传后单独发送或附在指令中。上传需要 Server 开启 `DSH_CONNECT_ATTACHMENTS=readwrite` 且手机具有该工作区的发送权限。 |
 | 语音交互 | iOS/Android 与 HarmonyOS 支持按住说话转写、确认后发送，以及朗读回复，可使用系统语音（鸿蒙无系统 ASR）、火山 Agent Plan，或在 `speech` 双重授权后使用桌面 DSH 原生 ASR/TTS。DSH 原生录音边录边分片上传，松手后完整转写；播报逐帧播放，只支持开始/停止，不提供暂停、语速、缓存或任意文本试听。 |
-| Web 控制台 | 普通用户自助配对和管理本人桌面、空间移动展示及登录设备；管理员管理用户、共享策略、运行元数据、审批配置和审计。 |
+| Web 控制台 | 受邀用户通过邀请码与邮箱验证激活 Member，随后自助配对和管理本人桌面、空间移动展示及登录设备；管理员管理邀请、用户、共享策略、运行元数据、审批配置和审计。 |
 
 **平台与验收范围**
 
@@ -296,7 +301,7 @@ Web Admin ─── HTTPS ──────┘       ↑      └── 附件�
 
 - **DSH Session Log** 是会话唯一事实源；Server 不读取 DSH 内部文件。
 - **Connector** 隔离 DSH 版本相关类型，执行工作区/动作白名单。
-- **Server** 负责用户登录、设备认证、用户策略鉴权、命令路由、幂等、事件中继和审计，状态存于所选的 PostgreSQL 或 SQLite。
+- **Server** 负责邀请激活、用户登录、设备认证、用户策略鉴权、命令路由、幂等、事件中继和审计，状态存于所选的 PostgreSQL 或 SQLite。
 - 桌面只建立主动出站连接，不需要公网入站端口。
 - 手机用户登录与桌面 Connector 配对相互独立；登录本身不会获得桌面权限。个人有效权限为“设备所有者派生范围 ∪ 用户启用共享策略”，再与桌面 Connector 当前开放范围和本人空间展示设置求交集；其他用户仍默认拒绝。
 
@@ -325,7 +330,8 @@ dsh-connect/
 |---|---|
 | [01-system-architecture.md](docs/01-system-architecture.md) | 总体架构、协议、配对、恢复、审批与安全设计 |
 | [02-product-design.md](docs/02-product-design.md) | 产品角色、App、Admin、Connector 与状态设计 |
-| [21-personal-saas-product-optimization.md](docs/21-personal-saas-product-optimization.md) | 个人用户 SaaS 化方案、阶段 A 范围、权限与验收标准 |
+| [21-personal-saas-product-optimization.md](docs/21-personal-saas-product-optimization.md) | 个人用户 SaaS 化方案、阶段 A 与邀请制内测实现记录、公开上线缺口 |
+| [22-invite-only-beta-implementation.md](docs/22-invite-only-beta-implementation.md) | 邀请生命周期、公开激活、SMTP、Web/Mobile 入口与安全边界 |
 | [03-prototype-guide.md](docs/03-prototype-guide.md) | 独立 HTML 的页面与演示边界 |
 | [04-implementation-roadmap.md](docs/04-implementation-roadmap.md) | 阶段、验收标准、测试重点与风险 |
 | [05-p0-verification.md](docs/05-p0-verification.md) | P0 已实现范围、自动化结果与真实 DSH 验收清单 |

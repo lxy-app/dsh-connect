@@ -23,6 +23,8 @@ import (
 	"github.com/deepseek/dsh-connect/server/ent/expert"
 	"github.com/deepseek/dsh-connect/server/ent/expertrelease"
 	"github.com/deepseek/dsh-connect/server/ent/idempotencyrecord"
+	"github.com/deepseek/dsh-connect/server/ent/invitation"
+	"github.com/deepseek/dsh-connect/server/ent/invitationverification"
 	"github.com/deepseek/dsh-connect/server/ent/mobileaccessgrant"
 	"github.com/deepseek/dsh-connect/server/ent/mobiledevice"
 	"github.com/deepseek/dsh-connect/server/ent/mobilepairingcode"
@@ -57,6 +59,10 @@ type Client struct {
 	ExpertRelease *ExpertReleaseClient
 	// IdempotencyRecord is the client for interacting with the IdempotencyRecord builders.
 	IdempotencyRecord *IdempotencyRecordClient
+	// Invitation is the client for interacting with the Invitation builders.
+	Invitation *InvitationClient
+	// InvitationVerification is the client for interacting with the InvitationVerification builders.
+	InvitationVerification *InvitationVerificationClient
 	// MobileAccessGrant is the client for interacting with the MobileAccessGrant builders.
 	MobileAccessGrant *MobileAccessGrantClient
 	// MobileDevice is the client for interacting with the MobileDevice builders.
@@ -91,6 +97,8 @@ func (c *Client) init() {
 	c.Expert = NewExpertClient(c.config)
 	c.ExpertRelease = NewExpertReleaseClient(c.config)
 	c.IdempotencyRecord = NewIdempotencyRecordClient(c.config)
+	c.Invitation = NewInvitationClient(c.config)
+	c.InvitationVerification = NewInvitationVerificationClient(c.config)
 	c.MobileAccessGrant = NewMobileAccessGrantClient(c.config)
 	c.MobileDevice = NewMobileDeviceClient(c.config)
 	c.MobilePairingCode = NewMobilePairingCodeClient(c.config)
@@ -199,6 +207,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		Expert:                    NewExpertClient(cfg),
 		ExpertRelease:             NewExpertReleaseClient(cfg),
 		IdempotencyRecord:         NewIdempotencyRecordClient(cfg),
+		Invitation:                NewInvitationClient(cfg),
+		InvitationVerification:    NewInvitationVerificationClient(cfg),
 		MobileAccessGrant:         NewMobileAccessGrantClient(cfg),
 		MobileDevice:              NewMobileDeviceClient(cfg),
 		MobilePairingCode:         NewMobilePairingCodeClient(cfg),
@@ -234,6 +244,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		Expert:                    NewExpertClient(cfg),
 		ExpertRelease:             NewExpertReleaseClient(cfg),
 		IdempotencyRecord:         NewIdempotencyRecordClient(cfg),
+		Invitation:                NewInvitationClient(cfg),
+		InvitationVerification:    NewInvitationVerificationClient(cfg),
 		MobileAccessGrant:         NewMobileAccessGrantClient(cfg),
 		MobileDevice:              NewMobileDeviceClient(cfg),
 		MobilePairingCode:         NewMobilePairingCodeClient(cfg),
@@ -272,8 +284,9 @@ func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
 		c.AccessPolicy, c.AdminSession, c.ApprovalPolicy, c.AttachmentBlob,
 		c.AuditEntry, c.Device, c.Expert, c.ExpertRelease, c.IdempotencyRecord,
-		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode,
-		c.MobileWorkspacePreference, c.PairingCode, c.SessionAttachment, c.User,
+		c.Invitation, c.InvitationVerification, c.MobileAccessGrant, c.MobileDevice,
+		c.MobilePairingCode, c.MobileWorkspacePreference, c.PairingCode,
+		c.SessionAttachment, c.User,
 	} {
 		n.Use(hooks...)
 	}
@@ -285,8 +298,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
 		c.AccessPolicy, c.AdminSession, c.ApprovalPolicy, c.AttachmentBlob,
 		c.AuditEntry, c.Device, c.Expert, c.ExpertRelease, c.IdempotencyRecord,
-		c.MobileAccessGrant, c.MobileDevice, c.MobilePairingCode,
-		c.MobileWorkspacePreference, c.PairingCode, c.SessionAttachment, c.User,
+		c.Invitation, c.InvitationVerification, c.MobileAccessGrant, c.MobileDevice,
+		c.MobilePairingCode, c.MobileWorkspacePreference, c.PairingCode,
+		c.SessionAttachment, c.User,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -313,6 +327,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ExpertRelease.mutate(ctx, m)
 	case *IdempotencyRecordMutation:
 		return c.IdempotencyRecord.mutate(ctx, m)
+	case *InvitationMutation:
+		return c.Invitation.mutate(ctx, m)
+	case *InvitationVerificationMutation:
+		return c.InvitationVerification.mutate(ctx, m)
 	case *MobileAccessGrantMutation:
 		return c.MobileAccessGrant.mutate(ctx, m)
 	case *MobileDeviceMutation:
@@ -1529,6 +1547,272 @@ func (c *IdempotencyRecordClient) mutate(ctx context.Context, m *IdempotencyReco
 	}
 }
 
+// InvitationClient is a client for the Invitation schema.
+type InvitationClient struct {
+	config
+}
+
+// NewInvitationClient returns a client for the Invitation from the given config.
+func NewInvitationClient(c config) *InvitationClient {
+	return &InvitationClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `invitation.Hooks(f(g(h())))`.
+func (c *InvitationClient) Use(hooks ...Hook) {
+	c.hooks.Invitation = append(c.hooks.Invitation, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `invitation.Intercept(f(g(h())))`.
+func (c *InvitationClient) Intercept(interceptors ...Interceptor) {
+	c.inters.Invitation = append(c.inters.Invitation, interceptors...)
+}
+
+// Create returns a builder for creating a Invitation entity.
+func (c *InvitationClient) Create() *InvitationCreate {
+	mutation := newInvitationMutation(c.config, OpCreate)
+	return &InvitationCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of Invitation entities.
+func (c *InvitationClient) CreateBulk(builders ...*InvitationCreate) *InvitationCreateBulk {
+	return &InvitationCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *InvitationClient) MapCreateBulk(slice any, setFunc func(*InvitationCreate, int)) *InvitationCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &InvitationCreateBulk{err: fmt.Errorf("calling to InvitationClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*InvitationCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &InvitationCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for Invitation.
+func (c *InvitationClient) Update() *InvitationUpdate {
+	mutation := newInvitationMutation(c.config, OpUpdate)
+	return &InvitationUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *InvitationClient) UpdateOne(_m *Invitation) *InvitationUpdateOne {
+	mutation := newInvitationMutation(c.config, OpUpdateOne, withInvitation(_m))
+	return &InvitationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *InvitationClient) UpdateOneID(id string) *InvitationUpdateOne {
+	mutation := newInvitationMutation(c.config, OpUpdateOne, withInvitationID(id))
+	return &InvitationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for Invitation.
+func (c *InvitationClient) Delete() *InvitationDelete {
+	mutation := newInvitationMutation(c.config, OpDelete)
+	return &InvitationDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *InvitationClient) DeleteOne(_m *Invitation) *InvitationDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *InvitationClient) DeleteOneID(id string) *InvitationDeleteOne {
+	builder := c.Delete().Where(invitation.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.SetOp(OpDeleteOne)
+	return &InvitationDeleteOne{builder}
+}
+
+// Query returns a query builder for Invitation.
+func (c *InvitationClient) Query() *InvitationQuery {
+	return &InvitationQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeInvitation},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a Invitation entity by its id.
+func (c *InvitationClient) Get(ctx context.Context, id string) (*Invitation, error) {
+	return c.Query().Where(invitation.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *InvitationClient) GetX(ctx context.Context, id string) *Invitation {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *InvitationClient) Hooks() []Hook {
+	return c.hooks.Invitation
+}
+
+// Interceptors returns the client interceptors.
+func (c *InvitationClient) Interceptors() []Interceptor {
+	return c.inters.Invitation
+}
+
+func (c *InvitationClient) mutate(ctx context.Context, m *InvitationMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&InvitationCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&InvitationUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&InvitationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&InvitationDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown Invitation mutation op: %q", m.Op())
+	}
+}
+
+// InvitationVerificationClient is a client for the InvitationVerification schema.
+type InvitationVerificationClient struct {
+	config
+}
+
+// NewInvitationVerificationClient returns a client for the InvitationVerification from the given config.
+func NewInvitationVerificationClient(c config) *InvitationVerificationClient {
+	return &InvitationVerificationClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `invitationverification.Hooks(f(g(h())))`.
+func (c *InvitationVerificationClient) Use(hooks ...Hook) {
+	c.hooks.InvitationVerification = append(c.hooks.InvitationVerification, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `invitationverification.Intercept(f(g(h())))`.
+func (c *InvitationVerificationClient) Intercept(interceptors ...Interceptor) {
+	c.inters.InvitationVerification = append(c.inters.InvitationVerification, interceptors...)
+}
+
+// Create returns a builder for creating a InvitationVerification entity.
+func (c *InvitationVerificationClient) Create() *InvitationVerificationCreate {
+	mutation := newInvitationVerificationMutation(c.config, OpCreate)
+	return &InvitationVerificationCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of InvitationVerification entities.
+func (c *InvitationVerificationClient) CreateBulk(builders ...*InvitationVerificationCreate) *InvitationVerificationCreateBulk {
+	return &InvitationVerificationCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *InvitationVerificationClient) MapCreateBulk(slice any, setFunc func(*InvitationVerificationCreate, int)) *InvitationVerificationCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &InvitationVerificationCreateBulk{err: fmt.Errorf("calling to InvitationVerificationClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*InvitationVerificationCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &InvitationVerificationCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for InvitationVerification.
+func (c *InvitationVerificationClient) Update() *InvitationVerificationUpdate {
+	mutation := newInvitationVerificationMutation(c.config, OpUpdate)
+	return &InvitationVerificationUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *InvitationVerificationClient) UpdateOne(_m *InvitationVerification) *InvitationVerificationUpdateOne {
+	mutation := newInvitationVerificationMutation(c.config, OpUpdateOne, withInvitationVerification(_m))
+	return &InvitationVerificationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *InvitationVerificationClient) UpdateOneID(id string) *InvitationVerificationUpdateOne {
+	mutation := newInvitationVerificationMutation(c.config, OpUpdateOne, withInvitationVerificationID(id))
+	return &InvitationVerificationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for InvitationVerification.
+func (c *InvitationVerificationClient) Delete() *InvitationVerificationDelete {
+	mutation := newInvitationVerificationMutation(c.config, OpDelete)
+	return &InvitationVerificationDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *InvitationVerificationClient) DeleteOne(_m *InvitationVerification) *InvitationVerificationDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *InvitationVerificationClient) DeleteOneID(id string) *InvitationVerificationDeleteOne {
+	builder := c.Delete().Where(invitationverification.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.SetOp(OpDeleteOne)
+	return &InvitationVerificationDeleteOne{builder}
+}
+
+// Query returns a query builder for InvitationVerification.
+func (c *InvitationVerificationClient) Query() *InvitationVerificationQuery {
+	return &InvitationVerificationQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeInvitationVerification},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a InvitationVerification entity by its id.
+func (c *InvitationVerificationClient) Get(ctx context.Context, id string) (*InvitationVerification, error) {
+	return c.Query().Where(invitationverification.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *InvitationVerificationClient) GetX(ctx context.Context, id string) *InvitationVerification {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *InvitationVerificationClient) Hooks() []Hook {
+	return c.hooks.InvitationVerification
+}
+
+// Interceptors returns the client interceptors.
+func (c *InvitationVerificationClient) Interceptors() []Interceptor {
+	return c.inters.InvitationVerification
+}
+
+func (c *InvitationVerificationClient) mutate(ctx context.Context, m *InvitationVerificationMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&InvitationVerificationCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&InvitationVerificationUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&InvitationVerificationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&InvitationVerificationDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown InvitationVerification mutation op: %q", m.Op())
+	}
+}
+
 // MobileAccessGrantClient is a client for the MobileAccessGrant schema.
 type MobileAccessGrantClient struct {
 	config
@@ -2464,15 +2748,15 @@ func (c *UserClient) mutate(ctx context.Context, m *UserMutation) (Value, error)
 type (
 	hooks struct {
 		AccessPolicy, AdminSession, ApprovalPolicy, AttachmentBlob, AuditEntry, Device,
-		Expert, ExpertRelease, IdempotencyRecord, MobileAccessGrant, MobileDevice,
-		MobilePairingCode, MobileWorkspacePreference, PairingCode, SessionAttachment,
-		User []ent.Hook
+		Expert, ExpertRelease, IdempotencyRecord, Invitation, InvitationVerification,
+		MobileAccessGrant, MobileDevice, MobilePairingCode, MobileWorkspacePreference,
+		PairingCode, SessionAttachment, User []ent.Hook
 	}
 	inters struct {
 		AccessPolicy, AdminSession, ApprovalPolicy, AttachmentBlob, AuditEntry, Device,
-		Expert, ExpertRelease, IdempotencyRecord, MobileAccessGrant, MobileDevice,
-		MobilePairingCode, MobileWorkspacePreference, PairingCode, SessionAttachment,
-		User []ent.Interceptor
+		Expert, ExpertRelease, IdempotencyRecord, Invitation, InvitationVerification,
+		MobileAccessGrant, MobileDevice, MobilePairingCode, MobileWorkspacePreference,
+		PairingCode, SessionAttachment, User []ent.Interceptor
 	}
 )
 

@@ -6,6 +6,7 @@ import {
   CheckSquareOutlined,
   CloudServerOutlined,
   DashboardOutlined,
+  GiftOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -29,6 +30,8 @@ import appIcon from './assets/app-icon.png';
 // Route-level code splitting: the login screen stays in the entry chunk while
 // each authenticated page loads on demand.
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const InvitationsPage = lazy(() => import('./pages/InvitationsPage').then((m) => ({ default: m.InvitationsPage })));
+const ActivationPage = lazy(() => import('./pages/ActivationPage').then((m) => ({ default: m.ActivationPage })));
 const UsersPage = lazy(() => import('./pages/UsersPage').then((m) => ({ default: m.UsersPage })));
 const DevicesPage = lazy(() => import('./pages/DevicesPage').then((m) => ({ default: m.DevicesPage })));
 const MyDevicesPage = lazy(() => import('./pages/MyDevicesPage').then((m) => ({ default: m.MyDevicesPage })));
@@ -50,6 +53,7 @@ const NAV: ReadonlyArray<{ key: string; icon: ReactNode; label: string; roles?: 
   { key: '/running', icon: <MonitorOutlined />, label: '运行会话' },
   { key: '/approvals', icon: <CheckSquareOutlined />, label: '远程审批' },
   { key: '/users', icon: <TeamOutlined />, label: '用户与角色' },
+  { key: '/invitations', icon: <GiftOutlined />, label: '内测邀请' },
   { key: '/devices', icon: <CloudServerOutlined />, label: '设备管理' },
   { key: '/policies', icon: <SafetyCertificateOutlined />, label: '访问策略' },
   { key: '/audit', icon: <AuditOutlined />, label: '审计日志' },
@@ -58,7 +62,7 @@ const NAV: ReadonlyArray<{ key: string; icon: ReactNode; label: string; roles?: 
 
 const NAV_GROUPS = [
   { label: '工作台', keys: ['/overview', '/running', '/approvals'] },
-  { label: '资源与权限', keys: ['/users', '/devices', '/policies'] },
+  { label: '资源与权限', keys: ['/users', '/invitations', '/devices', '/policies'] },
   { label: '系统', keys: ['/audit', '/settings'] },
 ] as const;
 
@@ -87,7 +91,14 @@ export function App() {
   }
 
   if (!user) {
-    return <LoginPage />;
+    return (
+      <Suspense fallback={<div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}><Text type="secondary">正在加载…</Text></div>}>
+        <Routes>
+          <Route path="/activate" element={<ActivationPage />} />
+          <Route path="*" element={<LoginPage />} />
+        </Routes>
+      </Suspense>
+    );
   }
 
   const canViewManagement = MANAGEMENT_ROLES.includes(user.role);
@@ -224,8 +235,10 @@ export function App() {
             <Routes>
               <Route path="/my/devices" element={<MyDevicesPage />} />
               <Route path="/my/mobile-devices" element={<MyMobileDevicesPage />} />
+              <Route path="/activate" element={<Navigate to={isMember ? '/my/devices?guide=first-device' : defaultRoute} replace />} />
               <Route path="/overview" element={guardManagementPage(<OverviewPage />)} />
               <Route path="/users" element={guardManagementPage(<UsersPage />)} />
+              <Route path="/invitations" element={guardManagementPage(<InvitationsPage />)} />
               <Route path="/devices" element={guardManagementPage(<DevicesPage />)} />
               <Route path="/policies" element={guardManagementPage(<PoliciesPage />)} />
               <Route path="/running" element={guardManagementPage(<RunningPage />)} />

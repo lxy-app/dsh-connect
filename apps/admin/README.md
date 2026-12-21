@@ -16,14 +16,16 @@ make run-admin      # http://127.0.0.1:5173
 
 Vite 开发服务器把 `/v1` 代理到 `http://127.0.0.1:8787`（可用 `DSH_CONNECT_SERVER_URL` 覆盖目标），因此浏览器看到的是同源请求，开发期不需要 CORS。直接访问后端时 Server 也已按 `DSH_CONNECT_ADMIN_ORIGIN`（默认仅 loopback）放行 CORS。
 
-登录账号来自 Server 的 Owner 引导，即 `.env` 里的 `DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL` / `DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD`。
+首位 Owner 来自 Server 引导，即 `.env` 里的 `DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL` / `DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD`。受邀 Member 通过 `/activate` 完成账号激活；Owner/Admin 也可通过用户管理执行受信 break-glass 开户。
 
 ## 页面
 
 | 路由 | 功能 |
 |---|---|
 | `/overview` | 在线桌面、活跃会话、今日指令、待处理交互、7 日趋势、最近会话与审计；支持手动刷新 |
-| `/users` | 用户列表、创建、改名/改角色/重置密码、启用禁用、删除 |
+| `/users` | 用户列表、受信 break-glass 创建、改名/改角色/重置密码、启用禁用、删除 |
+| `/invitations` | 邀请创建、最近 200 条列表与作废；Owner/Admin 可管理，Auditor 只读，Member 不进入全局管理页 |
+| `/activate` | 未登录访客的邀请码验证、邮箱验证码确认和账号设置；激活后建立 Web 会话并进入首台设备引导 |
 | `/devices` | 桌面/手机 Tab；桌面详情、改名、吊销、删除；添加桌面向导与配对记录；手机二维码配对与吊销 |
 | `/my/devices` | Member 本人桌面与有效共享空间；添加设备、状态、版本、空间数、改名、解除接入（仅本人设备）；空间手机可见性自动保存，不提供永久删除 |
 | `/my/mobile-devices` | Member 本人手机登录设备与吊销；不伪造当前 Web 对应的手机标识 |
@@ -34,6 +36,18 @@ Vite 开发服务器把 `/v1` 代理到 `http://127.0.0.1:8787`（可用 `DSH_CO
 | `/approvals` | 只读待处理审批/提问与完整详情；Owner/Admin 可用 revision 更新远程审批开关与 TTL |
 | `/settings` | Owner/Admin 只读查看 Server 运行配置、数据库健康与未接入能力状态 |
 | `/audit` | 审计日志，支持动作/操作者/结果/时间范围过滤与分页；策略变更可展开 before/after 差异 |
+
+## 邀请管理与账号激活
+
+Owner/Admin 在 `/invitations` 创建邀请，Auditor 可查看同一列表但不能创建或作废。有效期默认 168 小时（7 天），允许 1–720 小时；每枚邀请码只能激活一个账号，状态包括待激活、已激活、已过期和已作废。Server 只保存邀请码 hash，列表只展示尾号与生命周期，完整邀请码及激活链接仅在创建成功弹窗中出现一次，关闭后前端也丢弃该明文副本。
+
+邀请链接使用 `/activate#code=...`：邀请码放在 URL fragment，不作为 HTTP query 发送。激活页兼容读取旧 query，但邀请码验证成功后立即以 `replace` 清除地址中的 code，避免继续留在浏览器历史或后续 URL 中。访客随后填写邮箱、接收 6 位验证码并确认，得到短时 `activationToken`，再设置显示名称、8–72 UTF-8 字节密码并同意服务条款和隐私政策。激活使用稳定 `requestId`：同一次提交的网络重试复用原 ID 和完全相同输入；修改账号信息后必须生成新 ID。恢复仅限令牌有效期内且密码未被重置，过期或改密后必须重新验证身份或登录。
+
+激活成功固定得到 `active` 的 Member 和 Admin session，页面跳转 `/my/devices?guide=first-device`，自动打开首台桌面配对向导。邀请码不是桌面配对码，不授予任何设备、空间或 scope；设备接入和桌面显式授权仍是独立步骤。
+
+默认邮件模式为 `disabled`，因此未配置 SMTP 时邀请管理和邀请码校验仍可用，但发送邮箱验证码会提示 `invitation_email_unavailable`，不能完成后续激活。部署方需按 [Server 邀请配置](../../server/README.md#邀请制账号激活-api) 启用 SMTP；页面不会用开发验证码或日志明文替代真实邮件投递。
+
+`/users` 的创建能力没有邀请或邮箱验证前置，保留为 Owner/Admin 的受信 break-glass 运维通道。账号列表可能同时包含引导 Owner、运维创建账号和邀请激活账号，不能宣称所有 active 用户均经过邀请验证。公开无邀请注册和找回密码尚未实现。
 
 ## 桌面配对
 
@@ -87,16 +101,16 @@ Admin 使用独立的紫底应用图标，不随移动 App 的银白＋炭黑图
 
 前端只做体验层隐藏，真正的权限由 Server 强制：
 
-- `owner`：全部操作，含角色变更、启用禁用、删除用户；必须保留至少一位 active Owner。
-- `admin`：可创建/编辑非 Owner 账号资料、重置其密码、管理设备；不能修改 Owner 资料或凭据、不能改角色、不能创建 Owner。
-- `auditor`：只读概览、用户、设备、策略、运行会话、审批与审计；不能访问系统设置或修改数据。
+- `owner`：全部操作，含邀请管理、角色变更、启用禁用、删除用户；必须保留至少一位 active Owner。
+- `admin`：可管理邀请，创建/编辑非 Owner 账号资料、重置其密码、管理设备；不能修改 Owner 资料或凭据、不能改角色、不能创建 Owner。
+- `auditor`：只读概览、用户、邀请、设备、策略、运行会话、审批与审计；不能访问系统设置或修改数据。
 - `member`：默认进入 `/my/devices`，导航仅含“我的设备”和“登录设备”；全局管理路由重定向到个人工作台，不加载全局数据。
 
 手机设备页：owner/admin 可吊销全局手机；auditor 只读。Member 使用独立 `/my/mobile-devices`，只读取和吊销本人手机。现有 DTO 无法判断哪条手机记录对应当前 Web 会话，因此页面明确说明并不标记“当前设备”。后端仍独立强制所有权限。
 
 ## 认证
 
-登录返回的 session token 存在 `localStorage`（key `dsh-connect.admin.session`），随 `Authorization: Bearer` 发送。任何 401 都会清空会话并回到登录页。生产环境请使用 HTTPS。
+登录和邀请激活返回的 session token 存在 `localStorage`（key `dsh-connect.admin.session`），随 `Authorization: Bearer` 发送。任何 401 都会清空会话并回到登录页。生产环境请使用 HTTPS。
 
 ## 构建
 

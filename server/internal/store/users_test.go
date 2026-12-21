@@ -173,6 +173,34 @@ func TestDeleteOneOfTwoOwnersRevokesOnlyThatOwner(t *testing.T) {
 	assertActiveOwnerCount(t, persistent, 1)
 }
 
+func TestCreateAdminSessionWithPasswordRechecksCurrentCredential(t *testing.T) {
+	persistent := newStore(t)
+	ctx := context.Background()
+	account, err := persistent.CreateUser(ctx, "usr-password-session", "member@example.com", "Member", "initial-password", store.RoleMember)
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	if _, err := persistent.CreateAdminSessionWithPassword(ctx, "wrong-token", "ses-wrong", account.ID, time.Hour, "", "", "wrong-password"); !errors.Is(err, store.ErrInvitationActivationInvalid) {
+		t.Fatalf("wrong password session error=%v", err)
+	}
+	if _, err := persistent.AdminSessionUser(ctx, "wrong-token", time.Now().UTC()); !errors.Is(err, store.ErrSessionInvalid) {
+		t.Fatalf("wrong password created a session: %v", err)
+	}
+	newPassword := "replacement-password"
+	if _, err := persistent.UpdateUser(ctx, account.ID, store.UserUpdate{Password: &newPassword}); err != nil {
+		t.Fatalf("reset password: %v", err)
+	}
+	if _, err := persistent.CreateAdminSessionWithPassword(ctx, "old-token", "ses-old", account.ID, time.Hour, "", "", "initial-password"); !errors.Is(err, store.ErrInvitationActivationInvalid) {
+		t.Fatalf("old password session error=%v", err)
+	}
+	if _, err := persistent.CreateAdminSessionWithPassword(ctx, "current-token", "ses-current", account.ID, time.Hour, "", "", newPassword); err != nil {
+		t.Fatalf("current password session: %v", err)
+	}
+	if _, err := persistent.AdminSessionUser(ctx, "current-token", time.Now().UTC()); err != nil {
+		t.Fatalf("current password session is invalid: %v", err)
+	}
+}
+
 func assertActiveOwnerCount(t *testing.T, persistent *store.Store, want int) {
 	t.Helper()
 	users, err := persistent.Users(context.Background())

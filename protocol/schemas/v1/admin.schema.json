@@ -301,7 +301,7 @@
         "sourceIp": {"type": "string", "minLength": 1},
         "details": {
           "type": "object",
-          "description": "Optional access-policy snapshots or expert lifecycle metadata. No credential material, manifest text, role text, prompt or review-reason prose is present.",
+          "description": "Optional access-policy snapshots, expert lifecycle metadata or invitationId correlation. No credential material, invitation code, manifest text, role text, prompt or review-reason prose is present.",
           "properties": {
             "before": {"$ref": "#/$defs/AccessPolicy"},
             "after": {"$ref": "#/$defs/AccessPolicy"},
@@ -310,6 +310,7 @@
             "version": {"type": "string", "minLength": 1, "maxLength": 128},
             "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
             "submissionRequestId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "invitationId": {"type": "string", "minLength": 1, "maxLength": 128},
             "status": {"type": "string", "enum": ["submitted", "published", "rejected", "withdrawn"]},
             "revision": {"type": "integer", "format": "int64", "minimum": 1},
             "clearExpert": {"const": true, "description": "Explicit ordinary-assistant selection; emitted only when true. No prompt text is included."}

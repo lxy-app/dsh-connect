@@ -33,6 +33,8 @@ tags:
     description: Web Admin login sessions and current-operator identity.
   - name: admin
     description: Role-enforced Web Admin management APIs.
+  - name: invitations
+    description: Invitation-only account admission; activation creates an active member and grants no device or workspace access.
   - name: mobile
     description: Mobile user login, device identity, token rotation and administrative revocation.
   - name: mobileAccess
@@ -1037,6 +1039,290 @@ paths:
               schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminDesktopPairingCodeListResponse}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/invitations:
+    get:
+      tags: [admin, invitations]
+      operationId: listAdminInvitations
+      summary: List invitation lifecycle metadata
+      description: |
+        Available to owner, admin and auditor roles. Returns up to 200 records.
+        Plaintext invitation codes, code hashes, activation/session tokens and
+        password material are never returned. Bootstrap and Web Admin session
+        credentials are both accepted.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      responses:
+        "200":
+          description: Invitation projections without code, hash, token or password material.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminInvitationListResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "500": {$ref: "#/components/responses/InternalError"}
+    post:
+      tags: [admin, invitations]
+      operationId: createAdminInvitation
+      summary: Create an invitation and return its plaintext code once
+      description: |
+        Available to owner and admin roles. The strictly decoded body accepts only
+        optional expiresInHours (1-720, default 168) and internalNote. The response
+        contains exactly invitation and code; this is the only Admin response that
+        contains the plaintext invitation code. Bootstrap and Web Admin session
+        credentials are both accepted.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminCreateInvitationRequest}
+      responses:
+        "201":
+          description: Invitation created; the plaintext code is returned only here.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminCreateInvitationResponse}
+        "400":
+          description: Invalid JSON, an unknown field, or an invalid lifetime/note (`invalid_request`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/invitations/{invitationId}/revoke:
+    post:
+      tags: [admin, invitations]
+      operationId: revokeAdminInvitation
+      summary: Revoke an unredeemed invitation
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      description: |
+        Available to owner and admin roles. No request body is used. The response is
+        the same credential-free AdminInvitation projection used by list; no code,
+        hash, token or password is returned. Bootstrap and Web Admin session
+        credentials are both accepted.
+      parameters:
+        - name: invitationId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+      responses:
+        "200":
+          description: Revoked invitation lifecycle metadata without credential material.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/AdminInvitation}
+        "400":
+          description: Invalid invitationId (`invalid_request`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Invitation was already used, expired or revoked (`invitation_used`, `invitation_expired`, `invitation_revoked`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/invitations/validate:
+    post:
+      tags: [invitations]
+      operationId: validateInvitation
+      summary: Validate an invitation code for account admission
+      description: |
+        Public invitation-only admission endpoint. The body is strictly decoded and
+        rejects unknown fields. Validation consumes no invitation and grants no
+        account, device, workspace or scope access.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationValidateRequest}
+      responses:
+        "200":
+          description: Valid invitation identity and expiry; no invitation code or hash is returned.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationValidateResponse}
+        "400":
+          description: Malformed input, unknown fields, or an invalid code (`invalid_request`, `invitation_invalid`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "409":
+          description: Invitation is used, expired or revoked (`invitation_used`, `invitation_expired`, `invitation_revoked`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many invitation attempts (`rate_limited`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/invitations/email-verifications:
+    post:
+      tags: [invitations]
+      operationId: createInvitationEmailVerification
+      summary: Send an email verification code for a valid invitation
+      description: |
+        Public endpoint with a strictly decoded body. The six-digit verification
+        code is sent only by email and is never included in this response. Email
+        delivery failure does not consume the invitation.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationCreateRequest}
+      responses:
+        "201":
+          description: Verification metadata and resend delay; no email code, activation token or password is returned.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationResponse}
+        "400":
+          description: Malformed input, unknown fields, or an unknown invitation (`invalid_request`, `invitation_invalid`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "409":
+          description: Invitation state or normalized email conflicts (`invitation_used`, `invitation_expired`, `invitation_revoked`, `conflict`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many verification emails (`rate_limited`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503":
+          description: Email delivery is unconfigured or failed (`invitation_email_unavailable`, `invitation_email_failed`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+  /v1/invitations/email-verifications/{verificationId}/confirm:
+    post:
+      tags: [invitations]
+      operationId: confirmInvitationEmailVerification
+      summary: Confirm an email code and issue a short-lived activation token
+      description: |
+        Public endpoint with a strictly decoded body. The six-digit email code is
+        write-only. The plaintext activationToken is returned only by this response;
+        later activation and Admin projections never return it.
+      security: []
+      parameters:
+        - name: verificationId
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationConfirmRequest}
+      responses:
+        "200":
+          description: Email confirmed and activation token issued.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationEmailVerificationConfirmResponse}
+        "400":
+          description: Malformed input, unknown fields, or an invalid verification code (`invalid_request`, `email_verification_invalid`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "409":
+          description: Verification expired, or its invitation is no longer active (`email_verification_expired`, `invitation_used`, `invitation_expired`, `invitation_revoked`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many verification attempts (`rate_limited`; `email_verification_attempts_exceeded` has the same HTTP mapping).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "500": {$ref: "#/components/responses/InternalError"}
+  /v1/invitations/activate:
+    post:
+      tags: [invitations]
+      operationId: activateInvitation
+      summary: Atomically create an invited active member and Web Admin session
+      description: |
+        Public invitation-only admission endpoint. The body is strictly decoded and
+        rejects unknown fields such as role, invitationId, device ids or grants.
+        Activation always creates an active member; it never creates or authorizes
+        a desktop/mobile device and grants no workspace or scope. The password and
+        activation token are write-only. The response is AdminLoginResponse: 201
+        for initial activation, or 200 for an identical requestId recovery replay.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: schemas/v1/invitation.schema.json#/$defs/InvitationActivateRequest}
+      responses:
+        "200":
+          description: Identical activation replay; returns AdminLoginResponse for the same account with a fresh Web session.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminLoginResponse}
+        "201":
+          description: Active member created; returns AdminLoginResponse without password or activation token material.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminLoginResponse}
+        "400":
+          description: Malformed input, unknown fields, or missing/invalid activation input (`invalid_request`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "409":
+          description: Invitation, activation, idempotency or email conflict (`invitation_used`, `invitation_expired`, `invitation_revoked`, `invitation_activation_invalid`, `invitation_activation_conflict`, `conflict`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "413":
+          description: Request body exceeds the Server limit (`payload_too_large`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+        "429":
+          description: Too many activation attempts (`rate_limited`).
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
         "500": {$ref: "#/components/responses/InternalError"}
   /v1/admin/mobile-devices:
     get:

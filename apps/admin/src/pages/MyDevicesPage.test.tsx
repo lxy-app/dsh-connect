@@ -6,6 +6,7 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { AdminUser, Device } from '../api/client';
 import { MyDevicesPage } from './MyDevicesPage';
+import { MemoryRouter } from 'react-router-dom';
 
 dayjs.extend(relativeTime);
 
@@ -81,8 +82,8 @@ const desktop: Device = {
   ownerUserId: member.id,
 };
 
-function renderPage() {
-  return render(<AntApp><MyDevicesPage /></AntApp>);
+function renderPage(initialEntry = '/') {
+  return render(<MemoryRouter initialEntries={[initialEntry]}><AntApp><MyDevicesPage /></AntApp></MemoryRouter>);
 }
 
 async function openDetails() {
@@ -210,4 +211,13 @@ it('shows display-safe shared workspaces with a restorable switch but no owner a
   expect(screen.getByText('共享设备不显示凭据信息')).toBeInTheDocument();
   await user.click(toggle);
   await waitFor(() => expect(apiMocks.updateVisibility).toHaveBeenCalledWith(shared.deviceId, 'shared-workspace', true));
+});
+
+it('opens the existing personal pairing wizard for the first-device guide', async () => {
+  renderPage('/my/devices?guide=first-device');
+
+  expect(await screen.findByText('账号已激活，接入你的第一台桌面设备')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: /生成配对码/ })).toBeInTheDocument();
+  expect(apiMocks.devices).toHaveBeenCalledTimes(1);
+  expect(apiMocks.adminDevices).not.toHaveBeenCalled();
 });

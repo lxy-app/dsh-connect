@@ -4,6 +4,7 @@
 - `asyncapi.yaml`：Connector 配对/命令/事件和 App 事件帧。
 - `schemas/v1/`：JSON Schema 2020-12 版本化 DTO 与 P0 错误码。
 - `schemas/v1/admin.schema.json`：Web Admin 登录、用户、设备、访问策略、运行会话、概览指标、审计与桌面配对生命周期 DTO；Admin 配对通过稳定 `pairingId` 跟踪，明文 code 仅在创建响应出现。
+- `schemas/v1/invitation.schema.json`：邀请创建/列表/吊销、邀请码校验、邮箱验证与账号激活 DTO。邀请只负责准入，激活固定创建 active `member`，不授予桌面设备或工作区权限。
 - `schemas/v1/mobile.schema.json`：手机用户登录、设备身份、有效用户权限、移动会话与令牌轮换 DTO。
 - `schemas/v1/personal.schema.json`：Web 自助配对、本人桌面/手机设备管理、display-safe 共享设备投影与按账号移动空间显示偏好 DTO。个人 `pair.challenge` 另带 Server 派生的 `ownerAccount`（显示名和邮箱），供桌面在授权前核对目标账号；旧 Admin/bootstrap 配对省略该字段。
 - `schemas/v1/interaction.schema.json`：远程审批/提问事件、一次性决定与手机投影 DTO。
@@ -12,6 +13,25 @@
 所有 WebSocket 信封的 `v` 均为 `1`。REST 错误响应为 `{v:1,error:{code,message,retryable,details?}}`。Connector 可按 `requestId` 返回扩展错误码，Server 原样中继。
 
 Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DSH Host API 获得，不能通过读取 DSH 文件生成。事件持久游标与实时流坐标不能混用；`assistant.stream` 不携带持久 `seq`。
+
+## 邀请制账号准入 v1
+
+Owner/Admin 创建和吊销邀请，Owner/Admin/Auditor 可读取最多 200 条生命周期投影；访客无需认证即可完成邀请码校验、邮箱验证和激活：
+
+```text
+Admin GET/POST /v1/admin/invitations
+Admin POST     /v1/admin/invitations/{invitationId}/revoke
+Public POST    /v1/invitations/validate
+Public POST    /v1/invitations/email-verifications
+Public POST    /v1/invitations/email-verifications/{verificationId}/confirm
+Public POST    /v1/invitations/activate
+```
+
+所有 JSON 请求体严格拒绝未知字段。创建邀请可选 `expiresInHours=1..720`（默认 168）和最多 256 字符的 `internalNote`，响应仅为 `{invitation,code}`；明文邀请码只在该创建响应中出现，列表与吊销仅含 `codeSuffix`，任何 AdminInvitation 投影都不含 code/hash/token/password。邮箱验证码只通过邮件发送，不出现在创建验证的响应中；确认响应仅在此处返回短期 `activationToken`。请求中的邀请码、邮箱验证码、activation token 与密码标记 `writeOnly`；创建响应的邀请码和确认响应的 activation token 分别标记 `readOnly`。Server 只保存其哈希（密码使用单向密码哈希），审计 details 最多增加不含秘密的 `invitationId`。
+
+激活请求严格为 `{requestId,verificationId,activationToken,displayName,password,acceptedTerms,acceptedPrivacy}`，两项协议确认必须为 true，密码为 8–72 UTF-8 字节。Server 直接拒绝 `role`、`invitationId`、设备或 grant 等未知字段；激活始终创建固定 `role=member`、`status=active` 的账号，不创建或授权任何桌面/移动设备，也不赋予工作区或 scope。响应复用 `AdminLoginResponse`：首次创建返回 201，相同 verification 内相同 requestId 和输入的恢复重放返回 200 并为同一账号建立新 Web session，不同 verification 可以使用相同 requestId；相同 requestId 搭配不同输入返回 409 `invitation_activation_conflict`。恢复只在 activation token 原有效期内且当前密码仍匹配时允许，过期或密码重置后返回 `invitation_activation_invalid`。
+
+错误映射遵循 Server `httpStatus`：`invitation_invalid`、`email_verification_invalid` 为 400；`invitation_used`、`invitation_expired`、`invitation_revoked`、`email_verification_expired`、`invitation_activation_invalid`、`invitation_activation_conflict` 为 409；`rate_limited` 与 `email_verification_attempts_exceeded` 为 429；`invitation_email_unavailable`、`invitation_email_failed` 为 503。公共路径在 OpenAPI 中显式 `security: []`，Admin 邀请路径同时声明 `bootstrapBearer` 与 `adminBearer`，与 Server 两类管理凭据一致。
 
 当前 DSH Host `follow` 不接受 `afterSeq/cursor` 参数。外部 cursor 仅表示客户端恢复意图，Connector 必须重新获取 opening snapshot，再按 `(sessionId,seq)` 去重或通过 page 修复空洞。历史分页的 REST `cursor` 映射为排他的 `beforeSeq`，不是 `throughSeq`。
 

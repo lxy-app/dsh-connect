@@ -1,6 +1,6 @@
 # DSH Connect 个人用户 SaaS 化产品优化方案
 
-- 文档状态：产品方案（待评审）
+- 文档状态：产品方案；阶段 A 与阶段 B 邀请制内测已落地，公开 SaaS 项仍待实现
 - 日期：2026-12-19
 - 适用范围：Web 控制台、移动 App、桌面 Connector、Go Server
 - 方案原则：复用现有登录、配对、会话、授权、审批和审计能力，不另建一套个人用户控制链路
@@ -111,7 +111,7 @@
 | 用户不能自助管理其他登录手机 | 当前全局列表和吊销仅管理员可用，本人只能 logout 当前手机 | 增加本人登录设备列表及吊销其他手机 |
 | 幂等记录没有 actor 维度 | 当前 `request_id` 全局唯一，记录含 method/device/requestHash，但无 userId | 多用户开放前将 Mobile actor 纳入幂等归属，禁止跨用户重放或冲突 |
 | 改密不会自动撤销旧登录 | 当前修改密码只更新 passwordHash，不撤销既有 AdminSession/MobileDevice | 账号安全提供“改密后退出其他设备”，公开 SaaS 建议默认执行 |
-| 公开 SaaS 账号入口不足 | 当前用户由管理员创建，无公开注册/邮箱验证/找回密码 | 公开上线前补齐；邀请制内测可继续管理员创建账号 |
+| 公开 SaaS 账号入口不足 | 邀请制内测已有邀请码、邮箱验证与激活；公开无邀请注册和找回密码仍未实现 | 保留受信 break-glass 运维开户；公开上线前补齐无邀请注册、找回密码和滥用治理 |
 
 ---
 
@@ -594,3 +594,18 @@ GET /v1/mobile/devices
 - 时序：写命令在 WSS 提交前复核权限并与 visibility 更新串行化；Connector-backed 读取在响应前再次鉴权。配对、登录、禁用和重连通过用户行锁、条件更新与 Hub 注册后复核收紧。
 
 最终验证：`make check` 全部通过（PostgreSQL/SQLite Server、Connector 420 项、双数据库真实跨端 E2E、Admin 34 项、Mobile 288 项、Harmony 175+14 项）；Admin Chrome E2E 10 项、Admin 生产构建、Mobile JS bundles 和 `git diff --check` 通过。真实 DSH 安装生命周期、真机、Xcode/Gradle 原生构建和鸿蒙 HAP 验收不属于本次自动化结论。
+
+---
+
+## 16. 阶段 B 邀请制内测实现记录（2026-12-20）
+
+本节记录阶段 B 中的**邀请制账号入口**，不代表“公开 SaaS 上线”已经完成。当前仍需邀请码才能走公开激活流程；无邀请公开注册、找回密码、公开运营配额与完整滥用治理仍未实现。
+
+- **邀请管理**：Owner/Admin 可创建、列表和作废邀请，Auditor 只读。默认有效期 7 天，可配置 1–720 小时，单码只能激活一个账号；明文仅创建时返回一次，Server 只保存 hash，列表只展示尾号和生命周期。
+- **公开激活**：`/v1/invitations/validate` → 创建邮箱验证码 → 确认验证码取得 `activationToken` → `/v1/invitations/activate`。激活固定创建 `active` Member，并返回 Admin session；稳定 `requestId` 与输入哈希支持同请求重放，异参冲突，不重复开户或消费邀请。
+- **邮件边界**：默认 `DSH_CONNECT_INVITATION_EMAIL_MODE=disabled`，邀请管理和 validate 可用，但发送验证码返回 `invitation_email_unavailable`，不能继续激活。SMTP 模式支持 `starttls`、`implicit`、`off`，具体环境变量和默认 TTL 见 [邀请制内测实现说明](22-invite-only-beta-implementation.md)。
+- **Web 入口**：管理页为 `/invitations`，受邀链接为 `/activate#code=...`。邀请码放在 fragment，验证成功后从 URL 清除；完整明文只在创建弹窗展示一次。激活成功进入 `/my/devices?guide=first-device`，自动打开首台设备配对向导。
+- **Mobile 双端**：iOS/Android 与 HarmonyOS 均要求先在 Web 激活再登录，不在 App 输入邀请码。邀请码与桌面配对码不同，不授予设备、空间或 scope。
+- **运维例外**：Owner/Admin 的 `POST /v1/admin/users` 保留为受信 break-glass 运维通道，不经过邀请或邮箱验证。因此系统中可能存在未走邀请链路的 active 用户，不能宣称所有 active 用户均经邀请验证。
+
+原阶段 B 的公开注册到首次远程闭环、公开注册与配对治理、数据保留和公开运营验收口径不变；邀请制内测实现不能替代这些退出门槛。

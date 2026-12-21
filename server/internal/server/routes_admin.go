@@ -32,6 +32,7 @@ func (s *Server) adminRoutes(mux chi.Router) {
 			routeGET(r, "/mobile-devices", s.handleAdminMobileDevices)
 			routeGET(r, "/audit", s.handleAdminAudit)
 			routeGET(r, "/pairing-codes", s.handleAdminListPairingCodes)
+			routeGET(r, "/invitations", s.handleAdminInvitations)
 		})
 
 		r.Group(func(r chi.Router) {
@@ -53,6 +54,8 @@ func (s *Server) adminRoutes(mux chi.Router) {
 			// Pairing-code issuance is an Admin operation. Consuming a code belongs
 			// to the Connector pairing WebSocket, not to this control-plane group.
 			routePOST(r, "/pairing-codes", s.handleAdminCreatePairingCode)
+			routePOST(r, "/invitations", s.handleAdminCreateInvitation)
+			routePOST(r, "/invitations/{invitationId}/revoke", s.handleAdminRevokeInvitation)
 		})
 
 		r.Group(func(r chi.Router) {
