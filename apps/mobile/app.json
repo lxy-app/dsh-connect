@@ -2,14 +2,14 @@
   "expo": {
     "name": "DSH Connect",
     "slug": "dsh-connect",
-    "version": "0.3.1",
+    "version": "0.3.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "dshconnect",
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "app.lxy.dsh-connect",
-      "buildNumber": "2",
+      "buildNumber": "4",
       "icon": "./assets/expo.icon",
       "config": {
         "usesNonExemptEncryption": false
@@ -17,7 +17,7 @@
     },
     "android": {
       "package": "app.lxy.dshconnect",
-      "versionCode": 2,
+      "versionCode": 4,
       "adaptiveIcon": {
         "backgroundColor": "#F4F6F8",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
