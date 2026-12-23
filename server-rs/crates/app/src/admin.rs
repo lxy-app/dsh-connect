@@ -205,6 +205,19 @@ impl AdminService {
         error_code: Option<&str>,
         source_ip: &str,
     ) -> Result<(), AdminError> {
+        self.audit_with_details(action, actor, result, error_code, source_ip, None)
+            .await
+    }
+
+    pub async fn audit_with_details(
+        &self,
+        action: &str,
+        actor: &str,
+        result: &str,
+        error_code: Option<&str>,
+        source_ip: &str,
+        details: Option<Vec<u8>>,
+    ) -> Result<(), AdminError> {
         self.store
             .append_audit(&AuditEntry {
                 id: None,
@@ -217,7 +230,7 @@ impl AdminService {
                 result: result.to_owned(),
                 error_code: error_code.map(str::to_owned),
                 source_ip: (!source_ip.is_empty()).then(|| source_ip.to_owned()),
-                details: None,
+                details,
             })
             .await
     }

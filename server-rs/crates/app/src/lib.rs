@@ -1,5 +1,6 @@
 //! Application use cases and ports. No HTTP or SQL types cross this boundary.
 
+mod access_policy;
 mod admin;
 mod attachment;
 mod device;
@@ -13,6 +14,10 @@ mod pairing;
 mod prompt;
 mod revocation;
 
+pub use access_policy::{
+    AccessPolicy, AccessPolicyChange, AccessPolicyError, AccessPolicyRule, AccessPolicyService,
+    AccessPolicyStore, CreateAccessPolicy, UpdateAccessPolicy,
+};
 pub use admin::{
     AdminError, AdminService, AdminSession, AdminStore, AdminUser, ApprovalPolicy, AuditEntry,
     AuditOverview, AuditPage, AuditQuery,

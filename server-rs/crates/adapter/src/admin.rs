@@ -922,7 +922,7 @@ pub(crate) async fn authenticate_read(
     }
 }
 
-async fn authenticate_write(
+pub(crate) async fn authenticate_write(
     service: &AdminService,
     headers: &HeaderMap,
 ) -> Result<AdminUser, Response> {

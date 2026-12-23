@@ -3,6 +3,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::Context;
 use clap::Parser;
 use dsh_connect_adapter::{
+    access_policy::admin_access_policy_router,
     admin::{admin_device_router, admin_mobile_device_router, admin_router, audit_requests},
     admin_sessions::admin_session_router,
     attachments::AttachmentService,
@@ -16,10 +17,11 @@ use dsh_connect_adapter::{
     sessions::{MobileSessionService, bootstrap_session_router},
 };
 use dsh_connect_app::{
-    AdminService, CommandTransportProvider, DurableCommandService, HealthService,
-    MobileAuthService, PairingService, PromptService, RevocationRegistry,
+    AccessPolicyService, AdminService, CommandTransportProvider, DurableCommandService,
+    HealthService, MobileAuthService, PairingService, PromptService, RevocationRegistry,
 };
 use dsh_connect_infrastructure::{
+    access_policy::PgAccessPolicyStore,
     admin::PgAdminStore,
     attachments::PgAttachmentStore,
     config::AppConfig,
@@ -202,6 +204,13 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             .await;
     }
     let events = RevocationRegistry::new();
+    let access_policies = AccessPolicyService::new(
+        Arc::new(PgAccessPolicyStore::new(database.clone())),
+        admin.clone(),
+        device_store.clone(),
+        prompts.revocation_gate(),
+        events.clone(),
+    );
     let device_revoker = ConnectorDeviceRevoker::new(
         device_store.clone(),
         hub.clone(),
@@ -253,6 +262,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         .merge(follow.router(auth.clone()))
         .merge(interactions.router(auth.clone()))
         .merge(admin_router(admin.clone(), interactions.clone()))
+        .merge(admin_access_policy_router(access_policies, admin.clone()))
         .merge(admin_mobile_device_router(
             admin.clone(),
             auth.clone(),

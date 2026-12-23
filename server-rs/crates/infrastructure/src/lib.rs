@@ -1,5 +1,6 @@
 //! Technical capabilities and adapters implementing application ports.
 
+pub mod access_policy;
 pub mod admin;
 pub mod attachments;
 pub mod config;

@@ -388,11 +388,12 @@ Admin 使用 bearer session：
 - `GET/PATCH /v1/admin/approval-policy` 管理 remoteEnabled 和 30..86400 秒 TTL。启动幂等创建 revision=1 默认策略行，更新使用原子条件 UPDATE；禁用立即清空 pending/decided，TTL 修改将现有项收窄到 createdAt + ttl，提交 fence 同时复查 enabled 与最新 expires_at。
 - `GET /v1/admin/devices` 返回桌面、工作区、授权 scopes 与 `hasToken`；`PATCH /v1/admin/devices/{deviceId}` 改名，`POST .../revoke` 吊销并断开 Connector/事件订阅，`DELETE` 删除记录。读接口允许 owner/admin/auditor，写接口仅 owner/admin。
 - `GET /v1/admin/users` 返回按创建时间排序的无密码用户投影；`GET /v1/admin/mobile-devices` 按最新创建排序返回手机登录设备，`POST /v1/admin/mobile-devices/{mobileDeviceId}/revoke` 清空全部手机凭据并关闭对应事件订阅。读接口允许 owner/admin/auditor，吊销仅 owner/admin。
+- `GET/POST /v1/admin/policies` 与 `PATCH/DELETE /v1/admin/policies/{policyId}` 支持访问策略列表、创建、更新和删除。成员必须引用已有用户；每条桌面规则只能引用该桌面已开放的工作区和 scopes，成员与工作区去重后保留首次顺序，scopes 按协议顺序规范化。更新/删除使用 revision 乐观并发控制；权限字段变化或删除在共享提交栅栏内写入，并关闭变更前后成员的事件订阅。
 - `POST /v1/admin/pairing-codes` 由 owner/admin 签发一次性配对码并返回 `pairingId`；`GET /v1/admin/pairing-codes` 返回最近 20 条 active/waiting/used/expired 生命周期记录，不回显明文或 hash。
 
 HTTP 审计中间件与领域审计记录关键写操作的操作者、来源 IP 和结果，不记录正文、token 或会话内容。真实 PG 集成测试覆盖 Owner 幂等、Admin 登录/me/overview、并发 revision 冲突、禁用审批与在途 fence、TTL 更新、审计查询，以及配对码签发/消费、设备列表/改名/吊销/删除的完整闭环。
 
-尚未实现完整 Admin 设备/用户/策略/邀请管理、interaction.audience 或实时交互推送。
+尚未实现完整 Admin 用户/邀请管理、访问策略 access-preview、interaction.audience 或实时交互推送。
 
 ## 验收报告
 
