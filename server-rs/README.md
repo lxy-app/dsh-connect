@@ -314,14 +314,15 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 
 显式 Rust API 模式提供 Mobile `GET /v1/mobile/access`、`GET /v1/mobile/devices`、`GET /v1/mobile/sessions` 和 `GET /v1/mobile/sessions/{sessionId}/messages`。access 返回当前用户有效桌面、工作区和实际 scopes，不包含文件系统路径。devices 按 owner 返回安全设备摘要；隐藏全部工作区不会移除自有设备，可见/总数分别统计。session list 的 deviceId/workspaceId 是独立可选过滤器；缺省时按最多 4 路并发聚合有 read 权限的桌面，执行带 `workspaceIds` 和 `pageBytes=57344` 的 `session.list`，再按 workspace 过滤并合并各桌面结果与 warnings。
 
+- `GET /v1/mobile/sessions/{sessionId}/expert` 保留旧专家会话的只读状态投影，通过 `session.expert.get` 获取并在 RPC 前后复查 read；严格校验普通、旧专家和 unknown 状态，读取失败仍由移动端失败关闭，不会退化为普通会话。
 - transcript 使用 `session.transcript`，透传 cursor、limit（默认 30，1..100，空值同 Go 使用默认值）和 15 秒命令界；严格 DTO 会拒绝已知字段类型错误、丢弃未知字段，并规范化 occurredAt、null/缺省值和 Go 的 omitempty 规则。
 - session list 按 Go 语义聚合最多 128 页、20000 行和 8MiB，每页执行前及最后一页后复核 read；后续页失败、非法/重复游标或重复条目会丢弃该桌面全部页面并转为 warning，不发布部分结果。`updatedAt` 按真实时间全局排序，序列化保留 RFC3339 offset 并压缩无效小数尾零。
-- 两条路径都在 RPC 前后校验 active user、owner/enabled policy、当前 grants 和 visibility；RPC 期间撤权不得返回数据。
+- session list、transcript 和旧专家投影都在 RPC 前后校验 active user、owner/enabled policy、当前 grants 和 visibility；RPC 期间撤权不得返回数据。
 - transcript 拒绝将合成 message-id 错标为 persistent；Server 不读取 DSH 文件。
 - bootstrap token 可使用 `/v1/debug/sessions` 与 `/v1/debug/sessions/{sessionId}/messages` 原始只读中继。
 - 单桌面 list 的 Connector RPC 失败返回 Go 兼容的 `200 + warnings`；transcript/命令错误保留 Go 的 HTTP 状态和 details，query 解析错误也使用 v1 JSON。
 
-Go/Rust 差分覆盖 access 与 owned-device 投影、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、离线 warnings、timeout details、隐藏 workspace 和非法 limit。尚未实现附件学习或 Expert 管理。
+Go/Rust 差分覆盖 access 与 owned-device 投影、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、旧专家只读投影、离线 warnings、timeout details、隐藏 workspace 和非法 limit。尚未实现附件学习或 Expert 管理。
 
 同一 Session Router 还提供 `GET/POST /v1/mobile/sessions/{sessionId}/queue`：GET 支持完整游标分页、RPC 前后 read 复核和 Mobile 原始 requestId 还原；POST 仅接受 remove/steer，复用 prompt scope、提交 fence 与 PostgreSQL 持久幂等，并校验桌面 `{accepted:true}` 确认。真实 PostgreSQL 18 + Mobile HTTP + Connector WS 闭环覆盖路由、游标、requestId 还原、严格输入、更新回放与异参冲突。
 

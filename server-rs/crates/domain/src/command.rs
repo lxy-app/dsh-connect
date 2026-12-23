@@ -14,6 +14,7 @@ pub enum CommandMethod {
     SessionUnfollow,
     SessionList,
     SessionTranscript,
+    SessionExpertGet,
     SessionModelCatalog,
     SessionQueueList,
     ExpertGeneratedList,
@@ -33,6 +34,7 @@ impl CommandMethod {
             Self::SessionUnfollow => "session.unfollow",
             Self::SessionList => "session.list",
             Self::SessionTranscript => "session.transcript",
+            Self::SessionExpertGet => "session.expert.get",
             Self::SessionModelCatalog => "session.model.catalog",
             Self::SessionQueueList => "session.queue.list",
             Self::ExpertGeneratedList => "expert.generated.list",
@@ -118,9 +120,14 @@ mod tests {
         }
         assert!("session.list".parse::<DurableMethod>().is_err());
         assert!("session.queue.list".parse::<DurableMethod>().is_err());
+        assert!("session.expert.get".parse::<DurableMethod>().is_err());
         assert_eq!(
             super::CommandMethod::SessionQueueList.as_str(),
             "session.queue.list"
+        );
+        assert_eq!(
+            super::CommandMethod::SessionExpertGet.as_str(),
+            "session.expert.get"
         );
     }
 }

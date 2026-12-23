@@ -179,6 +179,105 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
     assert!(!rendered.contains("fingerprint"));
     assert!(!rendered.contains("token"));
 
+    let expert = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!(
+                "{base_url}/v1/mobile/sessions/ses-http/expert?deviceId=dev-http&workspaceId=ws-1"
+            ))
+            .bearer_auth(access)
+            .send()
+            .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.expert.get");
+    assert_eq!(
+        command["params"],
+        json!({"sessionId": "ses-http", "workspaceId": "ws-1"})
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": command["requestId"],
+                "result": {
+                    "sessionId": "ses-http",
+                    "workspaceId": "ws-1",
+                    "status": "ready"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("legacy expert projection result");
+    let expert = expert
+        .await
+        .expect("legacy expert task")
+        .expect("legacy expert response");
+    assert_eq!(expert.status(), 200);
+    assert_eq!(
+        expert.json::<Value>().await.expect("legacy expert JSON"),
+        json!({"sessionId": "ses-http", "workspaceId": "ws-1", "status": "ready"})
+    );
+
+    let revoked_expert = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!(
+                "{base_url}/v1/mobile/sessions/ses-http/expert?deviceId=dev-http&workspaceId=ws-1"
+            ))
+            .bearer_auth(access)
+            .send()
+            .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.expert.get");
+    sqlx::query(
+        "INSERT INTO mobile_workspace_preferences
+         (user_id, device_id, workspace_id, visible, updated_at)
+         VALUES ('usr-mobile', 'dev-http', 'ws-1', false, now())",
+    )
+    .execute(database.pool())
+    .await
+    .expect("revoke read during legacy expert RPC");
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": command["requestId"],
+                "result": {
+                    "sessionId": "ses-http",
+                    "workspaceId": "ws-1",
+                    "status": "ready"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("revoked legacy expert projection result");
+    let revoked_expert = revoked_expert
+        .await
+        .expect("revoked legacy expert task")
+        .expect("revoked legacy expert response");
+    assert_eq!(revoked_expert.status(), 403);
+    sqlx::query(
+        "DELETE FROM mobile_workspace_preferences
+         WHERE user_id = 'usr-mobile' AND device_id = 'dev-http' AND workspace_id = 'ws-1'",
+    )
+    .execute(database.pool())
+    .await
+    .expect("restore read after legacy expert RPC");
+
     sqlx::query(
         "INSERT INTO mobile_workspace_preferences
          (user_id, device_id, workspace_id, visible, updated_at)

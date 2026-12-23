@@ -25,9 +25,9 @@ use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, Scope, SessionId, W
 use dsh_connect_protocol::{
     ApiError, ApiErrorResponse, ConnectorTranscript, MobileGeneratedExpertListResponse,
     MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
-    MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest, MobileTranscriptResponse,
-    ModelSelection as ProtocolModelSelection, SessionListParams, SessionModelCatalogParams,
-    SessionQueueListParams, SessionTranscriptParams,
+    MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest, MobileSessionExpertResponse,
+    MobileTranscriptResponse, ModelSelection as ProtocolModelSelection, SessionExpertGetParams,
+    SessionListParams, SessionModelCatalogParams, SessionQueueListParams, SessionTranscriptParams,
 };
 use futures_util::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
@@ -143,6 +143,10 @@ impl MobileSessionService {
             .route(
                 "/v1/mobile/sessions/{sessionId}/messages",
                 get(read_transcript),
+            )
+            .route(
+                "/v1/mobile/sessions/{sessionId}/expert",
+                get(read_session_expert),
             )
             .route(
                 "/v1/mobile/workspaces/{workspaceId}/model",
@@ -1340,6 +1344,151 @@ async fn read_transcript(
     )
 }
 
+async fn read_session_expert(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let query = SessionQuery::parse(raw.as_deref());
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let (Ok(session_id), Ok(device_id), Ok(workspace_id)) = (
+        SessionId::new(session_id),
+        DeviceId::new(query.device_id),
+        WorkspaceId::new(query.workspace_id),
+    ) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "valid sessionId, deviceId and workspaceId are required",
+            false,
+        );
+    };
+    let allowed = match service
+        .authorizer
+        .allow_read(&actor, &device_id, &workspace_id)
+        .await
+    {
+        Ok(allowed) => allowed,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not resolve user desktop access",
+                true,
+            );
+        }
+    };
+    if !allowed {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the user access policy does not include this desktop, workspace, and action",
+            false,
+        );
+    }
+    let params = match serde_json::to_vec(&SessionExpertGetParams {
+        session_id: session_id.as_str().to_owned(),
+        workspace_id: workspace_id.as_str().to_owned(),
+    }) {
+        Ok(params) => params,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not encode session.expert.get",
+                false,
+            );
+        }
+    };
+    let result = match service
+        .execute(&actor, CommandMethod::SessionExpertGet, &device_id, params)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return command_error_response(normalize_expert_connector_error(error)),
+    };
+    match service
+        .authorizer
+        .allow_read(&actor, &device_id, &workspace_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "mobile read permission changed before response",
+                false,
+            );
+        }
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not recheck mobile read authorization",
+                true,
+            );
+        }
+    }
+    let response: MobileSessionExpertResponse = match serde_json::from_slice(&result) {
+        Ok(response) => response,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "desktop returned an invalid Session expert projection",
+                false,
+            );
+        }
+    };
+    if !valid_session_expert(&response, &session_id, &workspace_id) {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "desktop returned an inconsistent Session expert projection",
+            false,
+        );
+    }
+    json_response(StatusCode::OK, response)
+}
+
+fn valid_session_expert(
+    response: &MobileSessionExpertResponse,
+    session_id: &SessionId,
+    workspace_id: &WorkspaceId,
+) -> bool {
+    response.session_id == session_id.as_str()
+        && response.workspace_id == workspace_id.as_str()
+        && matches!(response.status.as_str(), "ready" | "unknown")
+        && response
+            .current
+            .as_ref()
+            .is_none_or(valid_session_expert_ref)
+        && response
+            .pending
+            .as_ref()
+            .is_none_or(valid_session_expert_ref)
+        && response.current_clear.is_none_or(|clear| clear)
+        && response.pending_clear.is_none_or(|clear| clear)
+        && !(response.current.is_some() && response.current_clear.is_some())
+        && !(response.pending.is_some() && response.pending_clear.is_some())
+        && response.error.len() <= 512
+}
+
+fn valid_session_expert_ref(reference: &dsh_connect_protocol::SessionExpertRef) -> bool {
+    valid_legacy_expert_id(&reference.expert_id)
+        && valid_legacy_expert_id(&reference.version)
+        && valid_expert_revision(&reference.sha256)
+}
+
+fn valid_legacy_expert_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128 && !value.contains(['\0', '\r', '\n'])
+}
+
 async fn workspace_model_catalog(
     State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
     Path(workspace_id): Path<String>,
@@ -1687,29 +1836,8 @@ async fn generated_experts(
         .await
     {
         Ok(result) => result,
-        Err(mut error) => {
-            match error.code.as_str() {
-                "method_not_found" => {
-                    error.code = "method_not_supported".to_owned();
-                    error.message = "Connector does not support expert commands".to_owned();
-                    error.retryable = false;
-                    error.details = None;
-                }
-                "permission_denied" | "workspace_forbidden" | "workspace_mismatch" => {
-                    error.code = "forbidden".to_owned();
-                    error.message = "expert Session access is not authorized".to_owned();
-                    error.retryable = false;
-                    error.details = None;
-                }
-                "session-not-found" => {
-                    error.code = "not_found".to_owned();
-                    error.message = "Session not found on the authorized desktop".to_owned();
-                    error.retryable = false;
-                    error.details = None;
-                }
-                _ => {}
-            }
-            return command_error_response(error);
+        Err(error) => {
+            return command_error_response(normalize_expert_connector_error(error));
         }
     };
     if !matches!(
@@ -1746,6 +1874,31 @@ async fn generated_experts(
         );
     }
     json_response(StatusCode::OK, response)
+}
+
+fn normalize_expert_connector_error(mut error: StoredCommandError) -> StoredCommandError {
+    match error.code.as_str() {
+        "method_not_found" => {
+            error.code = "method_not_supported".to_owned();
+            error.message = "Connector does not support expert commands".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        "permission_denied" | "workspace_forbidden" | "workspace_mismatch" => {
+            error.code = "forbidden".to_owned();
+            error.message = "expert Session access is not authorized".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        "session-not-found" => {
+            error.code = "not_found".to_owned();
+            error.message = "Session not found on the authorized desktop".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        _ => {}
+    }
+    error
 }
 
 fn valid_generated_expert_list(response: &MobileGeneratedExpertListResponse) -> bool {
@@ -1789,6 +1942,71 @@ fn valid_expert_meta(value: &str, max: usize) -> bool {
         && value.chars().all(|character| {
             matches!(character, '\n' | '\r' | '\t') || (character >= ' ' && character != '\u{7f}')
         })
+}
+
+#[cfg(test)]
+mod session_expert_tests {
+    use dsh_connect_domain::{SessionId, WorkspaceId};
+    use dsh_connect_protocol::MobileSessionExpertResponse;
+
+    use super::valid_session_expert;
+
+    #[test]
+    fn legacy_expert_projection_is_strict_and_failure_closed() {
+        let session_id = SessionId::new("ses-1").expect("session");
+        let workspace_id = WorkspaceId::new("ws-1").expect("workspace");
+        let ordinary: MobileSessionExpertResponse =
+            serde_json::from_str(r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready"}"#)
+                .expect("ordinary projection");
+        assert!(valid_session_expert(&ordinary, &session_id, &workspace_id));
+        assert_eq!(
+            serde_json::to_value(ordinary).expect("ordinary JSON"),
+            serde_json::json!({"sessionId":"ses-1","workspaceId":"ws-1","status":"ready"})
+        );
+        let ordinary_with_nulls: MobileSessionExpertResponse = serde_json::from_str(
+            r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready","current":null,"pending":null,"error":null}"#,
+        )
+        .expect("null projection fields");
+        assert_eq!(
+            serde_json::to_value(ordinary_with_nulls).expect("null projection JSON"),
+            serde_json::json!({"sessionId":"ses-1","workspaceId":"ws-1","status":"ready"})
+        );
+
+        let legacy: MobileSessionExpertResponse = serde_json::from_str(&format!(
+            r#"{{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready","current":{{"expertId":"exp-1","version":"v1","sha256":"{}","effectiveFromTurn":2,"selectionSeq":3}},"pendingClear":true}}"#,
+            "a".repeat(64)
+        ))
+        .expect("legacy projection");
+        assert!(valid_session_expert(&legacy, &session_id, &workspace_id));
+
+        for raw in [
+            r#"{"sessionId":"other","workspaceId":"ws-1","status":"ready"}"#,
+            r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":null}"#,
+            r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"stale"}"#,
+            r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready","currentClear":false}"#,
+            r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready","current":{"expertId":"exp-1","version":"v1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","effectiveFromTurn":2,"selectionSeq":3},"currentClear":true}"#,
+            r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready","current":{"expertId":"exp-1","version":"v1","sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","effectiveFromTurn":2,"selectionSeq":3}}"#,
+        ] {
+            let response: MobileSessionExpertResponse =
+                serde_json::from_str(raw).expect("structurally valid projection");
+            assert!(
+                !valid_session_expert(&response, &session_id, &workspace_id),
+                "accepted {raw}"
+            );
+        }
+        assert!(
+            serde_json::from_str::<MobileSessionExpertResponse>(
+                r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready","desktopOnly":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<MobileSessionExpertResponse>(
+                r#"{"sessionId":"ses-1","workspaceId":"ws-1","status":"ready","current":{"expertId":"exp-1","version":"v1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","effectiveFromTurn":-1,"selectionSeq":3}}"#
+            )
+            .is_err()
+        );
+    }
 }
 
 #[derive(Clone)]
