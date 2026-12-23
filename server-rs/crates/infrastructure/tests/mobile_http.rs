@@ -21,6 +21,7 @@ use dsh_connect_infrastructure::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{
     connect_async,
@@ -120,6 +121,597 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
         .await
         .expect("me");
     assert_eq!(me.status(), 200);
+    let overview = http
+        .get(format!("{base_url}/v1/mobile/access"))
+        .bearer_auth(&access)
+        .send()
+        .await
+        .expect("access overview");
+    assert_eq!(overview.status(), 200);
+    assert_eq!(
+        overview
+            .json::<Value>()
+            .await
+            .expect("access overview JSON"),
+        json!({"desktops": [{
+            "deviceId": "dev-http",
+            "deviceName": "HTTP",
+            "connectorVersion": "0.3.3",
+            "online": true,
+            "availableWorkspaces": [
+                {
+                    "id": "ws-1",
+                    "name": "Workspace",
+                    "scopes": ["read", "prompt", "cancel"]
+                },
+                {
+                    "id": "ws-2",
+                    "name": "Workspace Two",
+                    "scopes": ["read", "prompt", "cancel"]
+                }
+            ],
+            "availableScopes": ["read", "prompt", "cancel"]
+        }]})
+    );
+
+    let directory = http
+        .get(format!("{base_url}/v1/mobile/devices"))
+        .bearer_auth(&access)
+        .send()
+        .await
+        .expect("owned desktop directory");
+    assert_eq!(directory.status(), 200);
+    let directory = directory
+        .json::<Value>()
+        .await
+        .expect("owned desktop directory JSON");
+    assert_eq!(directory["devices"].as_array().expect("devices").len(), 1);
+    assert_eq!(directory["devices"][0]["deviceId"], "dev-http");
+    assert_eq!(directory["devices"][0]["deviceName"], "HTTP");
+    assert_eq!(directory["devices"][0]["connectorVersion"], "0.3.3");
+    assert_eq!(directory["devices"][0]["status"], "online");
+    assert_eq!(directory["devices"][0]["online"], true);
+    assert_eq!(directory["devices"][0]["visibleWorkspaceCount"], 2);
+    assert_eq!(directory["devices"][0]["totalWorkspaceCount"], 2);
+    assert!(directory["devices"][0]["lastSeenAt"].is_string());
+    let rendered = directory.to_string();
+    assert!(!rendered.contains("/workspace"));
+    assert!(!rendered.contains("fingerprint"));
+    assert!(!rendered.contains("token"));
+
+    sqlx::query(
+        "INSERT INTO mobile_workspace_preferences
+         (user_id, device_id, workspace_id, visible, updated_at)
+         VALUES
+         ('usr-mobile', 'dev-http', 'ws-1', false, now()),
+         ('usr-mobile', 'dev-http', 'ws-2', false, now())",
+    )
+    .execute(database.pool())
+    .await
+    .expect("hide only owned workspace");
+    let hidden = http
+        .get(format!("{base_url}/v1/mobile/devices"))
+        .bearer_auth(&access)
+        .send()
+        .await
+        .expect("all-hidden owned desktop directory");
+    assert_eq!(hidden.status(), 200);
+    let hidden = hidden.json::<Value>().await.expect("all-hidden JSON");
+    assert_eq!(hidden["devices"].as_array().expect("devices").len(), 1);
+    assert_eq!(hidden["devices"][0]["visibleWorkspaceCount"], 0);
+    assert_eq!(hidden["devices"][0]["totalWorkspaceCount"], 2);
+    sqlx::query(
+        "UPDATE mobile_workspace_preferences SET visible = true
+         WHERE user_id = 'usr-mobile' AND device_id = 'dev-http'
+           AND workspace_id IN ('ws-1', 'ws-2')",
+    )
+    .execute(database.pool())
+    .await
+    .expect("restore owned workspace");
+
+    const LIST_CURSOR: &str = "0123456789abcdef0123456789abcdef";
+    const DUPLICATE_CURSOR: &str = "fedcba9876543210fedcba9876543210";
+    assert_eq!(LIST_CURSOR.len(), 32);
+
+    // Unfiltered list spans two pages and must merge, filter and sort by real
+    // instant (not string order) while preserving RFC3339 offsets and default status "".
+    let listing = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!("{base_url}/v1/mobile/sessions"))
+                .bearer_auth(access)
+                .send()
+                .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.list");
+    assert_eq!(
+        command["params"],
+        json!({"workspaceIds": ["ws-1", "ws-2"], "pageBytes": 56 * 1024})
+    );
+    let first_request_id = command["requestId"].clone();
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": command["requestId"],
+                "result": {
+                    "sessions": [
+                        {
+                            "sessionId": "ses-offset-older",
+                            "title": "Page one older offset",
+                            "workspaceId": "ws-1",
+                            "status": "running",
+                            "updatedAt": "2026-01-01T09:45:00+08:00"
+                        },
+                        {
+                            "sessionId": "ses-unauthorized",
+                            "title": "Must be filtered",
+                            "workspaceId": "ws-other",
+                            "status": "running",
+                            "updatedAt": "2026-01-01T23:59:59Z"
+                        }
+                    ],
+                    "nextCursor": LIST_CURSOR
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send session list page 1");
+
+    let page_two_command = next_value(&mut connector).await;
+    assert_eq!(page_two_command["method"], "session.list");
+    assert_ne!(page_two_command["requestId"], first_request_id);
+    assert_eq!(
+        page_two_command["params"],
+        json!({
+            "workspaceIds": ["ws-1", "ws-2"],
+            "pageBytes": 56 * 1024,
+            "pageCursor": LIST_CURSOR
+        })
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": page_two_command["requestId"],
+                "result": {"sessions": [
+                    {
+                        "sessionId": "ses-z-middle",
+                        "title": "Page two middle Z",
+                        "workspaceId": "ws-2",
+                        "status": "idle",
+                        "updatedAt": "2026-01-01T02:00:00Z"
+                    },
+                    {
+                        "sessionId": "ses-plus8-newest",
+                        "title": "Page two newest status default",
+                        "workspaceId": "ws-1",
+                        "updatedAt": "2026-01-01T10:30:00+08:00"
+                    }
+                ]}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send session list page 2");
+    let listing = listing
+        .await
+        .expect("session list task")
+        .expect("session list response");
+    assert_eq!(listing.status(), 200);
+    let listing = listing.json::<Value>().await.expect("session list JSON");
+    assert_eq!(listing["warnings"], json!([]));
+    assert_eq!(
+        listing["sessions"],
+        json!([
+            {
+                "sessionId": "ses-plus8-newest",
+                "title": "Page two newest status default",
+                "workspaceId": "ws-1",
+                "workspaceName": "Workspace",
+                "deviceId": "dev-http",
+                "deviceName": "HTTP",
+                "status": "",
+                "scopes": ["read", "prompt", "cancel"],
+                "updatedAt": "2026-01-01T10:30:00+08:00"
+            },
+            {
+                "sessionId": "ses-z-middle",
+                "title": "Page two middle Z",
+                "workspaceId": "ws-2",
+                "workspaceName": "Workspace Two",
+                "deviceId": "dev-http",
+                "deviceName": "HTTP",
+                "status": "idle",
+                "scopes": ["read", "prompt", "cancel"],
+                "updatedAt": "2026-01-01T02:00:00Z"
+            },
+            {
+                "sessionId": "ses-offset-older",
+                "title": "Page one older offset",
+                "workspaceId": "ws-1",
+                "workspaceName": "Workspace",
+                "deviceId": "dev-http",
+                "deviceName": "HTTP",
+                "status": "running",
+                "scopes": ["read", "prompt", "cancel"],
+                "updatedAt": "2026-01-01T09:45:00+08:00"
+            }
+        ])
+    );
+    let instants = listing["sessions"]
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .map(|session| {
+            OffsetDateTime::parse(
+                session["updatedAt"].as_str().expect("updatedAt string"),
+                &Rfc3339,
+            )
+            .expect("RFC3339 updatedAt")
+        })
+        .collect::<Vec<_>>();
+    // Real instants are 02:30Z > 02:00Z > 01:45Z, unlike string order
+    // ("09:45+08:00" > "02:00Z"), and the ungranted 23:59:59Z row is absent.
+    assert!(instants[0] > instants[1] && instants[1] > instants[2]);
+
+    // workspaceId-only filter narrows both the Connector hint and response rows.
+    let workspace_only = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!("{base_url}/v1/mobile/sessions?workspaceId=ws-2"))
+                .bearer_auth(access)
+                .send()
+                .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.list");
+    assert_eq!(
+        command["params"],
+        json!({"workspaceIds": ["ws-2"], "pageBytes": 56 * 1024})
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": command["requestId"],
+                "result": {"sessions": [
+                    {
+                        "sessionId": "ses-ws1-ignored",
+                        "title": "Other workspace",
+                        "workspaceId": "ws-1",
+                        "status": "running",
+                        "updatedAt": "2026-01-02T02:00:00Z"
+                    },
+                    {
+                        "sessionId": "ses-ws2-kept",
+                        "title": "Workspace two filter hit",
+                        "workspaceId": "ws-2",
+                        "status": "idle",
+                        "updatedAt": "2026-01-02T01:00:00Z"
+                    },
+                    {
+                        "sessionId": "ses-other-ignored",
+                        "title": "Ungranted workspace",
+                        "workspaceId": "ws-other",
+                        "status": "running",
+                        "updatedAt": "2026-01-02T03:00:00Z"
+                    }
+                ]}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send workspace-only filtered session list");
+    let workspace_only = workspace_only
+        .await
+        .expect("workspace-only list task")
+        .expect("workspace-only list response");
+    assert_eq!(workspace_only.status(), 200);
+    let workspace_only = workspace_only
+        .json::<Value>()
+        .await
+        .expect("workspace-only list JSON");
+    assert_eq!(workspace_only["warnings"], json!([]));
+    assert_eq!(
+        workspace_only["sessions"],
+        json!([{
+            "sessionId": "ses-ws2-kept",
+            "title": "Workspace two filter hit",
+            "workspaceId": "ws-2",
+            "workspaceName": "Workspace Two",
+            "deviceId": "dev-http",
+            "deviceName": "HTTP",
+            "status": "idle",
+            "scopes": ["read", "prompt", "cancel"],
+            "updatedAt": "2026-01-02T01:00:00Z"
+        }])
+    );
+
+    // deviceId + workspaceId filter narrows both the hint and returned rows.
+    let dual_filter = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!(
+                "{base_url}/v1/mobile/sessions?deviceId=dev-http&workspaceId=ws-1"
+            ))
+            .bearer_auth(access)
+            .send()
+            .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.list");
+    assert_eq!(
+        command["params"],
+        json!({"workspaceIds": ["ws-1"], "pageBytes": 56 * 1024})
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": command["requestId"],
+                "result": {"sessions": [
+                    {
+                        "sessionId": "ses-dual-ws2-ignored",
+                        "title": "Wrong workspace for dual filter",
+                        "workspaceId": "ws-2",
+                        "status": "idle",
+                        "updatedAt": "2026-01-03T02:00:00Z"
+                    },
+                    {
+                        "sessionId": "ses-dual-kept",
+                        "title": "Dual filter hit",
+                        "workspaceId": "ws-1",
+                        "status": "running",
+                        "updatedAt": "2026-01-03T01:00:00Z"
+                    }
+                ]}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send dual-filtered session list");
+    let dual_filter = dual_filter
+        .await
+        .expect("dual-filter list task")
+        .expect("dual-filter list response");
+    assert_eq!(dual_filter.status(), 200);
+    let dual_filter = dual_filter
+        .json::<Value>()
+        .await
+        .expect("dual-filter list JSON");
+    assert_eq!(dual_filter["warnings"], json!([]));
+    assert_eq!(
+        dual_filter["sessions"],
+        json!([{
+            "sessionId": "ses-dual-kept",
+            "title": "Dual filter hit",
+            "workspaceId": "ws-1",
+            "workspaceName": "Workspace",
+            "deviceId": "dev-http",
+            "deviceName": "HTTP",
+            "status": "running",
+            "scopes": ["read", "prompt", "cancel"],
+            "updatedAt": "2026-01-03T01:00:00Z"
+        }])
+    );
+
+    // A malformed cursor on page 2 discards page 1 rows for the whole desktop.
+    let malformed_page = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!("{base_url}/v1/mobile/sessions?deviceId=dev-http"))
+                .bearer_auth(access)
+                .send()
+                .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.list");
+    assert_eq!(
+        command["params"],
+        json!({"workspaceIds": ["ws-1", "ws-2"], "pageBytes": 56 * 1024})
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": command["requestId"],
+                "result": {
+                    "sessions": [{
+                        "sessionId": "ses-partial-page-one",
+                        "title": "Must not be returned as partial result",
+                        "workspaceId": "ws-1",
+                        "status": "running",
+                        "updatedAt": "2026-01-04T00:00:00Z"
+                    }],
+                    "nextCursor": LIST_CURSOR
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send valid first page before malformed cursor");
+    let bad_cursor_command = next_value(&mut connector).await;
+    assert_eq!(bad_cursor_command["method"], "session.list");
+    assert_eq!(
+        bad_cursor_command["params"],
+        json!({
+            "workspaceIds": ["ws-1", "ws-2"],
+            "pageBytes": 56 * 1024,
+            "pageCursor": LIST_CURSOR
+        })
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": bad_cursor_command["requestId"],
+                "result": {
+                    "sessions": [{
+                        "sessionId": "ses-bad-cursor-page",
+                        "title": "Page with malformed cursor",
+                        "workspaceId": "ws-1",
+                        "status": "idle",
+                        "updatedAt": "2026-01-04T01:00:00Z"
+                    }],
+                    "nextCursor": "bad"
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send malformed cursor page");
+    let malformed_page = malformed_page
+        .await
+        .expect("malformed cursor list task")
+        .expect("malformed cursor list response");
+    assert_eq!(malformed_page.status(), 200);
+    let malformed_page = malformed_page
+        .json::<Value>()
+        .await
+        .expect("malformed cursor JSON");
+    assert_eq!(malformed_page["sessions"], json!([]));
+    let warnings = malformed_page["warnings"]
+        .as_array()
+        .expect("malformed cursor warnings");
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["deviceId"], "dev-http");
+    assert_eq!(warnings[0]["deviceName"], "HTTP");
+    assert_eq!(warnings[0]["code"], "internal_error");
+    assert!(
+        warnings[0]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty())
+    );
+
+    // A duplicate (workspaceId, sessionId) on page 2 also discards page 1 rows.
+    let duplicate_page = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!("{base_url}/v1/mobile/sessions?deviceId=dev-http"))
+                .bearer_auth(access)
+                .send()
+                .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.list");
+    assert_eq!(
+        command["params"],
+        json!({"workspaceIds": ["ws-1", "ws-2"], "pageBytes": 56 * 1024})
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": command["requestId"],
+                "result": {
+                    "sessions": [{
+                        "sessionId": "ses-duplicate",
+                        "title": "First occurrence",
+                        "workspaceId": "ws-1",
+                        "status": "idle",
+                        "updatedAt": "2026-01-05T00:00:00Z"
+                    }],
+                    "nextCursor": DUPLICATE_CURSOR
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send valid first page before duplicate");
+    let duplicate_command = next_value(&mut connector).await;
+    assert_eq!(duplicate_command["method"], "session.list");
+    assert_eq!(
+        duplicate_command["params"],
+        json!({
+            "workspaceIds": ["ws-1", "ws-2"],
+            "pageBytes": 56 * 1024,
+            "pageCursor": DUPLICATE_CURSOR
+        })
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": duplicate_command["requestId"],
+                "result": {"sessions": [{
+                    "sessionId": "ses-duplicate",
+                    "title": "Repeated on page 2",
+                    "workspaceId": "ws-1",
+                    "status": "running",
+                    "updatedAt": "2026-01-05T01:00:00Z"
+                }]}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send duplicate page");
+    let duplicate_page = duplicate_page
+        .await
+        .expect("duplicate list task")
+        .expect("duplicate list response");
+    assert_eq!(duplicate_page.status(), 200);
+    let duplicate_page = duplicate_page
+        .json::<Value>()
+        .await
+        .expect("duplicate list JSON");
+    assert_eq!(duplicate_page["sessions"], json!([]));
+    let warnings = duplicate_page["warnings"]
+        .as_array()
+        .expect("duplicate warnings");
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["deviceId"], "dev-http");
+    assert_eq!(warnings[0]["deviceName"], "HTTP");
+    assert_eq!(warnings[0]["code"], "internal_error");
+    assert!(
+        warnings[0]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty())
+    );
+
+    let forbidden = http
+        .get(format!(
+            "{base_url}/v1/mobile/sessions?deviceId=dev-unauthorized"
+        ))
+        .bearer_auth(&access)
+        .send()
+        .await
+        .expect("unauthorized desktop filter");
+    assert_eq!(forbidden.status(), 403);
+
     let query_token = http
         .get(format!("{base_url}/v1/mobile/me?accessToken={access}"))
         .send()
@@ -482,6 +1074,104 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
         Some(latest_access.as_str())
     );
 
+    sqlx::query(
+        r#"INSERT INTO devices
+         (id, device_name, fingerprint, connector_version, owner_user_id, status,
+          workspaces, scopes, device_token_hash, created_at, updated_at)
+         VALUES ('dev-http-two', 'HTTP Two', 'fingerprint-two', '0.3.3', 'usr-mobile', 'offline',
+                 '[{"id":"ws-1","name":"Second Workspace","path":"/second-workspace"}]'::jsonb,
+                 '["read"]'::jsonb, $1, now(), now())"#,
+    )
+    .bind(device_token_hash("dct-http-two"))
+    .execute(database.pool())
+    .await
+    .expect("seed second desktop");
+    let mut second_connector_request = format!("ws://{address}/v1/connector/ws")
+        .into_client_request()
+        .expect("second connector request");
+    second_connector_request.headers_mut().insert(
+        "Authorization",
+        "Bearer dct-http-two".parse().expect("authorization"),
+    );
+    let (mut second_connector, _) = connect_async(second_connector_request)
+        .await
+        .expect("second connector");
+    let fanout = tokio::spawn({
+        let http = http.clone();
+        let access = latest_access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!("{base_url}/v1/mobile/sessions?workspaceId=ws-1"))
+                .bearer_auth(access)
+                .send()
+                .await
+        }
+    });
+    let first_command = next_value(&mut connector).await;
+    let second_command = next_value(&mut second_connector).await;
+    for command in [&first_command, &second_command] {
+        assert_eq!(command["method"], "session.list");
+        assert_eq!(
+            command["params"],
+            json!({"workspaceIds": ["ws-1"], "pageBytes": 56 * 1024})
+        );
+    }
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": first_command["requestId"],
+                "result": {"sessions": [{
+                    "sessionId": "ses-fanout-ok",
+                    "title": "Available desktop",
+                    "workspaceId": "ws-1",
+                    "status": "idle",
+                    "updatedAt": "2026-01-06T00:00:00Z"
+                }]}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send available desktop page");
+    second_connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "error",
+                "requestId": second_command["requestId"],
+                "error": {
+                    "code": "device_offline",
+                    "message": "second desktop unavailable",
+                    "retryable": true,
+                    "details": {"submitted": false}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("send failed desktop error");
+    let fanout = fanout
+        .await
+        .expect("fanout list task")
+        .expect("fanout list response");
+    assert_eq!(fanout.status(), 200);
+    let fanout = fanout.json::<Value>().await.expect("fanout list JSON");
+    assert_eq!(fanout["sessions"].as_array().expect("sessions").len(), 1);
+    assert_eq!(fanout["sessions"][0]["sessionId"], "ses-fanout-ok");
+    assert_eq!(fanout["sessions"][0]["deviceId"], "dev-http");
+    assert_eq!(
+        fanout["warnings"],
+        json!([{
+            "deviceId": "dev-http-two",
+            "deviceName": "HTTP Two",
+            "code": "device_offline",
+            "message": "second desktop unavailable"
+        }])
+    );
+
     let mut revocation_subscription = events
         .subscribe(MobileEventIdentity {
             user_id: UserId::new("usr-mobile").expect("user"),
@@ -536,6 +1226,7 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
     );
 
     drop(connector);
+    drop(second_connector);
     prompts.shutdown().await;
     server.abort();
     database.close().await;
@@ -574,7 +1265,7 @@ async fn seed_fixtures(database: &PgDatabase) {
          (id, device_name, fingerprint, connector_version, owner_user_id, status,
           workspaces, scopes, device_token_hash, created_at, updated_at)
          VALUES ('dev-http', 'HTTP', 'fingerprint', '0.3.3', 'usr-mobile', 'offline',
-                 '[{"id":"ws-1","name":"Workspace","path":"/workspace"}]'::jsonb,
+                 '[{"id":"ws-1","name":"Workspace","path":"/workspace"},{"id":"ws-2","name":"Workspace Two","path":"/workspace-two"}]'::jsonb,
                  '["read","prompt","cancel"]'::jsonb, $1, now(), now())"#,
     )
     .bind(device_token_hash("dct-http"))

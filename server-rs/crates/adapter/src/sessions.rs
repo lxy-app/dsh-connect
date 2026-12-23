@@ -17,11 +17,11 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
-    CommandActor, CommandEnvelope, CommandServiceError, CommandTransport, DeviceStore,
+    AdminDevice, CommandActor, CommandEnvelope, CommandServiceError, CommandTransport, DeviceStore,
     EventAuthorizer, MobileAuthService, ModelSelection, PromptError, PromptMode, PromptRequest,
-    PromptRequestIdStore, PromptService, StoredCommandError, mobile_wire_request_id,
+    PromptRequestIdStore, PromptService, StoredCommandError, Workspace, mobile_wire_request_id,
 };
-use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, SessionId, WorkspaceId};
+use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, Scope, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
     ApiError, ApiErrorResponse, ConnectorTranscript, MobileGeneratedExpertListResponse,
     MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
@@ -29,9 +29,11 @@ use dsh_connect_protocol::{
     ModelSelection as ProtocolModelSelection, SessionListParams, SessionModelCatalogParams,
     SessionQueueListParams, SessionTranscriptParams,
 };
+use futures_util::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::attachments::AttachmentService;
 use crate::connector::ConnectorHub;
@@ -45,6 +47,74 @@ pub struct MobileSessionService {
     attachments: AttachmentService,
     request_ids: Arc<dyn PromptRequestIdStore>,
 }
+
+#[derive(Clone)]
+struct DesktopAccess {
+    device: AdminDevice,
+    workspaces: Vec<WorkspaceAccess>,
+}
+
+#[derive(Clone)]
+struct WorkspaceAccess {
+    id: WorkspaceId,
+    name: String,
+    scopes: Vec<Scope>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MobileSessionView {
+    session_id: String,
+    title: String,
+    workspace_id: String,
+    workspace_name: String,
+    device_id: String,
+    device_name: String,
+    status: String,
+    scopes: Vec<&'static str>,
+    #[serde(serialize_with = "serialize_timestamp")]
+    updated_at: OffsetDateTime,
+}
+
+#[derive(Default)]
+struct DeviceSessions {
+    sessions: Vec<MobileSessionView>,
+    warning: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectorSessionSummary {
+    #[serde(default, deserialize_with = "null_default")]
+    id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    session_id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    title: String,
+    #[serde(default, deserialize_with = "null_default")]
+    workspace_id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    status: String,
+    #[serde(default = "zero_timestamp", deserialize_with = "deserialize_timestamp")]
+    updated_at: OffsetDateTime,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireSessionListPage {
+    sessions: Option<Vec<ConnectorSessionSummary>>,
+    next_cursor: Option<String>,
+}
+
+struct DecodedSessionListPage {
+    sessions: Vec<ConnectorSessionSummary>,
+    next_cursor: String,
+}
+
+const LIST_FRAME_BUDGET: u32 = 56 * 1024;
+const LIST_PAGES_MAX: usize = 128;
+const LIST_ROWS_MAX: usize = 20_000;
+const LIST_BYTES_MAX: usize = 8 * 1024 * 1024;
 
 impl MobileSessionService {
     pub fn new(
@@ -67,6 +137,8 @@ impl MobileSessionService {
 
     pub fn router(&self, auth: MobileAuthService) -> Router {
         Router::new()
+            .route("/v1/mobile/access", get(mobile_access))
+            .route("/v1/mobile/devices", get(mobile_devices))
             .route("/v1/mobile/sessions", get(list_sessions))
             .route(
                 "/v1/mobile/sessions/{sessionId}/messages",
@@ -89,6 +161,228 @@ impl MobileSessionService {
                 get(generated_experts),
             )
             .with_state((self.clone(), auth))
+    }
+
+    async fn accessible_desktops(&self, actor: &CommandActor) -> Result<Vec<DesktopAccess>, ()> {
+        let devices = self.catalog.list().await.map_err(|_| ())?;
+        let mut accessible = Vec::new();
+        for device in devices.into_iter().filter(|device| {
+            device.status != "revoked" && device.status != "waiting_desktop_authorization"
+        }) {
+            let mut seen = HashSet::new();
+            let mut workspaces = Vec::new();
+            for workspace in &device.workspaces {
+                if !seen.insert(workspace.id.as_str().to_owned()) {
+                    continue;
+                }
+                let scopes = self
+                    .authorizer
+                    .effective_scopes(actor, &device.device_id, &workspace.id)
+                    .await
+                    .map_err(|_| ())?;
+                if scopes.is_empty() {
+                    continue;
+                }
+                workspaces.push(WorkspaceAccess {
+                    id: workspace.id.clone(),
+                    name: workspace_name(workspace),
+                    scopes,
+                });
+            }
+            if !workspaces.is_empty() {
+                accessible.push(DesktopAccess { device, workspaces });
+            }
+        }
+        Ok(accessible)
+    }
+
+    async fn list_device_sessions(
+        &self,
+        actor: &CommandActor,
+        desktop: DesktopAccess,
+    ) -> DeviceSessions {
+        let mut workspace_ids = desktop
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.id.as_str().to_owned())
+            .collect::<Vec<_>>();
+        workspace_ids.sort();
+        let collected = tokio::time::timeout(
+            Duration::from_secs(21),
+            self.collect_device_sessions(actor, &desktop, workspace_ids),
+        )
+        .await;
+        let summaries = match collected {
+            Ok(Ok(summaries)) => summaries,
+            Ok(Err(error)) => {
+                return device_session_warning(&desktop, &error.code, &error.message);
+            }
+            Err(_) => {
+                return device_session_warning(
+                    &desktop,
+                    "command_timeout",
+                    "Session list request timed out",
+                );
+            }
+        };
+        let mut output = DeviceSessions::default();
+        for summary in summaries {
+            let Some(workspace) = desktop
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id.as_str() == summary.workspace_id)
+            else {
+                continue;
+            };
+            let session_id = if summary.session_id.is_empty() {
+                summary.id
+            } else {
+                summary.session_id
+            };
+            if SessionId::new(session_id.to_owned()).is_err() {
+                continue;
+            }
+            let title = if summary.title.is_empty() {
+                session_id.clone()
+            } else {
+                summary.title
+            };
+            output.sessions.push(MobileSessionView {
+                session_id,
+                title,
+                workspace_id: workspace.id.as_str().to_owned(),
+                workspace_name: workspace.name.clone(),
+                device_id: desktop.device.device_id.as_str().to_owned(),
+                device_name: desktop.device.device_name.clone(),
+                status: summary.status,
+                scopes: workspace
+                    .scopes
+                    .iter()
+                    .map(|scope| scope.as_str())
+                    .collect(),
+                updated_at: summary.updated_at,
+            });
+        }
+        output
+    }
+
+    async fn collect_device_sessions(
+        &self,
+        actor: &CommandActor,
+        desktop: &DesktopAccess,
+        workspace_ids: Vec<String>,
+    ) -> Result<Vec<ConnectorSessionSummary>, StoredCommandError> {
+        let mut all = Vec::new();
+        let mut seen_cursors = HashSet::new();
+        let mut seen_sessions = HashSet::new();
+        let mut cursor = None;
+        let mut total_bytes = 0_usize;
+        for _ in 0..LIST_PAGES_MAX {
+            self.recheck_device_access(actor, desktop).await?;
+            let params = serde_json::to_vec(&SessionListParams {
+                workspace_ids: workspace_ids.clone(),
+                page_bytes: LIST_FRAME_BUDGET,
+                page_cursor: cursor.clone(),
+            })
+            .map_err(|_| {
+                session_list_error("internal_error", "could not encode session.list", true)
+            })?;
+            let result = self
+                .execute(
+                    actor,
+                    CommandMethod::SessionList,
+                    &desktop.device.device_id,
+                    params,
+                )
+                .await?;
+            total_bytes = total_bytes.saturating_add(result.len());
+            if total_bytes > LIST_BYTES_MAX {
+                return Err(session_list_error(
+                    "payload_too_large",
+                    "Session list exceeds aggregation byte limit",
+                    false,
+                ));
+            }
+            let listed = decode_session_page(&result)?;
+            if all.len().saturating_add(listed.sessions.len()) > LIST_ROWS_MAX {
+                return Err(session_list_error(
+                    "payload_too_large",
+                    "Session list exceeds aggregation row limit",
+                    false,
+                ));
+            }
+            for item in &listed.sessions {
+                let session_id = if item.session_id.is_empty() {
+                    &item.id
+                } else {
+                    &item.session_id
+                };
+                if session_id.is_empty() || item.workspace_id.is_empty() {
+                    continue;
+                }
+                if !seen_sessions.insert((item.workspace_id.clone(), session_id.clone())) {
+                    return Err(session_list_error(
+                        "internal_error",
+                        "desktop repeated a Session list entry",
+                        false,
+                    ));
+                }
+            }
+            let page_had_rows = !listed.sessions.is_empty();
+            all.extend(listed.sessions);
+            if listed.next_cursor.is_empty() {
+                self.recheck_device_access(actor, desktop).await?;
+                return Ok(all);
+            }
+            if !page_had_rows || !valid_list_cursor(&listed.next_cursor) {
+                return Err(session_list_error(
+                    "internal_error",
+                    "desktop returned an invalid Session list cursor",
+                    false,
+                ));
+            }
+            if !seen_cursors.insert(listed.next_cursor.clone()) {
+                return Err(session_list_error(
+                    "internal_error",
+                    "desktop repeated a Session list cursor",
+                    false,
+                ));
+            }
+            cursor = Some(listed.next_cursor);
+        }
+        Err(session_list_error(
+            "payload_too_large",
+            "Session list exceeds page limit",
+            false,
+        ))
+    }
+
+    async fn recheck_device_access(
+        &self,
+        actor: &CommandActor,
+        desktop: &DesktopAccess,
+    ) -> Result<(), StoredCommandError> {
+        for original in &desktop.workspaces {
+            let current = self
+                .authorizer
+                .effective_scopes(actor, &desktop.device.device_id, &original.id)
+                .await
+                .map_err(|_| {
+                    session_list_error(
+                        "internal_error",
+                        "could not refresh user desktop access",
+                        true,
+                    )
+                })?;
+            if current != original.scopes || !current.contains(&Scope::Read) {
+                return Err(session_list_error(
+                    "forbidden",
+                    "desktop access changed during Session list",
+                    false,
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn execute(
@@ -122,6 +416,310 @@ impl MobileSessionService {
             .await
             .map_err(|failure| failure.error)
     }
+}
+
+fn decode_session_page(raw: &[u8]) -> Result<DecodedSessionListPage, StoredCommandError> {
+    let fields: Value = serde_json::from_slice(raw).map_err(|_| invalid_session_page())?;
+    let listed: WireSessionListPage =
+        serde_json::from_value(fields.clone()).map_err(|_| invalid_session_page())?;
+    let sessions = listed.sessions.ok_or_else(invalid_session_page)?;
+    let next_cursor = listed.next_cursor.unwrap_or_default();
+    if next_cursor.is_empty() && fields.get("nextCursor").is_some() {
+        return Err(session_list_error(
+            "internal_error",
+            "desktop returned an invalid Session list cursor",
+            false,
+        ));
+    }
+    Ok(DecodedSessionListPage {
+        sessions,
+        next_cursor,
+    })
+}
+
+fn invalid_session_page() -> StoredCommandError {
+    session_list_error(
+        "internal_error",
+        "desktop returned an invalid Session list page",
+        false,
+    )
+}
+
+fn session_list_error(code: &str, message: &str, retryable: bool) -> StoredCommandError {
+    StoredCommandError {
+        code: code.to_owned(),
+        message: message.to_owned(),
+        retryable,
+        details: None,
+    }
+}
+
+fn valid_list_cursor(cursor: &str) -> bool {
+    cursor.len() == 32
+        && cursor
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn null_default<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<OffsetDateTime, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    raw.map_or(Ok(zero_timestamp()), |raw| {
+        OffsetDateTime::parse(&raw, &Rfc3339).map_err(serde::de::Error::custom)
+    })
+}
+
+fn serialize_timestamp<S>(timestamp: &OffsetDateTime, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    timestamp
+        .format(&Rfc3339)
+        .map_err(serde::ser::Error::custom)
+        .and_then(|formatted| serializer.serialize_str(&formatted))
+}
+
+fn zero_timestamp() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(-62_135_596_800).expect("year-one timestamp is valid")
+}
+
+#[cfg(test)]
+mod session_list_tests {
+    use serde_json::json;
+
+    use super::{
+        MobileSessionView, decode_session_page, serialize_timestamp, valid_list_cursor,
+        zero_timestamp,
+    };
+
+    #[test]
+    fn session_pages_follow_go_null_time_and_cursor_rules() {
+        let page = decode_session_page(
+            br#"{"sessions":[{"sessionId":"","id":"ses-fallback","title":null,"workspaceId":"ws-1","updatedAt":"2026-01-01T09:00:00+08:00"}]}"#,
+        )
+        .expect("valid page");
+        let summary = &page.sessions[0];
+        assert!(summary.session_id.is_empty());
+        assert_eq!(summary.id, "ses-fallback");
+        assert_eq!(summary.title, "");
+        assert_eq!(summary.status, "");
+        assert_eq!(summary.updated_at.unix_timestamp(), 1_767_229_200);
+
+        for raw in [
+            br#"{"sessions":[],"nextCursor":null}"#.as_slice(),
+            br#"{"sessions":[],"nextCursor":""}"#.as_slice(),
+            br#"{"sessions":null}"#.as_slice(),
+            br#"{"sessions":[{"updatedAt":"not-a-time"}]}"#.as_slice(),
+        ] {
+            assert!(decode_session_page(raw).is_err(), "accepted {raw:?}");
+        }
+        assert!(valid_list_cursor("abcdefghabcdefghabcdefghabcdefgh"));
+        assert!(!valid_list_cursor("short"));
+        assert!(!valid_list_cursor("abcdefghabcdefghabcdefghabcdefg!"));
+    }
+
+    #[test]
+    fn session_time_serialization_preserves_offset_and_go_zero() {
+        let page = decode_session_page(
+            br#"{"sessions":[{"updatedAt":"2026-01-01T09:00:00.120000000+08:00"}]}"#,
+        )
+        .expect("valid page");
+        let view = MobileSessionView {
+            session_id: "ses-1".to_owned(),
+            title: "Session".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            workspace_name: "Workspace".to_owned(),
+            device_id: "dev-1".to_owned(),
+            device_name: "Desktop".to_owned(),
+            status: String::new(),
+            scopes: vec!["read"],
+            updated_at: page.sessions[0].updated_at,
+        };
+        assert_eq!(
+            serde_json::to_value(view).expect("serialize")["updatedAt"],
+            json!("2026-01-01T09:00:00.12+08:00")
+        );
+
+        #[derive(serde::Serialize)]
+        struct OnlyTimestamp(#[serde(serialize_with = "serialize_timestamp")] time::OffsetDateTime);
+        let zero = serde_json::to_value(OnlyTimestamp(zero_timestamp())).expect("serialize zero");
+        assert_eq!(zero, json!("0001-01-01T00:00:00Z"));
+    }
+}
+
+fn workspace_name(workspace: &Workspace) -> String {
+    if workspace.name.is_empty() {
+        workspace.id.as_str().to_owned()
+    } else {
+        workspace.name.clone()
+    }
+}
+
+fn device_session_warning(desktop: &DesktopAccess, code: &str, message: &str) -> DeviceSessions {
+    DeviceSessions {
+        sessions: Vec::new(),
+        warning: Some(json!({
+            "deviceId": desktop.device.device_id.as_str(),
+            "deviceName": desktop.device.device_name,
+            "code": code,
+            "message": message,
+        })),
+    }
+}
+
+async fn mobile_access(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    headers: HeaderMap,
+) -> Response {
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let accessible = match service.accessible_desktops(&actor).await {
+        Ok(accessible) => accessible,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not resolve user desktop access",
+                true,
+            );
+        }
+    };
+    let mut desktops = accessible
+        .into_iter()
+        .map(|desktop| {
+            let online = service.hub.get(&desktop.device.device_id).is_some();
+            let available_scopes = [
+                Scope::Read,
+                Scope::Prompt,
+                Scope::Approve,
+                Scope::Cancel,
+                Scope::Speech,
+            ]
+            .into_iter()
+            .filter(|scope| {
+                desktop
+                    .workspaces
+                    .iter()
+                    .any(|workspace| workspace.scopes.contains(scope))
+            })
+            .map(|scope| scope.as_str())
+            .collect::<Vec<_>>();
+            let available_workspaces = desktop
+                .workspaces
+                .iter()
+                .map(|workspace| {
+                    json!({
+                        "id": workspace.id.as_str(),
+                        "name": workspace.name,
+                        "scopes": workspace.scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "deviceId": desktop.device.device_id.as_str(),
+                "deviceName": desktop.device.device_name,
+                "connectorVersion": desktop.device.connector_version,
+                "online": online,
+                "availableWorkspaces": available_workspaces,
+                "availableScopes": available_scopes,
+            })
+        })
+        .collect::<Vec<_>>();
+    desktops.sort_by(|left, right| {
+        right["online"]
+            .as_bool()
+            .cmp(&left["online"].as_bool())
+            .then_with(|| {
+                left["deviceName"]
+                    .as_str()
+                    .cmp(&right["deviceName"].as_str())
+            })
+            .then_with(|| left["deviceId"].as_str().cmp(&right["deviceId"].as_str()))
+    });
+    json_response(StatusCode::OK, json!({"desktops": desktops}))
+}
+
+async fn mobile_devices(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    headers: HeaderMap,
+) -> Response {
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let CommandActor::Mobile(user_id) = &actor else {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "mobile authentication required",
+            false,
+        );
+    };
+    let devices = match service.catalog.list().await {
+        Ok(devices) => devices,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not load owned desktop devices",
+                true,
+            );
+        }
+    };
+    let accessible = match service.accessible_desktops(&actor).await {
+        Ok(accessible) => accessible,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not resolve mobile workspace visibility",
+                true,
+            );
+        }
+    };
+    let visible_counts = accessible
+        .into_iter()
+        .map(|desktop| (desktop.device.device_id, desktop.workspaces.len()))
+        .collect::<HashMap<_, _>>();
+    let devices = devices
+        .into_iter()
+        .filter(|device| device.owner_user_id.as_deref() == Some(user_id.as_str()))
+        .map(|device| {
+            let total_workspace_count = device
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.id.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+            let mut projected = json!({
+                "deviceId": device.device_id.as_str(),
+                "deviceName": device.device_name,
+                "connectorVersion": device.connector_version,
+                "status": device.status,
+                "online": service.hub.get(&device.device_id).is_some(),
+                "visibleWorkspaceCount": visible_counts.get(&device.device_id).copied().unwrap_or_default(),
+                "totalWorkspaceCount": total_workspace_count,
+            });
+            if let Some(last_seen_at) = device.last_seen_at {
+                projected["lastSeenAt"] = json!(last_seen_at
+                    .format(&Rfc3339)
+                    .expect("valid desktop last-seen timestamp"));
+            }
+            projected
+        })
+        .collect::<Vec<_>>();
+    json_response(StatusCode::OK, json!({"devices": devices}))
 }
 
 #[derive(Debug)]
@@ -502,33 +1100,66 @@ async fn list_sessions(
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    let (Ok(device_id), Ok(workspace_id)) = (
-        DeviceId::new(query.device_id),
-        WorkspaceId::new(query.workspace_id),
-    ) else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "deviceId and workspaceId are required",
-            false,
-        );
+    let device_filter = if query.device_id.is_empty() {
+        None
+    } else {
+        match DeviceId::new(query.device_id) {
+            Ok(device_id) => Some(device_id),
+            Err(_) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "valid deviceId and workspaceId required",
+                    false,
+                );
+            }
+        }
     };
-    let allowed = match service
-        .authorizer
-        .allow_read(&actor, &device_id, &workspace_id)
-        .await
-    {
-        Ok(allowed) => allowed,
+    let workspace_filter = if query.workspace_id.is_empty() {
+        None
+    } else {
+        match WorkspaceId::new(query.workspace_id) {
+            Ok(workspace_id) => Some(workspace_id),
+            Err(_) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "valid deviceId and workspaceId required",
+                    false,
+                );
+            }
+        }
+    };
+    let accessible = match service.accessible_desktops(&actor).await {
+        Ok(accessible) => accessible,
         Err(_) => {
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
-                "could not authorize generated expert read",
+                "could not resolve user desktop access",
                 true,
             );
         }
     };
-    if !allowed {
+    let mut selected = accessible
+        .into_iter()
+        .filter_map(|mut desktop| {
+            if device_filter
+                .as_ref()
+                .is_some_and(|device_id| device_id != &desktop.device.device_id)
+            {
+                return None;
+            }
+            desktop.workspaces.retain(|workspace| {
+                workspace.scopes.contains(&Scope::Read)
+                    && workspace_filter
+                        .as_ref()
+                        .is_none_or(|workspace_id| workspace_id == &workspace.id)
+            });
+            (!desktop.workspaces.is_empty()).then_some(desktop)
+        })
+        .collect::<Vec<_>>();
+    if device_filter.is_some() && selected.is_empty() {
         return error_response(
             StatusCode::FORBIDDEN,
             "forbidden",
@@ -536,150 +1167,26 @@ async fn list_sessions(
             false,
         );
     }
-    let names = match service
-        .catalog
-        .workspace_names(&device_id, &workspace_id)
-        .await
-    {
-        Ok(Some(names)) => names,
-        Ok(None) => {
-            return error_response(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "workspace is not available",
-                false,
-            );
-        }
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "could not load workspace metadata",
-                true,
-            );
-        }
-    };
-    let params = match serde_json::to_vec(&SessionListParams {
-        workspace_ids: vec![workspace_id.as_str().to_owned()],
-        page_bytes: 56 * 1024,
-        page_cursor: None,
-    }) {
-        Ok(params) => params,
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "could not encode session.list",
-                false,
-            );
-        }
-    };
-    let result = match service
-        .execute(&actor, CommandMethod::SessionList, &device_id, params)
-        .await
-    {
-        Ok(result) => result,
-        Err(error) => {
-            return json_response(
-                StatusCode::OK,
-                json!({
-                    "sessions": [],
-                    "warnings": [{
-                        "deviceId": device_id.as_str(),
-                        "deviceName": names.0,
-                        "code": error.code,
-                        "message": error.message,
-                    }]
-                }),
-            );
-        }
-    };
-    let allowed = match service
-        .authorizer
-        .allow_read(&actor, &device_id, &workspace_id)
-        .await
-    {
-        Ok(allowed) => allowed,
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "could not authorize generated expert read",
-                true,
-            );
-        }
-    };
-    if !allowed {
-        return error_response(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "workspace read access was revoked",
-            false,
-        );
-    }
-    let effective_scopes = match service
-        .authorizer
-        .effective_scopes(&actor, &device_id, &workspace_id)
-        .await
-    {
-        Ok(scopes) => scopes
-            .into_iter()
-            .map(|scope| scope.as_str())
-            .collect::<Vec<_>>(),
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "could not resolve workspace scopes",
-                true,
-            );
-        }
-    };
-    let listed: Value = match serde_json::from_slice(&result) {
-        Ok(listed) => listed,
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "desktop returned invalid sessions",
-                false,
-            );
-        }
-    };
-    let mut sessions = Vec::new();
-    for summary in listed
-        .get("sessions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if summary.get("workspaceId").and_then(Value::as_str) != Some(workspace_id.as_str()) {
-            continue;
-        }
-        let session_id = summary
-            .get("sessionId")
-            .or_else(|| summary.get("id"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if SessionId::new(session_id.to_owned()).is_err() {
-            continue;
-        }
-        sessions.push(json!({
-            "sessionId": session_id,
-            "title": summary.get("title").and_then(Value::as_str).filter(|title| !title.is_empty()).unwrap_or(session_id),
-            "workspaceId": workspace_id.as_str(),
-            "workspaceName": names.1,
-            "deviceId": device_id.as_str(),
-            "deviceName": names.0,
-            "status": summary.get("status").and_then(Value::as_str).unwrap_or("active"),
-            "scopes": effective_scopes,
-            "updatedAt": summary.get("updatedAt").and_then(Value::as_str).unwrap_or("0001-01-01T00:00:00Z"),
-        }));
-    }
-    sessions.sort_by(|left, right| right["updatedAt"].as_str().cmp(&left["updatedAt"].as_str()));
+    selected.sort_by(|left, right| left.device.device_id.cmp(&right.device.device_id));
+    let results = futures_util::stream::iter(selected.into_iter().map(|desktop| {
+        let service = service.clone();
+        let actor = actor.clone();
+        async move { service.list_device_sessions(&actor, desktop).await }
+    }))
+    .buffered(4)
+    .collect::<Vec<_>>()
+    .await;
+    let mut sessions = results
+        .iter()
+        .flat_map(|result| result.sessions.iter().cloned())
+        .collect::<Vec<_>>();
+    sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
     json_response(
         StatusCode::OK,
-        json!({"sessions": sessions, "warnings": []}),
+        json!({
+            "sessions": sessions,
+            "warnings": results.into_iter().filter_map(|result| result.warning).collect::<Vec<_>>(),
+        }),
     )
 }
 

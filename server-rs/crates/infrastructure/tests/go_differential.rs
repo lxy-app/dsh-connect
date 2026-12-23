@@ -58,6 +58,38 @@ async fn go_rust_black_box_differential_and_go_rollback() {
         .to_owned();
     let mut go_connector = connector(&go.url).await;
     let mut rust_connector = connector(&rust.url).await;
+    for (base, access) in [(&go.url, &go_access), (&rust.url, &rust_access)] {
+        let response = http
+            .get(format!("{base}/v1/mobile/access"))
+            .bearer_auth(access)
+            .send()
+            .await
+            .expect("mobile access overview");
+        assert_eq!(response.status(), 200);
+        let body = response_json(response).await;
+        assert_eq!(body["desktops"].as_array().expect("desktops").len(), 1);
+        assert_eq!(body["desktops"][0]["deviceId"], "dev-diff");
+        assert_eq!(body["desktops"][0]["online"], true);
+        assert!(!body.to_string().contains("/workspace"));
+    }
+    for (base, access) in [(&go.url, &go_access), (&rust.url, &rust_access)] {
+        let response = http
+            .get(format!("{base}/v1/mobile/devices"))
+            .bearer_auth(access)
+            .send()
+            .await
+            .expect("owned mobile devices");
+        assert_eq!(response.status(), 200);
+        let body = response_json(response).await;
+        assert_eq!(body["devices"].as_array().expect("devices").len(), 1);
+        assert_eq!(body["devices"][0]["deviceId"], "dev-diff");
+        assert_eq!(body["devices"][0]["deviceName"], "Diff");
+        assert_eq!(body["devices"][0]["online"], true);
+        assert_eq!(body["devices"][0]["visibleWorkspaceCount"], 1);
+        assert_eq!(body["devices"][0]["totalWorkspaceCount"], 1);
+        assert!(body["devices"][0]["lastSeenAt"].is_string());
+        assert!(!body.to_string().contains("/workspace"));
+    }
     let go_upload = upload_png(&http, &go.url, &go_access).await;
     let rust_upload = upload_png(&http, &rust.url, &rust_access).await;
     assert_eq!(go_upload["kind"], "image");
@@ -186,67 +218,64 @@ async fn go_rust_black_box_differential_and_go_rollback() {
     let rust_strict = strict_error(&http, &rust.url, &rust_access, &strict).await;
     assert_eq!(go_strict, rust_strict, "strict JSON errors differ");
 
-    let go_list = spawn_get(
-        &http,
-        &go.url,
-        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
-        &go_access,
-    );
-    let rust_list = spawn_get(
-        &http,
-        &rust.url,
-        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
-        &rust_access,
-    );
+    let go_list = spawn_get(&http, &go.url, "/v1/mobile/sessions", &go_access);
+    let rust_list = spawn_get(&http, &rust.url, "/v1/mobile/sessions", &rust_access);
     let go_command = next_json(&mut go_connector).await;
     let rust_command = next_json(&mut rust_connector).await;
     assert_read_commands(&go_command, &rust_command, "session.list");
-    let list_result = json!({
+    let first_page = json!({
         "sessions": [{
             "sessionId": "ses-1",
             "title": "Differential",
             "workspaceId": "ws-1",
             "status": "active",
-            "updatedAt": "2026-01-01T00:00:00Z"
+            "updatedAt": "2026-01-01T09:00:00.120000000+08:00"
+        }],
+        "nextCursor": "abcdefghabcdefghabcdefghabcdefgh"
+    });
+    respond_result(&mut go_connector, &go_command, first_page.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, first_page).await;
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.list");
+    assert_eq!(
+        go_command["params"]["pageCursor"],
+        "abcdefghabcdefghabcdefghabcdefgh"
+    );
+    let second_page = json!({
+        "sessions": [{
+            "sessionId": "ses-2",
+            "title": "Later instant",
+            "workspaceId": "ws-1",
+            "updatedAt": "2026-01-01T01:30:00Z"
         }]
     });
-    respond_result(&mut go_connector, &go_command, list_result.clone()).await;
-    respond_result(&mut rust_connector, &rust_command, list_result).await;
+    respond_result(&mut go_connector, &go_command, second_page.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, second_page).await;
     let go_list = response_json(go_list.await.expect("Go list task").expect("Go list")).await;
     let rust_list =
         response_json(rust_list.await.expect("Rust list task").expect("Rust list")).await;
+    assert_eq!(go_list, rust_list, "paged Session lists differ");
+    assert_eq!(go_list["warnings"], json!([]));
+    assert_eq!(go_list["sessions"].as_array().expect("sessions").len(), 2);
+    assert_eq!(go_list["sessions"][0]["sessionId"], "ses-2");
+    assert_eq!(go_list["sessions"][0]["status"], "");
+    assert_eq!(go_list["sessions"][1]["sessionId"], "ses-1");
     assert_eq!(
-        go_list["sessions"][0]["sessionId"],
-        rust_list["sessions"][0]["sessionId"]
+        go_list["sessions"][1]["updatedAt"],
+        "2026-01-01T09:00:00.12+08:00"
     );
-    assert_eq!(
-        go_list["sessions"][0]["title"],
-        rust_list["sessions"][0]["title"]
-    );
-    assert_eq!(
-        go_list["sessions"][0]["deviceName"],
-        rust_list["sessions"][0]["deviceName"]
-    );
-    assert_eq!(
-        go_list["sessions"][0]["workspaceName"],
-        rust_list["sessions"][0]["workspaceName"]
-    );
-    assert_eq!(
-        go_list["sessions"][0]["scopes"],
-        rust_list["sessions"][0]["scopes"]
-    );
-    assert_eq!(go_list["warnings"], rust_list["warnings"]);
 
     let go_warning = spawn_get(
         &http,
         &go.url,
-        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
+        "/v1/mobile/sessions?deviceId=dev-diff",
         &go_access,
     );
     let rust_warning = spawn_get(
         &http,
         &rust.url,
-        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
+        "/v1/mobile/sessions?deviceId=dev-diff",
         &rust_access,
     );
     let go_command = next_json(&mut go_connector).await;
