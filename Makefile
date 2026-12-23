@@ -16,7 +16,7 @@ export GOPROXY ?= https://goproxy.cn,direct
 ifneq (,$(wildcard $(ROOT)/.env))
 include $(ROOT)/.env
 export DSH_CONNECT_ATTACHMENTS DSH_CONNECT_BOOTSTRAP_TOKEN DSH_CONNECT_LISTEN_ADDR \
-	DSH_CONNECT_SERVER_URL DSH_CONNECT_TLS_CERT_FILE DSH_CONNECT_TLS_KEY_FILE \
+	DSH_CONNECT_SERVER_URL DSH_CONNECT_ATTACHMENT_DIR DSH_CONNECT_TLS_CERT_FILE DSH_CONNECT_TLS_KEY_FILE \
 	DSH_CONNECT_URL DSH_CONNECT_TOKEN DSH_CONNECT_STATE_FILE \
 	DSH_CONNECT_DATABASE_URL DSH_CONNECT_ADMIN_ORIGIN \
 	DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD \
@@ -29,7 +29,8 @@ export DSH_CONNECT_ATTACHMENTS DSH_CONNECT_BOOTSTRAP_TOKEN DSH_CONNECT_LISTEN_AD
 	DSH_CONNECT_INVITATION_EMAIL_MODE DSH_CONNECT_INVITATION_SMTP_ADDR \
 	DSH_CONNECT_INVITATION_SMTP_USERNAME DSH_CONNECT_INVITATION_SMTP_PASSWORD \
 	DSH_CONNECT_INVITATION_SMTP_FROM DSH_CONNECT_INVITATION_SMTP_TLS \
-	DSH_CONNECT_INVITATION_SMTP_TIMEOUT
+	DSH_CONNECT_INVITATION_SMTP_TIMEOUT \
+	DSH_CONNECT_RUST_ENABLE_API DSH_CONNECT_RUST_RUN_MIGRATIONS
 endif
 
 .PHONY: help db-up db-down db-reset test test-server test-connector test-e2e \
@@ -43,7 +44,7 @@ help:
 	@echo "db-reset       停止数据库并删除数据卷（破坏性）"
 	@echo "run-server     启动 Go Server（自动执行 ent 迁移与 Owner 引导）"
 	@echo "run-preview-worker 启动独立 Office 转 PDF Worker（需 LibreOffice）"
-	@echo "run-server-rs  启动 Rust Server 初始化骨架（非生产实现）"
+	@echo "run-server-rs  启动 Rust Server（默认健康模式，API/migration 需显式启用）"
 	@echo "run-admin      启动管理后台开发服务器（Vite）"
 	@echo "run-mobile     启动 Expo Metro（需先安装 Development Build）"
 	@echo "test           全部既有测试（Server + Connector）"
@@ -83,6 +84,7 @@ fmt-server-rs:
 
 vet-server-rs:
 	cd server-rs && cargo clippy --workspace --all-targets --locked -- -D warnings
+	cd server-rs && bash scripts/check-pg-only.sh
 
 test-server-rs:
 	cd server-rs && cargo test --workspace --locked

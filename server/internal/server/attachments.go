@@ -25,6 +25,7 @@ import (
 // The Server only ever accepts ids it learned from a transcript, so this is a
 // cheap first gate rather than a security boundary.
 var attachmentIDPattern = regexp.MustCompile(`^att_[A-Za-z0-9_-]{8,64}$`)
+var mobileAttachmentIDPattern = regexp.MustCompile(`^at[ut]_[A-Za-z0-9_-]{8,64}$`)
 
 // attachmentFetchTimeout gives the Connector room to read a large file from
 // disk and upload it before the command is declared failed.
@@ -140,7 +141,7 @@ func (s *Server) authorizeMobileAttachment(w http.ResponseWriter, r *http.Reques
 		return mobileActor{}, store.SessionAttachmentRecord{}, false
 	}
 	attachmentID := r.PathValue("attachmentId")
-	if !attachmentIDPattern.MatchString(attachmentID) {
+	if !mobileAttachmentIDPattern.MatchString(attachmentID) {
 		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "invalid attachmentId", false))
 		return mobileActor{}, store.SessionAttachmentRecord{}, false
 	}
@@ -548,14 +549,13 @@ func (s *Server) learnTranscriptAttachments(
 			})
 		}
 	}
-	if len(records) == 0 {
-		return
-	}
-	if err := s.store.UpsertSessionAttachments(ctx, records, now); err != nil {
-		// A learning failure must not break the transcript: the App still sees
-		// the desktop's declaration and can retry on the next refresh.
-		log.Printf("learn session attachments device=%s session=%s: %v", deviceID, sessionID, err)
-		return
+	if len(records) > 0 {
+		if err := s.store.UpsertSessionAttachments(ctx, records, now); err != nil {
+			// A learning failure must not break the transcript: the App still sees
+			// the desktop's declaration and can retry on the next refresh.
+			log.Printf("learn session attachments device=%s session=%s: %v", deviceID, sessionID, err)
+			return
+		}
 	}
 	for index := range messages {
 		message := &messages[index]

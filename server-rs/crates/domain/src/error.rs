@@ -6,6 +6,8 @@ pub enum DomainError {
     InvalidIdentifier(&'static str),
     #[error("unknown role: {0}")]
     UnknownRole(String),
+    #[error("unknown durable method: {0}")]
+    UnknownDurableMethod(String),
     #[error("unknown scope: {0}")]
     UnknownScope(String),
 }

@@ -9,10 +9,13 @@
 - `schemas/v1/personal.schema.json`：Web 自助配对、本人桌面/手机设备管理、display-safe 共享设备投影与按账号移动空间显示偏好 DTO。个人 `pair.challenge` 另带 Server 派生的 `ownerAccount`（显示名和邮箱），供桌面在授权前核对目标账号；旧 Admin/bootstrap 配对省略该字段。
 - `schemas/v1/interaction.schema.json`：远程审批/提问事件、一次性决定与手机投影 DTO。
 - `schemas/v1/speech.schema.json`：DSH 原生 ASR/TTS 手机 REST DTO 与 Connector command params；音频只作为临时 unary 结果，不进入 Session 事件。
+- `fixtures/v1/server_compat.json`：Go/Rust 共用的兼容 golden，固定持久 requestHash、Mobile wire requestId、结果 requestId 反映射与 durable params 的 Go JSON 编码。
 
 所有 WebSocket 信封的 `v` 均为 `1`。REST 错误响应为 `{v:1,error:{code,message,retryable,details?}}`。Connector 可按 `requestId` 返回扩展错误码，Server 原样中继。
 
 Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DSH Host API 获得，不能通过读取 DSH 文件生成。事件持久游标与实时流坐标不能混用；`assistant.stream` 不携带持久 `seq`。
+
+兼容 golden 的期望值以 Go 现行行为为基线，由 `server/internal/server/compat_golden_test.go` 和 Rust workspace 同时读取验证，不能在任一端单独改写。新增数值、raw JSON 或持久参数形状时，应先补充 fixture，再扩展实现；不能用未版本化的 JSON canonicalization 替代旧哈希算法。
 
 ## 邀请制账号准入 v1
 

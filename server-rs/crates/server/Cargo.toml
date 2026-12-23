@@ -13,7 +13,10 @@ axum.workspace = true
 dsh-connect-adapter.workspace = true
 dsh-connect-app.workspace = true
 dsh-connect-infrastructure.workspace = true
+secrecy.workspace = true
+time.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 
 [lints]

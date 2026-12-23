@@ -26,10 +26,12 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 |---|---|---|
 | Workflow Lint | 使用固定版本 actionlint 检查所有 GitHub Actions 工作流 | 任一 workflow、Dependabot Actions 配置或完整检查 |
 | Server | gofmt、`go vet`、PostgreSQL/SQLite 测试 | `server/`、`protocol/` |
-| Rust Server Bootstrap | rustfmt、Clippy `-D warnings`、workspace 单元测试；不连接数据库、不替代 Go 验收 | `server-rs/`、`protocol/` |
+| Rust Server + PostgreSQL 18 | rustfmt、Clippy `-D warnings`、PG-only 依赖检查、workspace 单元测试及真实 PostgreSQL 18 migration/幂等 Store/设备认证/Mobile 策略与凭据/prompt 垂直切片、Mobile HTTP、吊销协调和 follow/event WS 集成测试；不替代 Go 验收 | `server-rs/`、`protocol/` |
 | ent 一致性 | 重新生成并检查生成代码无差异 | ent schema、`go.mod`、`go.sum` 或完整检查 |
 | Connector | 严格 TypeScript、构建、Node 测试、npm pack dry-run | Connector、`protocol/` |
 | Cross-component E2E | 真实 Go Server + Connector + 可控 Host，分别覆盖两种数据库 | Server、Connector、`protocol/` |
+| Go/Rust Differential + Rollback | 双真实 Server 二进制的登录/严格错误/prompt/重放/桌面配对/session.list/transcript/model.catalog/model.select/附件/generated-expert/interaction 差分，以及 Rust 写入后 Go 接管凭据和幂等结果 | Rust Server、Go Server、Connector、`protocol/` |
+| Rust Admin Integration | Owner 幂等、Admin 登录/session、approval policy revision、禁用审批、TTL 和审计 | `server-rs/` |
 | Admin | 类型检查、组件测试、生产构建、Chromium Playwright | Admin、`protocol/` |
 | Mobile JS | ESLint、TypeScript、单元测试、iOS/Android JS bundle | Mobile、Mobile Shared、`protocol/` |
 | HarmonyOS Static Checks | ESLint、TypeScript、单元测试 | Harmony、Mobile Shared、`protocol/` |

@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "requestHash": [
+    {
+      "name": "session create",
+      "method": "session.create",
+      "deviceId": "dev_alice",
+      "paramsJson": "{\"workspaceId\":\"ws_1\"}",
+      "sha256": "c67abd296c925831d1ec1971507a3b63bb8315332ffa8b7e8dbdfad11bc90df6"
+    },
+    {
+      "name": "prompt with Unicode and HTML characters",
+      "method": "session.prompt",
+      "deviceId": "dev_alice",
+      "paramsJson": "{\"content\":[{\"type\":\"text\",\"text\":\"继续 <任务> & 审核\"}],\"mode\":\"queue\",\"sessionId\":\"ses_1\"}",
+      "sha256": "0c047520dba5c7e49cfc590573914ae5471133189b026cec6bb84d46c9ef27a6"
+    },
+    {
+      "name": "model selection",
+      "method": "session.model.select",
+      "deviceId": "dev_model",
+      "paramsJson": "{\"model\":\"model-a\",\"provider\":\"provider-a\",\"reasoningEffort\":\"high\",\"sessionId\":\"ses_1\",\"workspaceId\":\"ws_1\"}",
+      "sha256": "46fc4a7fc5ea33707c704e93fd6dd56cca68f729808c8ec712e3e599a0a9f589"
+    },
+    {
+      "name": "queue update",
+      "method": "session.queue.update",
+      "deviceId": "dev_queue",
+      "paramsJson": "{\"action\":\"delete\",\"itemId\":\"item_1\",\"sessionId\":\"ses_1\"}",
+      "sha256": "ed0c309631b74549672bcfdb61e2e0bf00016287c076ee02afd83ad8b02979e9"
+    },
+    {
+      "name": "interaction approval response",
+      "method": "interaction.respond",
+      "deviceId": "dev_interaction",
+      "paramsJson": "{\"interactionId\":\"int_1\",\"kind\":\"approval\",\"workspaceId\":\"ws_1\",\"decision\":\"allow-once\"}",
+      "sha256": "d36ba4cf69a96674d73e1425b0bf98192a02bddec7b3d394c8b72c51f3a005f6"
+    },
+    {
+      "name": "generated expert prompt",
+      "method": "session.generated-expert.prompt",
+      "deviceId": "dev_expert",
+      "paramsJson": "{\"expert\":{\"name\":\"reviewer\",\"revision\":\"abc123\"},\"mode\":\"queue\",\"sessionId\":\"ses_1\"}",
+      "sha256": "5bbc96f2eaa21292e7e1dd125d45a242517e7c97fff877cdced7fc11fe6836f2"
+    },
+    {
+      "name": "legacy expert replay",
+      "method": "session.expert.prompt",
+      "deviceId": "dev_legacy",
+      "paramsJson": "{\"content\":[{\"type\":\"text\",\"text\":\"legacy\"}],\"mode\":\"queue\",\"sessionId\":\"ses_old\"}",
+      "sha256": "e093eb792a27df56694d3a1cdc4734da4fd8f907e0e0094a5b897a7aab26db43"
+    },
+    {
+      "name": "typed mobile prompt params with UTC and escaped text",
+      "method": "session.prompt",
+      "deviceId": "dev_vertical",
+      "paramsJson": "{\"clientTimeZone\":\"UTC\",\"content\":[{\"type\":\"text\",\"text\":\"fix \\u003ctests\\u003e\"}],\"mode\":\"queue\",\"sessionId\":\"ses-1\"}",
+      "sha256": "941f72bb8f2c7c1e888e1e8bc63e204e077b2a06268619088de0394e3e16189f"
+    },
+    {
+      "name": "null params normalize to empty object",
+      "method": "session.create",
+      "deviceId": "dev_null",
+      "paramsJson": "null",
+      "sha256": "0804a5ef63a58950ddd4be5506566034d1c026b5b1a304690b5c7bfcf9226d1c"
+    }
+  ],
+  "mobileWireRequestIds": [
+    {
+      "name": "first actor",
+      "actorUserId": "usr_alice",
+      "requestId": "req_shared",
+      "wireRequestId": "mob_c39a6a7f50f583c9cece9e71284c476a"
+    },
+    {
+      "name": "same client request id is isolated by actor",
+      "actorUserId": "usr_bob",
+      "requestId": "req_shared",
+      "wireRequestId": "mob_cceec2b7266ddb2dade0f04eb77151ee"
+    },
+    {
+      "name": "Unicode request id",
+      "actorUserId": "usr_alice",
+      "requestId": "req_✓",
+      "wireRequestId": "mob_ce5e9145fa681817742c8dc5565b4709"
+    },
+    {
+      "name": "bootstrap namespace remains unchanged",
+      "actorUserId": "",
+      "requestId": "req_bootstrap",
+      "wireRequestId": "req_bootstrap"
+    }
+  ],
+  "restoreMobileRequestId": [
+    {
+      "name": "matching wire id is restored and the map is Go encoded",
+      "actorUserId": "usr_alice",
+      "requestId": "req_shared",
+      "result": "{\"status\":\"accepted\",\"requestId\":\"mob_c39a6a7f50f583c9cece9e71284c476a\",\"nested\":{\"z\":1,\"a\":\"<值>\"}}",
+      "restored": "{\"nested\":{\"z\":1,\"a\":\"\\u003c值\\u003e\"},\"requestId\":\"req_shared\",\"status\":\"accepted\"}"
+    },
+    {
+      "name": "different wire id is returned unchanged",
+      "actorUserId": "usr_alice",
+      "requestId": "req_shared",
+      "result": "{ \"requestId\": \"mob_other\", \"status\": \"accepted\" }",
+      "restored": "{ \"requestId\": \"mob_other\", \"status\": \"accepted\" }"
+    },
+    {
+      "name": "missing request id is unchanged",
+      "actorUserId": "usr_alice",
+      "requestId": "req_shared",
+      "result": "{\"status\":\"accepted\"}",
+      "restored": "{\"status\":\"accepted\"}"
+    },
+    {
+      "name": "bootstrap result is unchanged",
+      "actorUserId": "",
+      "requestId": "req_shared",
+      "result": "{ \"requestId\": \"req_shared\" }",
+      "restored": "{ \"requestId\": \"req_shared\" }"
+    },
+    {
+      "name": "non object result is unchanged",
+      "actorUserId": "usr_alice",
+      "requestId": "req_shared",
+      "result": "[1,2,3]",
+      "restored": "[1,2,3]"
+    },
+    {
+      "name": "non string request id is unchanged",
+      "actorUserId": "usr_alice",
+      "requestId": "req_shared",
+      "result": "{\"requestId\":42}",
+      "restored": "{\"requestId\":42}"
+    }
+  ],
+  "goJson": [
+    {
+      "name": "map keys are sorted recursively",
+      "value": {
+        "z": 1,
+        "a": true,
+        "nested": {
+          "b": null,
+          "a": "值"
+        }
+      },
+      "json": "{\"a\":true,\"nested\":{\"a\":\"值\",\"b\":null},\"z\":1}"
+    },
+    {
+      "name": "HTML characters and JavaScript line separators are escaped",
+      "value": {
+        "text": "<tag>&\u2028\u2029"
+      },
+      "json": "{\"text\":\"\\u003ctag\\u003e\\u0026\\u2028\\u2029\"}"
+    },
+    {
+      "name": "standard escapes preserve Unicode",
+      "value": {
+        "text": "quote\" backslash\\ line\n tab\t emoji 😀"
+      },
+      "json": "{\"text\":\"quote\\\" backslash\\\\ line\\n tab\\t emoji 😀\"}"
+    },
+    {
+      "name": "arrays retain null and primitive values",
+      "value": {
+        "items": [null, 1, false, "中文"]
+      },
+      "json": "{\"items\":[null,1,false,\"中文\"]}"
+    }
+  ]
+}

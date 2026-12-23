@@ -2740,7 +2740,7 @@ paths:
       security:
         - mobileBearer: []
       parameters:
-        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^att_[A-Za-z0-9_-]{8,64}$"}}
+        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^at[ut]_[A-Za-z0-9_-]{8,64}$"}}
       responses:
         "200":
           description: Attachment bytes.
@@ -2809,7 +2809,7 @@ paths:
       security:
         - mobileBearer: []
       parameters:
-        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^att_[A-Za-z0-9_-]{8,64}$"}}
+        - {name: attachmentId, in: path, required: true, schema: {type: string, pattern: "^at[ut]_[A-Za-z0-9_-]{8,64}$"}}
       responses:
         "200":
           description: PDF preview bytes.

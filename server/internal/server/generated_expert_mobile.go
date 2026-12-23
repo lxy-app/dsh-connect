@@ -27,11 +27,11 @@ func validGeneratedExpertRef(ref protocol.MobileGeneratedExpertRef) bool {
 // parseMobileGeneratedExpert keeps omitted (ordinary prompt) distinct from an
 // explicit null or malformed object, which must never silently become ordinary.
 func parseMobileGeneratedExpert(raw json.RawMessage) (*protocol.MobileGeneratedExpertRef, *protocol.Error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
 	if string(bytes.TrimSpace(raw)) == "null" {
 		return nil, errorPtr(protocol.NewError(protocol.CodeInvalidRequest, "expert must be an object", false))
+	}
+	if len(raw) == 0 {
+		return nil, nil
 	}
 	var ref protocol.MobileGeneratedExpertRef
 	if commandError := decodeRawJSON(raw, &ref); commandError != nil {

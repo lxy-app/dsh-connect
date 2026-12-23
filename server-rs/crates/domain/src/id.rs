@@ -55,6 +55,8 @@ define_id!(UserId, "user");
 define_id!(DeviceId, "device");
 define_id!(RequestId, "request");
 define_id!(WorkspaceId, "workspace");
+define_id!(SessionId, "session");
+define_id!(MobileDeviceId, "mobile device");
 
 #[cfg(test)]
 mod tests {

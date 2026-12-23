@@ -165,6 +165,8 @@ npm run test:e2e
 - `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试；其中 Host DTO 合约测试按 `devDependencies` 里的 `@deepseek-ai/dsh-api-session-controller@0.3.0-rc.1` 与 `@deepseek-ai/dsh-api-settings-controller@0.3.0-rc.1` 类型编译。
 - `npm run test:e2e`：执行类型检查后，构建并启动真实 Go Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server 和状态。
 
+默认仍构建 Go Server。需要验证其他预编译实现时，设置 `DSH_CONNECT_E2E_SERVER_BINARY` 为绝对路径（或相对仓库根目录的路径）；测试会跳过 `go build`，但以相同环境变量启动该二进制，并保留全部 HTTP/WSS/Connector 断言。该入口只负责可替换启动，不代表实现自动兼容：当前 `server-rs` 健康检查骨架尚未实现业务协议，不能通过此 E2E。Rust 后续只运行 PostgreSQL 18 路径，Go 默认路径仍同时覆盖 PostgreSQL/SQLite。
+
 E2E 是协议与跨语言集成验证，**不是实际 DSH 生命周期或真实 Agent 执行验收**。实际 DSH smoke path 应为：
 
 ```text

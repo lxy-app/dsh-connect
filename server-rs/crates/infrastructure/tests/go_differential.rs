@@ -1,0 +1,1730 @@
+use std::{
+    env,
+    net::TcpListener as StdTcpListener,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use dsh_connect_app::device_token_hash;
+use dsh_connect_infrastructure::postgres::PgDatabase;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use sqlx::postgres::PgConnectOptions;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+mod support;
+use support::{TestDatabase, configured_postgres};
+
+type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+#[tokio::test]
+async fn go_rust_black_box_differential_and_go_rollback() {
+    let Some(base) = configured_postgres() else {
+        return;
+    };
+    let go_binary = env::var("DSH_CONNECT_GO_SERVER_BINARY").ok();
+    let rust_binary = env::var("DSH_CONNECT_RUST_SERVER_BINARY").ok();
+    let (Some(go_binary), Some(rust_binary)) = (go_binary, rust_binary) else {
+        if env::var("DSH_CONNECT_REQUIRE_DIFFERENTIAL").as_deref() == Ok("1") {
+            panic!("Go/Rust differential requires both Server binaries");
+        }
+        eprintln!("Go/Rust differential skipped; set both Server binary paths");
+        return;
+    };
+    let go_db = prepare_database(&base).await;
+    let rust_db = prepare_database(&base).await;
+    let mut go = ServerProcess::start(&go_db, &go_binary, false).await;
+    let mut rust = ServerProcess::start(&rust_db, &rust_binary, true).await;
+    let http = reqwest::Client::new();
+    let go_login = login(&http, &go.url).await;
+    let rust_login = login(&http, &rust.url).await;
+    assert_eq!(go_login["user"], rust_login["user"]);
+    let go_access = go_login["accessToken"]
+        .as_str()
+        .expect("Go access")
+        .to_owned();
+    let rust_access = rust_login["accessToken"]
+        .as_str()
+        .expect("Rust access")
+        .to_owned();
+    let rust_refresh = rust_login["refreshToken"]
+        .as_str()
+        .expect("Rust refresh")
+        .to_owned();
+    let mut go_connector = connector(&go.url).await;
+    let mut rust_connector = connector(&rust.url).await;
+    let go_upload = upload_png(&http, &go.url, &go_access).await;
+    let rust_upload = upload_png(&http, &rust.url, &rust_access).await;
+    assert_eq!(go_upload["kind"], "image");
+    assert_eq!(rust_upload["kind"], "image");
+    assert_eq!(go_upload["mime"], rust_upload["mime"]);
+    assert_eq!(go_upload["bytes"], rust_upload["bytes"]);
+    let go_attachment = go_upload["attachmentId"].as_str().expect("Go attachment");
+    let rust_attachment = rust_upload["attachmentId"]
+        .as_str()
+        .expect("Rust attachment");
+    for (base, access, attachment) in [
+        (&go.url, &go_access, go_attachment),
+        (&rust.url, &rust_access, rust_attachment),
+    ] {
+        let mobile = http
+            .get(format!("{base}/v1/mobile/attachments/{attachment}"))
+            .bearer_auth(access)
+            .send()
+            .await
+            .expect("Mobile attachment download");
+        assert_eq!(mobile.status(), 200);
+        assert_eq!(mobile.bytes().await.expect("Mobile bytes"), PNG_BYTES);
+        let connector = http
+            .get(format!("{base}/v1/connector/uploads/{attachment}"))
+            .bearer_auth("dct-diff")
+            .send()
+            .await
+            .expect("Connector attachment download");
+        assert_eq!(connector.status(), 200);
+        assert_eq!(connector.bytes().await.expect("Connector bytes"), PNG_BYTES);
+    }
+    let mut go_attached = prompt_body("req-attached");
+    go_attached["text"] = Value::String(String::new());
+    go_attached["attachments"] = json!([{"attachmentId": go_attachment}]);
+    let mut rust_attached = prompt_body("req-attached");
+    rust_attached["text"] = Value::String(String::new());
+    rust_attached["attachments"] = json!([{"attachmentId": rust_attachment}]);
+    let go_prompt = spawn_prompt(&http, &go.url, &go_access, &go_attached);
+    let rust_prompt = spawn_prompt(&http, &rust.url, &rust_access, &rust_attached);
+    let mut go_command = next_json(&mut go_connector).await;
+    let mut rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command["params"]["content"][0]["type"], "image");
+    assert_eq!(rust_command["params"]["content"][0]["type"], "image");
+    go_command["params"]["content"][0]["attachmentId"] = Value::String("normalized".to_owned());
+    rust_command["params"]["content"][0]["attachmentId"] = Value::String("normalized".to_owned());
+    assert_eq!(go_command, rust_command);
+    respond_prompt(&mut go_connector, &go_command).await;
+    respond_prompt(&mut rust_connector, &rust_command).await;
+    assert_eq!(
+        go_prompt
+            .await
+            .expect("Go attached task")
+            .expect("Go attached")
+            .status(),
+        rust_prompt
+            .await
+            .expect("Rust attached task")
+            .expect("Rust attached")
+            .status()
+    );
+    for (base, access, attachment) in [
+        (&go.url, &go_access, go_attachment),
+        (&rust.url, &rust_access, rust_attachment),
+    ] {
+        let mut wrong = prompt_body("req-wrong-session");
+        wrong["attachments"] = json!([{"attachmentId": attachment}]);
+        let response = http
+            .post(format!("{base}/v1/mobile/sessions/ses-other/prompt"))
+            .bearer_auth(access)
+            .json(&wrong)
+            .send()
+            .await
+            .expect("wrong session attachment");
+        assert_eq!(response.status(), 403);
+    }
+    let body = prompt_body("req-diff");
+
+    let go_prompt = spawn_prompt(&http, &go.url, &go_access, &body);
+    let rust_prompt = spawn_prompt(&http, &rust.url, &rust_access, &body);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "Connector command frames differ");
+    respond_prompt(&mut go_connector, &go_command).await;
+    respond_prompt(&mut rust_connector, &rust_command).await;
+    let go_response = go_prompt.await.expect("Go prompt task").expect("Go prompt");
+    let rust_response = rust_prompt
+        .await
+        .expect("Rust prompt task")
+        .expect("Rust prompt");
+    assert_eq!(go_response.status(), rust_response.status());
+    let expected = normalized_body(go_response.bytes().await.expect("Go body"));
+    assert_eq!(
+        normalized_body(rust_response.bytes().await.expect("Rust body")),
+        expected
+    );
+    assert_eq!(
+        expected,
+        br#"{"requestId":"req-diff","status":"accepted"}"#[..]
+    );
+
+    let go_replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/prompt", go.url))
+        .bearer_auth(&go_access)
+        .json(&body)
+        .send()
+        .await
+        .expect("Go replay")
+        .bytes()
+        .await
+        .expect("Go replay body");
+    let rust_replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/prompt", rust.url))
+        .bearer_auth(&rust_access)
+        .json(&body)
+        .send()
+        .await
+        .expect("Rust replay")
+        .bytes()
+        .await
+        .expect("Rust replay body");
+    assert_eq!(normalized_body(go_replay), normalized_body(rust_replay));
+
+    let mut strict = prompt_body("req-strict");
+    strict["shell"] = Value::String("not-allowed".to_owned());
+    let go_strict = strict_error(&http, &go.url, &go_access, &strict).await;
+    let rust_strict = strict_error(&http, &rust.url, &rust_access, &strict).await;
+    assert_eq!(go_strict, rust_strict, "strict JSON errors differ");
+
+    let go_list = spawn_get(
+        &http,
+        &go.url,
+        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
+        &go_access,
+    );
+    let rust_list = spawn_get(
+        &http,
+        &rust.url,
+        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
+        &rust_access,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.list");
+    let list_result = json!({
+        "sessions": [{
+            "sessionId": "ses-1",
+            "title": "Differential",
+            "workspaceId": "ws-1",
+            "status": "active",
+            "updatedAt": "2026-01-01T00:00:00Z"
+        }]
+    });
+    respond_result(&mut go_connector, &go_command, list_result.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, list_result).await;
+    let go_list = response_json(go_list.await.expect("Go list task").expect("Go list")).await;
+    let rust_list =
+        response_json(rust_list.await.expect("Rust list task").expect("Rust list")).await;
+    assert_eq!(
+        go_list["sessions"][0]["sessionId"],
+        rust_list["sessions"][0]["sessionId"]
+    );
+    assert_eq!(
+        go_list["sessions"][0]["title"],
+        rust_list["sessions"][0]["title"]
+    );
+    assert_eq!(
+        go_list["sessions"][0]["deviceName"],
+        rust_list["sessions"][0]["deviceName"]
+    );
+    assert_eq!(
+        go_list["sessions"][0]["workspaceName"],
+        rust_list["sessions"][0]["workspaceName"]
+    );
+    assert_eq!(
+        go_list["sessions"][0]["scopes"],
+        rust_list["sessions"][0]["scopes"]
+    );
+    assert_eq!(go_list["warnings"], rust_list["warnings"]);
+
+    let go_warning = spawn_get(
+        &http,
+        &go.url,
+        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
+        &go_access,
+    );
+    let rust_warning = spawn_get(
+        &http,
+        &rust.url,
+        "/v1/mobile/sessions?deviceId=dev-diff&workspaceId=ws-1",
+        &rust_access,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    respond_error(
+        &mut go_connector,
+        &go_command,
+        "device_offline",
+        "device is offline",
+        json!({"submitted": false}),
+    )
+    .await;
+    respond_error(
+        &mut rust_connector,
+        &rust_command,
+        "device_offline",
+        "device is offline",
+        json!({"submitted": false}),
+    )
+    .await;
+    let go_warning = response_json(
+        go_warning
+            .await
+            .expect("Go warning task")
+            .expect("Go warning"),
+    )
+    .await;
+    let rust_warning = response_json(
+        rust_warning
+            .await
+            .expect("Rust warning task")
+            .expect("Rust warning"),
+    )
+    .await;
+    assert_eq!(go_warning, rust_warning, "list warnings differ");
+
+    let transcript_path = "/v1/mobile/sessions/ses-1/messages?deviceId=dev-diff&workspaceId=ws-1&cursor=cursor-1&limit=5";
+    let go_transcript = spawn_get(&http, &go.url, transcript_path, &go_access);
+    let rust_transcript = spawn_get(&http, &rust.url, transcript_path, &rust_access);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.transcript");
+    assert_eq!(go_command["params"]["limit"], 5);
+    assert_eq!(go_command["params"]["cursor"], "cursor-1");
+    let transcript = json!({
+        "messages": [{
+            "id": "msg-real",
+            "idPersistent": true,
+            "seq": 1,
+            "role": "user",
+            "text": "hello",
+            "occurredAt": "2026-01-01T00:00:00.000Z",
+            "attachments": [],
+            "turn": 0,
+            "desktopOnly": "discard"
+        }],
+        "hasMore": false,
+        "nextCursor": "cursor-next",
+        "active": false,
+        "turnEndSeq": 7,
+        "truncated": null
+    });
+    let mut go_result = transcript.clone();
+    go_result["messages"][0]["attachments"] = json!([{
+        "attachmentId": go_attachment,
+        "kind": "image",
+        "name": "pixel.png",
+        "mime": "image/png",
+        "bytes": 8,
+        "source": "upload",
+        "state": "fetching"
+    }]);
+    let mut rust_result = transcript;
+    rust_result["messages"][0]["attachments"] = json!([{
+        "attachmentId": rust_attachment,
+        "kind": "image",
+        "name": "pixel.png",
+        "mime": "image/png",
+        "bytes": 8,
+        "source": "upload",
+        "state": "fetching"
+    }]);
+    respond_result(&mut go_connector, &go_command, go_result).await;
+    respond_result(&mut rust_connector, &rust_command, rust_result).await;
+    let mut go_transcript = response_json(
+        go_transcript
+            .await
+            .expect("Go transcript task")
+            .expect("Go transcript"),
+    )
+    .await;
+    let mut rust_transcript = response_json(
+        rust_transcript
+            .await
+            .expect("Rust transcript task")
+            .expect("Rust transcript"),
+    )
+    .await;
+    assert_eq!(
+        go_transcript["messages"][0]["attachments"][0]["state"],
+        "ready"
+    );
+    assert_eq!(
+        rust_transcript["messages"][0]["attachments"][0]["state"],
+        "ready"
+    );
+    assert!(
+        !go_transcript["messages"][0]["attachments"][0]["sha256"]
+            .as_str()
+            .expect("sha")
+            .is_empty()
+    );
+    go_transcript["messages"][0]["attachments"][0]["attachmentId"] =
+        Value::String("normalized".to_owned());
+    rust_transcript["messages"][0]["attachments"][0]["attachmentId"] =
+        Value::String("normalized".to_owned());
+    assert_eq!(
+        go_transcript, rust_transcript,
+        "transcript responses differ"
+    );
+
+    let go_timeout = spawn_get(&http, &go.url, transcript_path, &go_access);
+    let rust_timeout = spawn_get(&http, &rust.url, transcript_path, &rust_access);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    respond_error(
+        &mut go_connector,
+        &go_command,
+        "command_timeout",
+        "command timed out",
+        json!({"submitted": true}),
+    )
+    .await;
+    respond_error(
+        &mut rust_connector,
+        &rust_command,
+        "command_timeout",
+        "command timed out",
+        json!({"submitted": true}),
+    )
+    .await;
+    let go_timeout = go_timeout
+        .await
+        .expect("Go timeout task")
+        .expect("Go timeout");
+    let rust_timeout = rust_timeout
+        .await
+        .expect("Rust timeout task")
+        .expect("Rust timeout");
+    assert_eq!(go_timeout.status(), 504);
+    assert_eq!(rust_timeout.status(), 504);
+    let go_timeout: Value = go_timeout.json().await.expect("Go timeout JSON");
+    let rust_timeout: Value = rust_timeout.json().await.expect("Rust timeout JSON");
+    assert_eq!(go_timeout, rust_timeout, "timeout error details differ");
+
+    let debug_http = http.clone();
+    let debug_url = format!(
+        "{}/v1/debug/sessions?deviceId=dev-diff&workspaceId=ws-1",
+        rust.url
+    );
+    let debug = tokio::spawn(async move {
+        debug_http
+            .get(debug_url)
+            .bearer_auth("differential-only")
+            .send()
+            .await
+    });
+    let debug_command = next_json(&mut rust_connector).await;
+    assert_eq!(debug_command["method"], "session.list");
+    respond_result(&mut rust_connector, &debug_command, json!({"sessions": []})).await;
+    let debug = response_json(debug.await.expect("debug task").expect("debug list")).await;
+    assert_eq!(debug["sessions"], json!([]));
+
+    let go_catalog = spawn_get(
+        &http,
+        &go.url,
+        "/v1/mobile/workspaces/ws-1/model?deviceId=dev-diff",
+        &go_access,
+    );
+    let rust_catalog = spawn_get(
+        &http,
+        &rust.url,
+        "/v1/mobile/workspaces/ws-1/model?deviceId=dev-diff",
+        &rust_access,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.model.catalog");
+    let new_catalog = json!({
+        "deviceId": "dev-diff",
+        "workspaceId": "ws-1",
+        "default": {"provider":"deepseek","model":"deepseek-chat"},
+        "effective": {"provider":"deepseek","model":"deepseek-chat"},
+        "routableProviders": ["deepseek"],
+        "groups": [{"id":"deepseek","name":"DeepSeek","models":[{"id":"deepseek-chat","name":"Chat","reasoning":{"efforts":[]}}]}],
+        "failures": [],
+        "projectionKind": "new-session"
+    });
+    respond_result(&mut go_connector, &go_command, new_catalog.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, new_catalog).await;
+    let go_catalog = response_json(
+        go_catalog
+            .await
+            .expect("Go catalog task")
+            .expect("Go catalog"),
+    )
+    .await;
+    let rust_catalog = response_json(
+        rust_catalog
+            .await
+            .expect("Rust catalog task")
+            .expect("Rust catalog"),
+    )
+    .await;
+    assert_eq!(go_catalog, rust_catalog, "new-session catalogs differ");
+
+    let catalog_path = "/v1/mobile/sessions/ses-1/model?deviceId=dev-diff&workspaceId=ws-1";
+    let go_catalog = spawn_get(&http, &go.url, catalog_path, &go_access);
+    let rust_catalog = spawn_get(&http, &rust.url, catalog_path, &rust_access);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.model.catalog");
+    let session_catalog = json!({
+        "sessionId": "ses-1",
+        "deviceId": "dev-diff",
+        "workspaceId": "ws-1",
+        "default": {"provider":"deepseek","model":"deepseek-chat"},
+        "lastUsed": {"provider":"deepseek","model":"deepseek-chat"},
+        "next": {"provider":"deepseek","model":"deepseek-reasoner","reasoningEffort":"high"},
+        "effective": {"provider":"deepseek","model":"deepseek-reasoner","reasoningEffort":"high"},
+        "routableProviders": ["deepseek"],
+        "groups": [],
+        "failures": [],
+        "projectionKind": "sequenced"
+    });
+    respond_result(&mut go_connector, &go_command, session_catalog.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, session_catalog).await;
+    let go_catalog = response_json(
+        go_catalog
+            .await
+            .expect("Go session catalog task")
+            .expect("Go session catalog"),
+    )
+    .await;
+    let rust_catalog = response_json(
+        rust_catalog
+            .await
+            .expect("Rust session catalog task")
+            .expect("Rust session catalog"),
+    )
+    .await;
+    assert_eq!(go_catalog, rust_catalog, "session catalogs differ");
+
+    let select_body = json!({
+        "requestId": "req-model",
+        "deviceId": "dev-diff",
+        "workspaceId": "ws-1",
+        "provider": "deepseek",
+        "model": "deepseek-reasoner",
+        "reasoningEffort": "high",
+        "timeoutMs": 2000
+    });
+    let go_select = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/mobile/sessions/ses-1/model",
+        &go_access,
+        &select_body,
+    );
+    let rust_select = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/mobile/sessions/ses-1/model",
+        &rust_access,
+        &select_body,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "model.select commands differ");
+    let go_selected_result = json!({
+        "sessionId": "ses-1",
+        "requestId": go_command["requestId"],
+        "selected": {"provider":"deepseek","model":"deepseek-reasoner","reasoningEffort":"high"}
+    });
+    let rust_selected_result = json!({
+        "sessionId": "ses-1",
+        "requestId": rust_command["requestId"],
+        "selected": {"provider":"deepseek","model":"deepseek-reasoner","reasoningEffort":"high"}
+    });
+    respond_result(&mut go_connector, &go_command, go_selected_result).await;
+    respond_result(&mut rust_connector, &rust_command, rust_selected_result).await;
+    let go_selected =
+        response_json(go_select.await.expect("Go select task").expect("Go select")).await;
+    let rust_selected = response_json(
+        rust_select
+            .await
+            .expect("Rust select task")
+            .expect("Rust select"),
+    )
+    .await;
+    assert_eq!(go_selected, rust_selected, "model.select responses differ");
+    assert_eq!(go_selected["requestId"], "req-model");
+    let go_replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/model", go.url))
+        .bearer_auth(&go_access)
+        .json(&select_body)
+        .send()
+        .await
+        .expect("Go model replay");
+    let rust_replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/model", rust.url))
+        .bearer_auth(&rust_access)
+        .json(&select_body)
+        .send()
+        .await
+        .expect("Rust model replay");
+    let go_replay = response_json(go_replay).await;
+    let rust_replay = response_json(rust_replay).await;
+    assert_eq!(go_replay, rust_replay);
+    assert_no_frame(&mut go_connector).await;
+    assert_no_frame(&mut rust_connector).await;
+
+    let mut conflict_body = select_body.clone();
+    conflict_body["model"] = Value::String("different-model".to_owned());
+    let go_conflict = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/model", go.url))
+        .bearer_auth(&go_access)
+        .json(&conflict_body)
+        .send()
+        .await
+        .expect("Go model conflict");
+    let rust_conflict = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/model", rust.url))
+        .bearer_auth(&rust_access)
+        .json(&conflict_body)
+        .send()
+        .await
+        .expect("Rust model conflict");
+    assert_eq!(go_conflict.status(), 409);
+    assert_eq!(rust_conflict.status(), 409);
+    let go_conflict: Value = go_conflict.json().await.expect("Go conflict JSON");
+    let rust_conflict: Value = rust_conflict.json().await.expect("Rust conflict JSON");
+    assert_eq!(go_conflict, rust_conflict);
+    assert_eq!(go_conflict["error"]["code"], "idempotency_conflict");
+
+    let mut zero_body = select_body.clone();
+    zero_body["requestId"] = Value::String("req-model-zero".to_owned());
+    zero_body["timeoutMs"] = Value::from(0);
+    let go_zero = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/mobile/sessions/ses-1/model",
+        &go_access,
+        &zero_body,
+    );
+    let rust_zero = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/mobile/sessions/ses-1/model",
+        &rust_access,
+        &zero_body,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command["timeoutMs"], 15_000);
+    assert_eq!(go_command, rust_command);
+    respond_result(
+        &mut go_connector,
+        &go_command,
+        json!({"sessionId":"ses-1","requestId":go_command["requestId"],"selected":{"provider":"deepseek","model":"deepseek-reasoner","reasoningEffort":"high"}}),
+    )
+    .await;
+    respond_result(
+        &mut rust_connector,
+        &rust_command,
+        json!({"sessionId":"ses-1","requestId":rust_command["requestId"],"selected":{"provider":"deepseek","model":"deepseek-reasoner","reasoningEffort":"high"}}),
+    )
+    .await;
+    let go_zero = go_zero
+        .await
+        .expect("Go zero task")
+        .expect("Go zero timeout");
+    let rust_zero = rust_zero
+        .await
+        .expect("Rust zero task")
+        .expect("Rust zero timeout");
+    assert_eq!(go_zero.status(), 200);
+    assert_eq!(rust_zero.status(), 200);
+
+    let mut unavailable_body = select_body.clone();
+    unavailable_body["requestId"] = Value::String("req-model-unavailable".to_owned());
+    let go_unavailable = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/mobile/sessions/ses-1/model",
+        &go_access,
+        &unavailable_body,
+    );
+    let rust_unavailable = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/mobile/sessions/ses-1/model",
+        &rust_access,
+        &unavailable_body,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    respond_error(
+        &mut go_connector,
+        &go_command,
+        "model_unavailable",
+        "model is unavailable",
+        json!({}),
+    )
+    .await;
+    respond_error(
+        &mut rust_connector,
+        &rust_command,
+        "model_unavailable",
+        "model is unavailable",
+        json!({}),
+    )
+    .await;
+    let go_unavailable = go_unavailable
+        .await
+        .expect("Go unavailable task")
+        .expect("Go unavailable");
+    let rust_unavailable = rust_unavailable
+        .await
+        .expect("Rust unavailable task")
+        .expect("Rust unavailable");
+    assert_eq!(go_unavailable.status(), 409);
+    assert_eq!(rust_unavailable.status(), 409);
+    let go_unavailable: Value = go_unavailable.json().await.expect("Go unavailable JSON");
+    let rust_unavailable: Value = rust_unavailable
+        .json()
+        .await
+        .expect("Rust unavailable JSON");
+    assert_eq!(go_unavailable, rust_unavailable);
+
+    let go_experts = spawn_get(
+        &http,
+        &go.url,
+        "/v1/mobile/devices/dev-diff/generated-experts?workspaceId=ws-1",
+        &go_access,
+    );
+    let rust_experts = spawn_get(
+        &http,
+        &rust.url,
+        "/v1/mobile/devices/dev-diff/generated-experts?workspaceId=ws-1",
+        &rust_access,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "expert.generated.list");
+    let revision = "a".repeat(64);
+    let experts = json!({
+        "experts": [{
+            "name": "reviewer",
+            "displayName": "Reviewer",
+            "description": "Reviews changes",
+            "profession": "Engineer",
+            "revision": revision,
+            "command": "/dshc-expert-reviewer-aaaaaaaaaaaa"
+        }],
+        "unavailableCount": 1
+    });
+    respond_result(&mut go_connector, &go_command, experts.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, experts).await;
+    let go_experts = response_json(
+        go_experts
+            .await
+            .expect("Go experts task")
+            .expect("Go experts"),
+    )
+    .await;
+    let rust_experts = response_json(
+        rust_experts
+            .await
+            .expect("Rust experts task")
+            .expect("Rust experts"),
+    )
+    .await;
+    assert_eq!(go_experts, rust_experts);
+
+    let mut expert_body = prompt_body("req-expert");
+    expert_body["expert"] = json!({"name":"reviewer","revision":revision});
+    let go_expert = spawn_prompt(&http, &go.url, &go_access, &expert_body);
+    let rust_expert = spawn_prompt(&http, &rust.url, &rust_access, &expert_body);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command);
+    assert_eq!(go_command["method"], "session.generated-expert.prompt");
+    assert_eq!(go_command["params"]["expert"]["name"], "reviewer");
+    assert_eq!(go_command["params"]["workspaceId"], "ws-1");
+    respond_prompt(&mut go_connector, &go_command).await;
+    respond_prompt(&mut rust_connector, &rust_command).await;
+    let go_expert_response = go_expert.await.expect("Go expert task").expect("Go expert");
+    let rust_expert_response = rust_expert
+        .await
+        .expect("Rust expert task")
+        .expect("Rust expert");
+    assert_eq!(go_expert_response.status(), rust_expert_response.status());
+    let go_expert_replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/prompt", go.url))
+        .bearer_auth(&go_access)
+        .json(&expert_body)
+        .send()
+        .await
+        .expect("Go expert replay");
+    let rust_expert_replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/prompt", rust.url))
+        .bearer_auth(&rust_access)
+        .json(&expert_body)
+        .send()
+        .await
+        .expect("Rust expert replay");
+    assert_eq!(go_expert_replay.status(), rust_expert_replay.status());
+    assert_no_frame(&mut go_connector).await;
+    assert_no_frame(&mut rust_connector).await;
+
+    let mut expert_conflict = expert_body.clone();
+    expert_conflict["expert"]["revision"] = Value::String("b".repeat(64));
+    let go_conflict = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/prompt", go.url))
+        .bearer_auth(&go_access)
+        .json(&expert_conflict)
+        .send()
+        .await
+        .expect("Go expert conflict");
+    let rust_conflict = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/prompt", rust.url))
+        .bearer_auth(&rust_access)
+        .json(&expert_conflict)
+        .send()
+        .await
+        .expect("Rust expert conflict");
+    assert_eq!(go_conflict.status(), 409);
+    assert_eq!(rust_conflict.status(), 409);
+    let go_conflict: Value = go_conflict.json().await.expect("Go conflict JSON");
+    let rust_conflict: Value = rust_conflict.json().await.expect("Rust conflict JSON");
+    assert_eq!(go_conflict, rust_conflict);
+
+    let mut null_expert = prompt_body("req-null-expert");
+    null_expert["expert"] = Value::Null;
+    for (base, access) in [(&go.url, &go_access), (&rust.url, &rust_access)] {
+        let response = http
+            .post(format!("{base}/v1/mobile/sessions/ses-1/prompt"))
+            .bearer_auth(access)
+            .json(&null_expert)
+            .send()
+            .await
+            .expect("null expert");
+        assert_eq!(response.status(), 400);
+    }
+
+    let mut unsupported = expert_body.clone();
+    unsupported["requestId"] = Value::String("req-expert-unsupported".to_owned());
+    let go_unsupported = spawn_prompt(&http, &go.url, &go_access, &unsupported);
+    let rust_unsupported = spawn_prompt(&http, &rust.url, &rust_access, &unsupported);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    respond_error(
+        &mut go_connector,
+        &go_command,
+        "method_not_found",
+        "method not found",
+        json!({}),
+    )
+    .await;
+    respond_error(
+        &mut rust_connector,
+        &rust_command,
+        "method_not_found",
+        "method not found",
+        json!({}),
+    )
+    .await;
+    let go_unsupported = go_unsupported
+        .await
+        .expect("Go unsupported task")
+        .expect("Go unsupported");
+    let rust_unsupported = rust_unsupported
+        .await
+        .expect("Rust unsupported task")
+        .expect("Rust unsupported");
+    assert_eq!(go_unsupported.status(), 502);
+    assert_eq!(rust_unsupported.status(), 502);
+    let go_unsupported: Value = go_unsupported.json().await.expect("Go unsupported JSON");
+    let rust_unsupported: Value = rust_unsupported
+        .json()
+        .await
+        .expect("Rust unsupported JSON");
+    assert_eq!(go_unsupported, rust_unsupported);
+    assert_eq!(go_unsupported["error"]["code"], "method_not_supported");
+
+    let mut changed = expert_body.clone();
+    changed["requestId"] = Value::String("req-expert-changed".to_owned());
+    let go_changed = spawn_prompt(&http, &go.url, &go_access, &changed);
+    let rust_changed = spawn_prompt(&http, &rust.url, &rust_access, &changed);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    respond_error(
+        &mut go_connector,
+        &go_command,
+        "expert_changed",
+        "expert changed",
+        json!({}),
+    )
+    .await;
+    respond_error(
+        &mut rust_connector,
+        &rust_command,
+        "expert_changed",
+        "expert changed",
+        json!({}),
+    )
+    .await;
+    let go_changed = go_changed
+        .await
+        .expect("Go changed task")
+        .expect("Go changed");
+    let rust_changed = rust_changed
+        .await
+        .expect("Rust changed task")
+        .expect("Rust changed");
+    assert_eq!(go_changed.status(), 409);
+    assert_eq!(rust_changed.status(), 409);
+    let go_changed: Value = go_changed.json().await.expect("Go changed JSON");
+    let rust_changed: Value = rust_changed.json().await.expect("Rust changed JSON");
+    assert_eq!(go_changed, rust_changed);
+
+    for (code, status) in [("expert_unavailable", 409), ("permission_denied", 403)] {
+        let go_list = spawn_get(
+            &http,
+            &go.url,
+            "/v1/mobile/devices/dev-diff/generated-experts?workspaceId=ws-1",
+            &go_access,
+        );
+        let rust_list = spawn_get(
+            &http,
+            &rust.url,
+            "/v1/mobile/devices/dev-diff/generated-experts?workspaceId=ws-1",
+            &rust_access,
+        );
+        let go_command = next_json(&mut go_connector).await;
+        let rust_command = next_json(&mut rust_connector).await;
+        respond_error(
+            &mut go_connector,
+            &go_command,
+            code,
+            "expert read failed",
+            json!({}),
+        )
+        .await;
+        respond_error(
+            &mut rust_connector,
+            &rust_command,
+            code,
+            "expert read failed",
+            json!({}),
+        )
+        .await;
+        let go_list = go_list.await.expect("Go list task").expect("Go list");
+        let rust_list = rust_list.await.expect("Rust list task").expect("Rust list");
+        assert_eq!(go_list.status(), status);
+        assert_eq!(rust_list.status(), status);
+        let go_list: Value = go_list.json().await.expect("Go list JSON");
+        let rust_list: Value = rust_list.json().await.expect("Rust list JSON");
+        assert_eq!(go_list, rust_list);
+    }
+
+    let mut unknown_expert = prompt_body("req-unknown-expert");
+    unknown_expert["expert"] = json!({"name":"reviewer","revision":revision,"extra":true});
+    for (base, access) in [(&go.url, &go_access), (&rust.url, &rust_access)] {
+        let response = http
+            .post(format!("{base}/v1/mobile/sessions/ses-1/prompt"))
+            .bearer_auth(access)
+            .json(&unknown_expert)
+            .send()
+            .await
+            .expect("unknown expert field");
+        assert_eq!(response.status(), 400);
+    }
+
+    for base in [&go.url, &rust.url] {
+        let hidden = http
+            .get(format!(
+                "{base}/v1/mobile/sessions/ses-1/messages?deviceId=dev-diff&workspaceId=ws-hidden"
+            ))
+            .bearer_auth(if base == &go.url {
+                &go_access
+            } else {
+                &rust_access
+            })
+            .send()
+            .await
+            .expect("hidden workspace");
+        assert_eq!(hidden.status(), 403);
+        let invalid_limit = http
+            .get(format!("{base}/v1/mobile/sessions/ses-1/messages?deviceId=dev-diff&workspaceId=ws-1&limit=101"))
+            .bearer_auth(if base == &go.url { &go_access } else { &rust_access })
+            .send()
+            .await
+            .expect("invalid limit");
+        assert_eq!(invalid_limit.status(), 400);
+    }
+
+    let go_code = create_pairing_code(&http, &go.url).await;
+    let rust_code = create_pairing_code(&http, &rust.url).await;
+    let (go_pairing, go_challenge, go_complete) = pair_device(&go.url, &go_code, "req-pair").await;
+    let (rust_pairing, rust_challenge, rust_complete) =
+        pair_device(&rust.url, &rust_code, "req-pair").await;
+    for (challenge, complete) in [
+        (&go_challenge, &go_complete),
+        (&rust_challenge, &rust_complete),
+    ] {
+        assert_eq!(challenge["type"], "pair.challenge");
+        assert_eq!(challenge["requestId"], "req-pair");
+        assert!(
+            challenge["deviceId"]
+                .as_str()
+                .expect("device")
+                .starts_with("dev_")
+        );
+        assert!(
+            challenge["pairingToken"]
+                .as_str()
+                .expect("challenge")
+                .starts_with("dpt_")
+        );
+        assert_eq!(complete["type"], "pair.complete");
+        assert_eq!(complete["requestId"], "req-pair");
+        assert_eq!(complete["deviceId"], challenge["deviceId"]);
+        assert_eq!(complete["fingerprint"], challenge["fingerprint"]);
+        assert!(
+            complete["deviceToken"]
+                .as_str()
+                .expect("device token")
+                .starts_with("dct_")
+        );
+    }
+    reconnect_device(
+        &go.url,
+        go_complete["deviceToken"]
+            .as_str()
+            .expect("Go paired token"),
+    )
+    .await;
+    reconnect_device(
+        &rust.url,
+        rust_complete["deviceToken"]
+            .as_str()
+            .expect("Rust paired token"),
+    )
+    .await;
+    drop(go_pairing);
+    drop(rust_pairing);
+    let go_reuse = reuse_pairing_code(&go.url, &go_code).await;
+    let rust_reuse = reuse_pairing_code(&rust.url, &rust_code).await;
+    assert_eq!(go_reuse, rust_reuse, "pairing code reuse errors differ");
+    assert_eq!(go_reuse["error"]["code"], "pairing_code_used");
+
+    send_interaction(&mut go_connector, "int-approval").await;
+    send_interaction(&mut rust_connector, "int-approval").await;
+    let mut go_pending = wait_interactions(&http, &go.url, &go_access, 1).await;
+    let mut rust_pending = wait_interactions(&http, &rust.url, &rust_access, 1).await;
+    go_pending["interactions"][0]["expiresAt"] = Value::String("normalized".to_owned());
+    rust_pending["interactions"][0]["expiresAt"] = Value::String("normalized".to_owned());
+    assert_eq!(go_pending, rust_pending);
+    let decision = json!({"requestId":"req-interaction","decision":"allow-once","answers":[]});
+    let go_decision = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/mobile/interactions/int-approval/decision",
+        &go_access,
+        &decision,
+    );
+    let rust_decision = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/mobile/interactions/int-approval/decision",
+        &rust_access,
+        &decision,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command);
+    assert_eq!(go_command["method"], "interaction.respond");
+    send_interaction_resolved(&mut go_connector, "int-approval").await;
+    send_interaction_resolved(&mut rust_connector, "int-approval").await;
+    respond_result(
+        &mut go_connector,
+        &go_command,
+        json!({"accepted":true,"interactionId":"int-approval"}),
+    )
+    .await;
+    respond_result(
+        &mut rust_connector,
+        &rust_command,
+        json!({"accepted":true,"interactionId":"int-approval"}),
+    )
+    .await;
+    let go_decision = go_decision
+        .await
+        .expect("Go decision task")
+        .expect("Go decision");
+    let rust_decision = rust_decision
+        .await
+        .expect("Rust decision task")
+        .expect("Rust decision");
+    assert_eq!(go_decision.status(), rust_decision.status());
+    assert_eq!(go_decision.status(), 200);
+    assert_eq!(
+        normalized_body(go_decision.bytes().await.expect("Go decision body")),
+        normalized_body(rust_decision.bytes().await.expect("Rust decision body"))
+    );
+    let go_empty = wait_interactions(&http, &go.url, &go_access, 0).await;
+    let rust_empty = wait_interactions(&http, &rust.url, &rust_access, 0).await;
+    assert_eq!(go_empty, rust_empty);
+    let rust_replay = http
+        .post(format!(
+            "{}/v1/mobile/interactions/int-approval/decision",
+            rust.url
+        ))
+        .bearer_auth(&rust_access)
+        .json(&decision)
+        .send()
+        .await
+        .expect("Rust interaction replay");
+    let replay_status = rust_replay.status();
+    let replay_body = rust_replay.text().await.expect("replay error body");
+    assert_eq!(replay_status, 200, "{replay_body}");
+    assert_no_frame(&mut rust_connector).await;
+
+    send_interaction(&mut go_connector, "int-concurrent").await;
+    send_interaction(&mut rust_connector, "int-concurrent").await;
+    let _ = wait_interactions(&http, &go.url, &go_access, 1).await;
+    let _ = wait_interactions(&http, &rust.url, &rust_access, 1).await;
+    let first = json!({"requestId":"req-interaction-a","decision":"allow-once","answers":[],"timeoutMs":1000});
+    let second =
+        json!({"requestId":"req-interaction-b","decision":"reject","answers":[],"timeoutMs":1000});
+    let go_first = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/mobile/interactions/int-concurrent/decision",
+        &go_access,
+        &first,
+    );
+    let go_second = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/mobile/interactions/int-concurrent/decision",
+        &go_access,
+        &second,
+    );
+    let rust_first = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/mobile/interactions/int-concurrent/decision",
+        &rust_access,
+        &first,
+    );
+    let rust_second = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/mobile/interactions/int-concurrent/decision",
+        &rust_access,
+        &second,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    respond_result(
+        &mut go_connector,
+        &go_command,
+        json!({"accepted":true,"interactionId":"int-concurrent"}),
+    )
+    .await;
+    respond_result(
+        &mut rust_connector,
+        &rust_command,
+        json!({"accepted":true,"interactionId":"int-concurrent"}),
+    )
+    .await;
+    assert_no_frame(&mut go_connector).await;
+    assert_no_frame(&mut rust_connector).await;
+    let go_results = [
+        go_first.await.expect("Go first").expect("Go first"),
+        go_second.await.expect("Go second").expect("Go second"),
+    ];
+    let rust_results = [
+        rust_first.await.expect("Rust first").expect("Rust first"),
+        rust_second
+            .await
+            .expect("Rust second")
+            .expect("Rust second"),
+    ];
+    assert_eq!(
+        go_results
+            .iter()
+            .filter(|response| response.status() == 200)
+            .count(),
+        1
+    );
+    assert_eq!(
+        rust_results
+            .iter()
+            .filter(|response| response.status() == 200)
+            .count(),
+        1
+    );
+
+    send_interaction(&mut go_connector, "int-offline").await;
+    send_interaction(&mut rust_connector, "int-offline").await;
+    let _ = wait_interactions(&http, &go.url, &go_access, 1).await;
+    let _ = wait_interactions(&http, &rust.url, &rust_access, 1).await;
+    drop(go_connector);
+    drop(rust_connector);
+    let go_empty = wait_interactions(&http, &go.url, &go_access, 0).await;
+    let rust_empty = wait_interactions(&http, &rust.url, &rust_access, 0).await;
+    assert_eq!(go_empty, rust_empty);
+
+    rust.stop();
+    let mut rollback = ServerProcess::start(&rust_db, &go_binary, false).await;
+    let me = http
+        .get(format!("{}/v1/mobile/me", rollback.url))
+        .bearer_auth(&rust_access)
+        .send()
+        .await
+        .expect("Go accepts Rust access token");
+    assert_eq!(
+        me.status(),
+        200,
+        "Rust access token must survive Go rollback"
+    );
+    let replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/prompt", rollback.url))
+        .bearer_auth(&rust_access)
+        .json(&body)
+        .send()
+        .await
+        .expect("Go replays Rust idempotency");
+    assert_eq!(replay.status(), 200);
+    assert_eq!(
+        normalized_body(replay.bytes().await.expect("rollback replay body")),
+        expected
+    );
+    let model_replay = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/model", rollback.url))
+        .bearer_auth(&rust_access)
+        .json(&select_body)
+        .send()
+        .await
+        .expect("Go replays Rust model selection");
+    assert_eq!(model_replay.status(), 200);
+    let model_replay: Value = model_replay.json().await.expect("model replay JSON");
+    assert_eq!(model_replay["requestId"], "req-model");
+    let model_conflict = http
+        .post(format!("{}/v1/mobile/sessions/ses-1/model", rollback.url))
+        .bearer_auth(&rust_access)
+        .json(&conflict_body)
+        .send()
+        .await
+        .expect("Go detects Rust model hash conflict");
+    assert_eq!(model_conflict.status(), 409);
+    let refreshed = http
+        .post(format!("{}/v1/mobile/auth/refresh", rollback.url))
+        .json(&json!({"refreshToken": rust_refresh}))
+        .send()
+        .await
+        .expect("Go accepts Rust refresh token");
+    assert_eq!(refreshed.status(), 200);
+    let refreshed: Value = refreshed.json().await.expect("refresh JSON");
+    let logout = http
+        .post(format!("{}/v1/mobile/auth/logout", rollback.url))
+        .bearer_auth(refreshed["accessToken"].as_str().expect("new access"))
+        .send()
+        .await
+        .expect("Go logout after rollback");
+    assert_eq!(logout.status(), 204);
+    go.stop();
+    rollback.stop();
+    go_db.cleanup().await;
+    rust_db.cleanup().await;
+}
+
+async fn prepare_database(base: &PgConnectOptions) -> TestDatabase {
+    let test = TestDatabase::create(base).await;
+    let database = test.connect().await;
+    database.migrate().await.expect("baseline migration");
+    seed(&database).await;
+    database.close().await;
+    test
+}
+
+async fn seed(database: &PgDatabase) {
+    let password = bcrypt::hash("correct-password", bcrypt::DEFAULT_COST).expect("password");
+    sqlx::query(
+        "INSERT INTO users
+         (id,email,display_name,password_hash,role,status,created_at,updated_at)
+         VALUES ('usr-diff','diff@example.test','Diff',$1,'member','active',now(),now())",
+    )
+    .bind(password)
+    .execute(database.pool())
+    .await
+    .expect("user");
+    sqlx::query(
+        r#"INSERT INTO devices
+         (id,device_name,fingerprint,connector_version,owner_user_id,status,workspaces,scopes,
+          device_token_hash,created_at,updated_at)
+         VALUES ('dev-diff','Diff','fingerprint','0.3.3','usr-diff','offline',
+                 '[{"id":"ws-1","name":"Workspace","path":"/workspace"}]'::jsonb,
+                 '["read","prompt","approve","cancel"]'::jsonb,$1,now(),now())"#,
+    )
+    .bind(device_token_hash("dct-diff"))
+    .execute(database.pool())
+    .await
+    .expect("device");
+}
+
+struct ServerProcess {
+    child: Child,
+    url: String,
+}
+
+impl ServerProcess {
+    async fn start(test: &TestDatabase, binary: &str, rust: bool) -> Self {
+        let listener = StdTcpListener::bind("127.0.0.1:0").expect("reserve port");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        let mut command = Command::new(binary);
+        command
+            .env("DSH_CONNECT_BOOTSTRAP_TOKEN", "differential-only")
+            .env("DSH_CONNECT_ATTACHMENTS", "readwrite")
+            .env(
+                "DSH_CONNECT_ATTACHMENT_DIR",
+                std::env::temp_dir().join("dsh-connect-go-rust-differential-attachments"),
+            )
+            .env("DSH_CONNECT_DATABASE_URL", test.database_url())
+            .env("DSH_CONNECT_LISTEN_ADDR", address.to_string())
+            .env("DSH_CONNECT_SERVER_URL", format!("http://{address}"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if rust {
+            command
+                .env("DSH_CONNECT_RUST_ENABLE_API", "true")
+                .env("DSH_CONNECT_RUST_RUN_MIGRATIONS", "false");
+        }
+        let child = command.spawn().expect("spawn Server");
+        let mut process = Self {
+            child,
+            url: format!("http://{address}"),
+        };
+        process.wait_ready().await;
+        process
+    }
+
+    async fn wait_ready(&mut self) {
+        let client = reqwest::Client::new();
+        for _ in 0..80 {
+            if let Some(status) = self.child.try_wait().expect("Server status") {
+                panic!("Server exited before readiness: {status}");
+            }
+            if let Ok(response) = client
+                .get(format!("{}/v1/mobile/me", self.url))
+                .send()
+                .await
+                && response.status() == 401
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("Server did not become ready");
+    }
+
+    fn stop(&mut self) {
+        self.child.kill().expect("stop Server");
+        self.child.wait().expect("wait Server");
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+async fn login(http: &reqwest::Client, base: &str) -> Value {
+    let response = http
+        .post(format!("{base}/v1/mobile/auth/login"))
+        .json(&json!({
+            "email": "diff@example.test",
+            "password": "correct-password",
+            "deviceName": "Phone",
+            "platform": "ios",
+            "appVersion": "1.0.0"
+        }))
+        .send()
+        .await
+        .expect("login");
+    assert_eq!(response.status(), 200);
+    response.json().await.expect("login JSON")
+}
+
+async fn upload_png(http: &reqwest::Client, base: &str, access: &str) -> Value {
+    let response = http
+        .post(format!(
+            "{base}/v1/mobile/sessions/ses-1/attachments?deviceId=dev-diff&workspaceId=ws-1"
+        ))
+        .bearer_auth(access)
+        .header("X-DSH-Attachment-Name", "pixel.png")
+        .body(PNG_BYTES)
+        .send()
+        .await
+        .expect("attachment upload");
+    assert_eq!(response.status(), 201);
+    response.json().await.expect("upload JSON")
+}
+
+async fn connector(base: &str) -> Client {
+    let address = base.strip_prefix("http://").expect("HTTP URL");
+    let mut request = format!("ws://{address}/v1/connector/ws")
+        .into_client_request()
+        .expect("request");
+    request.headers_mut().insert(
+        "Authorization",
+        "Bearer dct-diff".parse().expect("authorization"),
+    );
+    connect_async(request).await.expect("Connector").0
+}
+
+fn prompt_body(request_id: &str) -> Value {
+    json!({
+        "requestId": request_id,
+        "deviceId": "dev-diff",
+        "workspaceId": "ws-1",
+        "mode": "queue",
+        "text": "continue",
+        "timeoutMs": 2000
+    })
+}
+
+async fn create_pairing_code(http: &reqwest::Client, base: &str) -> String {
+    let response = http
+        .post(format!("{base}/v1/pairing/desktop-codes"))
+        .bearer_auth("differential-only")
+        .send()
+        .await
+        .expect("create pairing code");
+    assert_eq!(response.status(), 201);
+    let response: Value = response.json().await.expect("code JSON");
+    response["code"].as_str().expect("code").to_owned()
+}
+
+async fn pair_device(base: &str, code: &str, request_id: &str) -> (Client, Value, Value) {
+    let address = base.strip_prefix("http://").expect("HTTP URL");
+    let (mut client, _) = connect_async(format!("ws://{address}/v1/connector/ws"))
+        .await
+        .expect("pairing connection");
+    client
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "pair.start",
+                "requestId": request_id,
+                "pairingCode": code,
+                "deviceName": "Differential Pair",
+                "connectorVersion": "0.3.3"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("pair.start");
+    let challenge = next_json(&mut client).await;
+    client
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "pair.authorize",
+                "requestId": request_id,
+                "pairingToken": challenge["pairingToken"],
+                "workspaces": [{"id":"ws-pair","name":"Pair","path":"/pair"}],
+                "scopes": ["read", "prompt"]
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("pair.authorize");
+    let complete = next_json(&mut client).await;
+    (client, challenge, complete)
+}
+
+async fn reconnect_device(base: &str, token: &str) {
+    let address = base.strip_prefix("http://").expect("HTTP URL");
+    let mut request = format!("ws://{address}/v1/connector/ws")
+        .into_client_request()
+        .expect("reconnect request");
+    request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {token}").parse().expect("authorization"),
+    );
+    let _ = connect_async(request)
+        .await
+        .expect("paired token reconnect");
+}
+
+async fn reuse_pairing_code(base: &str, code: &str) -> Value {
+    let address = base.strip_prefix("http://").expect("HTTP URL");
+    let (mut client, _) = connect_async(format!("ws://{address}/v1/connector/ws"))
+        .await
+        .expect("reuse connection");
+    client
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "pair.start",
+                "requestId": "req-reuse",
+                "pairingCode": code,
+                "deviceName": "Reuse",
+                "connectorVersion": "0.3.3"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("reuse pair.start");
+    next_json(&mut client).await
+}
+
+fn spawn_prompt(
+    http: &reqwest::Client,
+    base: &str,
+    access: &str,
+    body: &Value,
+) -> tokio::task::JoinHandle<Result<reqwest::Response, reqwest::Error>> {
+    let http = http.clone();
+    let url = format!("{base}/v1/mobile/sessions/ses-1/prompt");
+    let access = access.to_owned();
+    let body = body.clone();
+    tokio::spawn(async move { http.post(url).bearer_auth(access).json(&body).send().await })
+}
+
+fn spawn_get(
+    http: &reqwest::Client,
+    base: &str,
+    path: &str,
+    access: &str,
+) -> tokio::task::JoinHandle<Result<reqwest::Response, reqwest::Error>> {
+    let http = http.clone();
+    let url = format!("{base}{path}");
+    let access = access.to_owned();
+    tokio::spawn(async move { http.get(url).bearer_auth(access).send().await })
+}
+
+fn spawn_json_post(
+    http: &reqwest::Client,
+    base: &str,
+    path: &str,
+    access: &str,
+    body: &Value,
+) -> tokio::task::JoinHandle<Result<reqwest::Response, reqwest::Error>> {
+    let http = http.clone();
+    let url = format!("{base}{path}");
+    let access = access.to_owned();
+    let body = body.clone();
+    tokio::spawn(async move { http.post(url).bearer_auth(access).json(&body).send().await })
+}
+
+async fn assert_no_frame(client: &mut Client) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), client.next())
+            .await
+            .is_err(),
+        "unexpected duplicate Connector command"
+    );
+}
+
+async fn response_json(response: reqwest::Response) -> Value {
+    assert_eq!(response.status(), 200);
+    response.json().await.expect("response JSON")
+}
+
+fn assert_read_commands(go: &Value, rust: &Value, method: &str) {
+    assert_eq!(go["method"], method);
+    assert_eq!(go["method"], rust["method"]);
+    assert_eq!(go["params"], rust["params"]);
+    assert_eq!(go["timeoutMs"], rust["timeoutMs"]);
+}
+
+async fn respond_result(connector: &mut Client, command: &Value, result: Value) {
+    let wire = command["requestId"].as_str().expect("wire id");
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": wire,
+                "result": result,
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("read result");
+}
+
+async fn send_interaction(connector: &mut Client, interaction_id: &str) {
+    let today = OffsetDateTime::now_utc().date();
+    let created_at = today
+        .with_time(time::Time::MIDNIGHT)
+        .assume_utc()
+        .format(&Rfc3339)
+        .expect("createdAt");
+    let expires_at = today
+        .next_day()
+        .expect("next day")
+        .with_time(time::Time::MIDNIGHT)
+        .assume_utc()
+        .format(&Rfc3339)
+        .expect("expiresAt");
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "event",
+                "eventId": format!("event-{interaction_id}"),
+                "deviceId": "dev-diff",
+                "sessionId": "ses-1",
+                "kind": "interaction.request",
+                "occurredAt": created_at,
+                "data": {
+                    "interactionId": interaction_id,
+                    "kind": "approval",
+                    "deviceId": "dev-diff",
+                    "sessionId": "ses-1",
+                    "workspaceId": "ws-1",
+                    "workspaceName": "Workspace",
+                    "title": "bash",
+                    "createdAt": created_at,
+                    "expiresAt": expires_at,
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("interaction event");
+}
+
+async fn wait_interactions(
+    http: &reqwest::Client,
+    base: &str,
+    access: &str,
+    wanted: usize,
+) -> Value {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let response = http
+                .get(format!("{base}/v1/mobile/interactions"))
+                .bearer_auth(access)
+                .send()
+                .await
+                .expect("list interactions");
+            assert_eq!(response.status(), 200);
+            let body: Value = response.json().await.expect("interactions JSON");
+            if body["interactions"].as_array().expect("interactions").len() == wanted {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("interaction count")
+}
+
+async fn send_interaction_resolved(connector: &mut Client, interaction_id: &str) {
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "event",
+                "eventId": format!("resolved-{interaction_id}"),
+                "deviceId": "dev-diff",
+                "sessionId": "ses-1",
+                "kind": "interaction.resolved",
+                "occurredAt": OffsetDateTime::now_utc().format(&Rfc3339).expect("time"),
+                "data": {"interactionId": interaction_id, "resolution": "remote"}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("interaction resolved");
+}
+
+async fn respond_error(
+    connector: &mut Client,
+    command: &Value,
+    code: &str,
+    message: &str,
+    details: Value,
+) {
+    let wire = command["requestId"].as_str().expect("wire id");
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "error",
+                "requestId": wire,
+                "error": {
+                    "code": code,
+                    "message": message,
+                    "retryable": true,
+                    "details": details,
+                },
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("read error");
+}
+
+async fn respond_prompt(connector: &mut Client, command: &Value) {
+    let wire = command["requestId"].as_str().expect("wire id");
+    connector
+        .send(Message::Text(
+            format!(
+                r#"{{"v":1,"type":"result","requestId":"{wire}","result":{{"requestId":"{wire}","status":"accepted"}}}}"#
+            )
+            .into(),
+        ))
+        .await
+        .expect("prompt result");
+}
+
+async fn strict_error(
+    http: &reqwest::Client,
+    base: &str,
+    access: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let response = http
+        .post(format!("{base}/v1/mobile/sessions/ses-1/prompt"))
+        .bearer_auth(access)
+        .json(body)
+        .send()
+        .await
+        .expect("strict error");
+    (
+        response.status().as_u16(),
+        response.json().await.expect("error JSON"),
+    )
+}
+
+async fn next_json(client: &mut Client) -> Value {
+    let message = tokio::time::timeout(Duration::from_secs(2), client.next())
+        .await
+        .expect("frame timeout")
+        .expect("frame")
+        .expect("frame websocket");
+    let Message::Text(text) = message else {
+        panic!("expected text");
+    };
+    serde_json::from_str(text.as_str()).expect("JSON")
+}
+
+fn normalized_body(bytes: impl AsRef<[u8]>) -> Vec<u8> {
+    let mut bytes = bytes.as_ref().to_vec();
+    while bytes
+        .last()
+        .is_some_and(|byte| matches!(byte, b'\n' | b'\r'))
+    {
+        bytes.pop();
+    }
+    bytes
+}

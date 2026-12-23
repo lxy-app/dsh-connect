@@ -8,12 +8,33 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
+bcrypt.workspace = true
+dsh-connect-app.workspace = true
+dsh-connect-domain.workspace = true
 secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
+time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+dsh-connect-protocol.workspace = true
+axum.workspace = true
+bcrypt.workspace = true
+dsh-connect-adapter.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio-tungstenite.workspace = true
+url.workspace = true
 
 [lints]
 workspace = true

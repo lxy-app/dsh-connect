@@ -2,8 +2,86 @@
 
 use serde::Serialize;
 
+mod attachment;
+mod connector;
+mod events;
+mod expert;
+mod go_json;
+mod interaction;
+mod mobile;
+mod model;
+mod pairing;
+mod transcript;
+
+pub use attachment::{MobileAttachment, MobileAttachmentUploadResult, MobilePromptAttachment};
+pub use connector::{
+    CommandFrame, ConnectorError, ConnectorErrorFrame, ConnectorHeader, ConnectorResultFrame,
+};
+pub use events::{
+    EventErrorFrame, EventFrame, FollowResultFrame, SessionFollowParams, SessionListParams,
+    SessionTranscriptParams, SessionUnfollowParams,
+};
+pub use expert::{
+    MobileGeneratedExpert, MobileGeneratedExpertListResponse, MobileGeneratedExpertRef,
+};
+pub use go_json::to_go_json;
+pub use interaction::{
+    InteractionAnswer, InteractionQuestion, InteractionQuestionOption, InteractionRequestData,
+    InteractionResolvedData, InteractionRespondParams, MobileInteraction,
+    MobileInteractionDecisionRequest, MobileInteractionListResponse,
+};
+pub use mobile::{
+    MobileDeviceResponse, MobileLoginRequest, MobileMeResponse, MobilePromptRequest,
+    MobileRefreshRequest, MobileSessionResponse, MobileUserResponse,
+};
+pub use model::{
+    MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
+    ModelSelection, SessionModelCatalogParams, SessionModelSelectParams,
+};
+pub use pairing::{
+    DesktopCodeResponse, PairAuthorize, PairChallenge, PairComplete, PairStart, PairWorkspace,
+};
+pub use transcript::{
+    ConnectorTranscript, MobileExpertRejection, MobileMessage, MobileTranscriptResponse,
+};
+
 /// Current WebSocket and REST error-envelope version.
 pub const VERSION_V1: u32 = 1;
+
+/// Versioned REST error used by the authenticated Connector entry point.
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiErrorResponse {
+    pub v: u32,
+    pub error: ApiError,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<serde_json::value::RawValue>>,
+}
+
+impl ApiErrorResponse {
+    pub fn new(code: &str, message: &str, retryable: bool) -> Self {
+        Self {
+            v: VERSION_V1,
+            error: ApiError {
+                code: code.to_owned(),
+                message: message.to_owned(),
+                retryable,
+                details: None,
+            },
+        }
+    }
+
+    pub fn with_details(mut self, details: Box<serde_json::value::RawValue>) -> Self {
+        self.error.details = Some(details);
+        self
+    }
+}
 
 /// Process-local health response. This is not part of the public v1 API.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

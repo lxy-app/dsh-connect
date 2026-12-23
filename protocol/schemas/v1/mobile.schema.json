@@ -539,7 +539,7 @@
       "properties": {
         "attachmentId": {
           "type": "string",
-          "pattern": "^att_[A-Za-z0-9_-]{8,64}$"
+          "pattern": "^at[ut]_[A-Za-z0-9_-]{8,64}$"
         },
         "kind": {
           "type": "string",

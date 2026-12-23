@@ -11,6 +11,7 @@
 **/*.tsbuildinfo
 **/*.log
 server/data
+server-rs/target
 connector/dsh-plugin/data
 bin
 .test-build

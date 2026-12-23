@@ -8,13 +8,30 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 dsh-connect-app.workspace = true
+dsh-connect-domain.workspace = true
 dsh-connect-protocol.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+percent-encoding.workspace = true
+secrecy.workspace = true
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
-tokio.workspace = true
+tokio-tungstenite.workspace = true
 tower.workspace = true
 
 [lints]

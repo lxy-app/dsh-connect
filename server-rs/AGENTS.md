@@ -2,10 +2,30 @@
 
 - 本目录是并行开发的 Rust workspace；现有 `server/` Go Server 在迁移验收前仍是生产实现。
 - 数据库只支持 **PostgreSQL 18**。不得加入 SQLite/MySQL/`sqlx::Any`、方言 trait 或对应兼容测试。
+- SQLx 不使用会拉入其他驱动的 migrate 宏；migration 内嵌并通过运行时 `Migrator` 执行。`make check-server-rs` 必须保持非 PG 驱动依赖检查通过。
+- Server 仅可在 `DSH_CONNECT_RUST_ENABLE_API=true` 时连接业务库，且只有 `DSH_CONNECT_RUST_RUN_MIGRATIONS=true` 才可迁移；Go/Rust 不得同时自动迁移同一实例。新 migration 必须验证旧库数据、索引和 Go 回滚。
+- `IdempotencyStore` 保持窄端口：原子完成依赖 PG 唯一约束，命令执行、flight 和 WSS 等待不得进入 Store，也不得让数据库事务跨 Connector await。
+- `DurableCommandService` 的等待者取消不得取消已登记后台命令；registry 不得跨 `.await` 持锁。未解决 durable submitted 状态前，不得宣称进程崩溃后的 exactly-once。
+- Connector 认证入口只接受已配对设备 token，不得为测试开放无认证调试连接。Hub 必须按 generation unregister，旧连接不得清除新代际 presence；关闭旧连接不得无限等待写锁。
+- `PgPromptAuthorizer` 必须保持 owner/enabled policy ∪ 再与当前桌面 grants、active user 和 visibility 求交；无策略默认拒绝。普通 prompt params 不得擅自增加 `workspaceId`，session 真实归属仍由 Connector 复核。
+- Mobile 明文 token 只能出现在登录/刷新响应，Store 只保存 hash；普通 REST 仅接受 Authorization header。组合 Mobile Router 必须提供 ConnectInfo 以启用来源 IP 限流。
+- visibility、策略禁用和桌面 prompt scope 收窄必须通过 `PgPromptRevoker` 持 gate 写锁更新；不得用未 fencing 的 SQL 绕过。
+- logout、策略/visibility/scope 撤权和桌面 token 吊销必须关闭匹配的 `RevocationRegistry` 订阅；未来事件 WS 必须消费该关闭信号，不得只依赖后续轮询。
+- follow.result 必须先于实时事件；持久事件与 assistant.stream 坐标不得混用，慢消费者必须断流，撤权后不得再发缓存事件，unfollow 必须使用自己的 followId。
+- pair.start 必须原子消费 code 并创建 waiting 设备；pair.authorize 必须校验原连接 challenge、非空唯一 grants 后才签发 token。配对码、pairing token 和 device token 只存 hash，未认证 WS 不得执行普通命令。
+- session.list/transcript 必须在 RPC 前后重验 read，响应仍需按 workspace 过滤；Server 不得把 list 的 workspaceIds/pageBytes 提示当作授权边界，也不得接受 synthetic persistent message-id。
+- model.select 必须复用持久命令与提交 fence，并校验回显 requestId/session/精确 selection；catalog 不得因读取模型而创建 Session 或激活 Agent。
+- 附件 upload 必须绑定手机/device/session/workspace 并只存内容 hash 与索引；prompt 只能引用同手机同 Session 的 ready upload，Connector 下载必须匹配设备，transcript 状态以 Server 记录为准。
+- generated-expert.prompt 必须要求 queue 和精确 name/revision， omitted/null 不得混同；不得因旧 Connector 不支持而退化普通 session.prompt。
+- interaction decision 必须一次性、approve 授权且带提交 fence；reserved 不得被重传改写，断连/过期必须失败关闭，不得让手机与桌面同时保留可答副本。
+- interaction decision 由 TaskTracker 持有到完成；成功项进入 decided 终态，仅同手机同 requestId 可回放，HTTP 断开不得遗留 reservation。
+- Owner bootstrap 必须幂等且不得覆盖已有用户凭据；Admin token 只存 hash，approval policy 必须带 revision，禁用/TTL 收窄立即作用于现有 pending。
+- 提交 fence permit 必须持有到 socket 写结束，撤权 Store 更新必须持有对应 `PromptRevocationGate` 写锁；不得退化为只在 HTTP 准入检查一次权限。
 - 保持 `adapter → app → domain` 与 `infrastructure → app/domain` 的依赖方向；只有 `crates/server` 负责跨层组装。
 - `domain` 不依赖 HTTP、异步运行时、ORM 或日志框架；`protocol` 只承载版本化 wire DTO，不泄漏 DSH Host 类型。
 - 不为未来业务创建空层、通用 `Repository<T>`、事件总线、无第二实现的 trait 或逐实体同构 DTO。按真实用例扩展 COLA 结构。
 - REST 输入必须严格拒绝未知字段。透明中继需要 raw JSON 时，只在协议/适配边界保留，不在领域内部传播任意 JSON。
+- 持久 requestHash、Mobile wire requestId 和 Go JSON 编码必须共用 `protocol/fixtures/v1/server_compat.json` 验证；不得单独修改任一端期望值或擅自更换 canonicalization。新增数值/raw JSON 形状前先补 golden。
 - 所有后台任务必须有明确所有者、取消语义、有界队列和关停路径；不能跨 `.await` 持普通互斥锁，也不能用无界 channel 掩盖背压。
 - 秘密使用安全类型保存，禁止把 Token、数据库 URL、会话正文或原始 WSS 帧写入日志和错误。
 - CLI 只能通过版本化 Server API 管理能力，不直连数据库或 DSH；新增写命令必须定义非交互确认、机器输出和幂等语义。

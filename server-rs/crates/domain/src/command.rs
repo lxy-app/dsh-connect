@@ -1,0 +1,119 @@
+use std::str::FromStr;
+
+use crate::DomainError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CommandMethod {
+    SessionCreate,
+    SessionPrompt,
+    SessionModelSelect,
+    SessionQueueUpdate,
+    SessionGeneratedExpertPrompt,
+    SessionExpertPrompt,
+    SessionFollow,
+    SessionUnfollow,
+    SessionList,
+    SessionTranscript,
+    SessionModelCatalog,
+    ExpertGeneratedList,
+    InteractionRespond,
+}
+
+impl CommandMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionCreate => "session.create",
+            Self::SessionPrompt => "session.prompt",
+            Self::SessionModelSelect => "session.model.select",
+            Self::SessionQueueUpdate => "session.queue.update",
+            Self::SessionGeneratedExpertPrompt => "session.generated-expert.prompt",
+            Self::SessionExpertPrompt => "session.expert.prompt",
+            Self::SessionFollow => "session.follow",
+            Self::SessionUnfollow => "session.unfollow",
+            Self::SessionList => "session.list",
+            Self::SessionTranscript => "session.transcript",
+            Self::SessionModelCatalog => "session.model.catalog",
+            Self::ExpertGeneratedList => "expert.generated.list",
+            Self::InteractionRespond => "interaction.respond",
+        }
+    }
+}
+
+impl From<DurableMethod> for CommandMethod {
+    fn from(method: DurableMethod) -> Self {
+        match method {
+            DurableMethod::SessionCreate => Self::SessionCreate,
+            DurableMethod::SessionPrompt => Self::SessionPrompt,
+            DurableMethod::SessionModelSelect => Self::SessionModelSelect,
+            DurableMethod::SessionQueueUpdate => Self::SessionQueueUpdate,
+            DurableMethod::SessionGeneratedExpertPrompt => Self::SessionGeneratedExpertPrompt,
+            DurableMethod::SessionExpertPrompt => Self::SessionExpertPrompt,
+            DurableMethod::InteractionRespond => Self::InteractionRespond,
+        }
+    }
+}
+
+/// Commands whose first durable outcome must be replayed by request id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DurableMethod {
+    SessionCreate,
+    SessionPrompt,
+    SessionModelSelect,
+    SessionQueueUpdate,
+    SessionGeneratedExpertPrompt,
+    SessionExpertPrompt,
+    InteractionRespond,
+}
+
+impl DurableMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionCreate => "session.create",
+            Self::SessionPrompt => "session.prompt",
+            Self::SessionModelSelect => "session.model.select",
+            Self::SessionQueueUpdate => "session.queue.update",
+            Self::SessionGeneratedExpertPrompt => "session.generated-expert.prompt",
+            Self::SessionExpertPrompt => "session.expert.prompt",
+            Self::InteractionRespond => "interaction.respond",
+        }
+    }
+}
+
+impl FromStr for DurableMethod {
+    type Err = DomainError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "session.create" => Ok(Self::SessionCreate),
+            "session.prompt" => Ok(Self::SessionPrompt),
+            "session.model.select" => Ok(Self::SessionModelSelect),
+            "session.queue.update" => Ok(Self::SessionQueueUpdate),
+            "session.generated-expert.prompt" => Ok(Self::SessionGeneratedExpertPrompt),
+            "session.expert.prompt" => Ok(Self::SessionExpertPrompt),
+            "interaction.respond" => Ok(Self::InteractionRespond),
+            _ => Err(DomainError::UnknownDurableMethod(value.to_owned())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DurableMethod;
+
+    #[test]
+    fn durable_method_vocabulary_is_closed_and_lossless() {
+        for value in [
+            "session.create",
+            "session.prompt",
+            "session.model.select",
+            "session.queue.update",
+            "session.generated-expert.prompt",
+            "session.expert.prompt",
+            "interaction.respond",
+        ] {
+            let method = value.parse::<DurableMethod>().expect("known method");
+            assert_eq!(method.as_str(), value);
+        }
+        assert!("session.list".parse::<DurableMethod>().is_err());
+    }
+}

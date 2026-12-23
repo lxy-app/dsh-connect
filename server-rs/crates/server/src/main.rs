@@ -1,30 +1,277 @@
-use dsh_connect_adapter::http;
-use dsh_connect_app::HealthService;
-use dsh_connect_infrastructure::{
-    config::AppConfig, runtime::TaskSupervisor, telemetry::init_tracing,
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use anyhow::Context;
+use dsh_connect_adapter::{
+    admin::{admin_device_router, admin_router, audit_requests},
+    attachments::AttachmentService,
+    bootstrap::bootstrap_pairing_router,
+    connector::{ConnectorDeviceRevoker, ConnectorHub, connector_router_with_interactions},
+    event_hub::EventHub,
+    events::FollowService,
+    http,
+    interactions::InteractionService,
+    mobile::mobile_router_with_attachments,
+    sessions::{MobileSessionService, bootstrap_session_router},
 };
+use dsh_connect_app::{
+    AdminService, CommandTransportProvider, DurableCommandService, HealthService,
+    MobileAuthService, PairingService, PromptService, RevocationRegistry,
+};
+use dsh_connect_infrastructure::{
+    admin::PgAdminStore,
+    attachments::PgAttachmentStore,
+    config::AppConfig,
+    devices::PgDeviceStore,
+    idempotency::PgIdempotencyStore,
+    mobile_auth::{PgMobileAuthStore, PgMobileSessionRevoker},
+    pairing::PgPairingStore,
+    postgres::PgDatabase,
+    prompt::PgPromptAuthorizer,
+    runtime::TaskSupervisor,
+    telemetry::init_tracing,
+};
+use secrecy::ExposeSecret;
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config = AppConfig::from_env()?;
     init_tracing()?;
-
     let listen_addr = config.listen_addr();
     let listener = TcpListener::bind(listen_addr).await?;
+    let (router, runtime) = build_runtime(&config).await?;
+    let mut components_shutdown = false;
     let tasks = TaskSupervisor::new();
-    tracing::info!(%listen_addr, "DSH Connect Rust bootstrap listening");
+    tracing::info!(%listen_addr, api_enabled = config.api_enabled(), "DSH Connect Rust Server listening");
 
-    let serve_result = axum::serve(listener, http::router(HealthService::new()))
-        .with_graceful_shutdown(async {
-            if let Err(error) = shutdown_signal().await {
-                tracing::error!(%error, "signal handling failed; shutting down");
+    let serve_result = {
+        let cancellation = CancellationToken::new();
+        let server = axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(cancellation.clone().cancelled_owned())
+        .into_future();
+        tokio::pin!(server);
+        tokio::select! {
+            result = &mut server => result,
+            signal = shutdown_signal() => {
+                if let Err(error) = signal {
+                    tracing::error!(%error, "signal handling failed; shutting down");
+                }
+                cancellation.cancel();
+                if let Some(runtime) = runtime.as_ref() {
+                    shutdown_components(runtime).await;
+                    components_shutdown = true;
+                }
+                match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut server).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        tracing::warn!("HTTP graceful shutdown exceeded 10 seconds");
+                        Ok(())
+                    }
+                }
             }
-        })
-        .await;
-    tasks.shutdown().await;
-    serve_result?;
-    Ok(())
+        }
+    };
+
+    if !components_shutdown && let Some(runtime) = runtime.as_ref() {
+        shutdown_components(runtime).await;
+    }
+    let database = runtime.map(|runtime| runtime.database);
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, tasks.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("background task shutdown exceeded 10 seconds");
+    }
+    if let Some(database) = database
+        && tokio::time::timeout(SHUTDOWN_TIMEOUT, database.close())
+            .await
+            .is_err()
+    {
+        tracing::warn!("PostgreSQL close exceeded 10 seconds");
+    }
+    serve_result.context("HTTP server failed")
+}
+
+struct ApiRuntime {
+    database: PgDatabase,
+    hub: ConnectorHub,
+    prompts: PromptService,
+    follow: FollowService,
+    interactions: InteractionService,
+    events: RevocationRegistry,
+}
+
+async fn shutdown_components(runtime: &ApiRuntime) {
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.follow.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("follow/event shutdown exceeded 10 seconds");
+    }
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.interactions.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("interaction shutdown exceeded 10 seconds");
+    }
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.prompts.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("prompt shutdown exceeded 10 seconds before Hub close");
+    }
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.hub.close_all())
+        .await
+        .is_err()
+    {
+        tracing::warn!("Connector Hub shutdown exceeded 10 seconds");
+    }
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.prompts.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("prompt outcome persistence exceeded its final 10 second budget");
+    }
+    runtime.events.close_all();
+}
+
+async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Option<ApiRuntime>)> {
+    let health = http::router(HealthService::new());
+    if !config.api_enabled() {
+        return Ok((health, None));
+    }
+    let database = PgDatabase::connect(config.database_url()).await?;
+    if config.run_migrations() {
+        database.migrate().await?;
+        tracing::info!("PostgreSQL baseline migration applied by explicit configuration");
+    } else {
+        database.verify_ready().await?;
+    }
+    let admin_store = PgAdminStore::new(database.clone());
+    if let Some(email) = config.owner_email() {
+        admin_store
+            .ensure_owner(
+                email,
+                config.owner_name(),
+                config
+                    .owner_password()
+                    .expect("owner password")
+                    .expose_secret(),
+            )
+            .await?;
+    }
+    admin_store.ensure_approval_policy().await?;
+    let admin = AdminService::new(Arc::new(admin_store));
+    let device_store = Arc::new(PgDeviceStore::new(database.clone()));
+    device_store
+        .reset_all_offline(time::OffsetDateTime::now_utc())
+        .await?;
+    let hub = ConnectorHub::new();
+    let transports: Arc<dyn CommandTransportProvider> = Arc::new(hub.clone());
+    let commands = DurableCommandService::with_provider(
+        Arc::new(PgIdempotencyStore::new(database.clone())),
+        transports,
+    );
+    let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
+    let prompts = PromptService::new(commands.clone(), access.clone());
+    let interactions = InteractionService::new(
+        commands,
+        access.clone(),
+        device_store.clone(),
+        prompts.revocation_gate(),
+    );
+    if let Some(policy) = admin.approval_policy().await? {
+        interactions
+            .set_policy(policy.remote_enabled, policy.ttl_seconds)
+            .await;
+    }
+    let events = RevocationRegistry::new();
+    let device_revoker = ConnectorDeviceRevoker::new(
+        device_store.clone(),
+        hub.clone(),
+        events.clone(),
+        prompts.revocation_gate(),
+    );
+    let follow = FollowService::new(hub.clone(), EventHub::new(), access.clone(), events.clone());
+    let attachments = AttachmentService::new(
+        Arc::new(PgAttachmentStore::new(database.clone())),
+        access.clone(),
+        access.clone(),
+        device_store.clone(),
+        config.attachment_dir().to_path_buf(),
+        config.attachments_mode(),
+    );
+    let sessions = MobileSessionService::new(
+        hub.clone(),
+        device_store.clone(),
+        access,
+        prompts.clone(),
+        attachments.clone(),
+    );
+    let pairing = PairingService::new(Arc::new(PgPairingStore::new(database.clone())));
+    let mobile_store = PgMobileAuthStore::new(database.clone());
+    let revoker = PgMobileSessionRevoker::new(
+        mobile_store.clone(),
+        prompts.revocation_gate(),
+        events.clone(),
+    );
+    let auth = MobileAuthService::new(Arc::new(mobile_store));
+    let router = health
+        .merge(bootstrap_pairing_router(
+            pairing.clone(),
+            config.bootstrap_token().clone(),
+            config.server_url().to_owned(),
+        ))
+        .merge(bootstrap_session_router(
+            hub.clone(),
+            config.bootstrap_token().clone(),
+        ))
+        .merge(connector_router_with_interactions(
+            device_store.clone(),
+            hub.clone(),
+            follow.event_hub(),
+            pairing.clone(),
+            interactions.clone(),
+        ))
+        .merge(follow.router(auth.clone()))
+        .merge(interactions.router(auth.clone()))
+        .merge(admin_router(admin.clone(), interactions.clone()))
+        .merge(admin_device_router(
+            admin.clone(),
+            device_store,
+            pairing,
+            device_revoker,
+            config.server_url().to_owned(),
+        ))
+        .merge(sessions.router(auth.clone()))
+        .merge(attachments.router(auth.clone()))
+        .merge(mobile_router_with_attachments(
+            auth,
+            prompts.clone(),
+            Arc::new(revoker),
+            attachments,
+        ));
+    let router = router.layer(axum::middleware::from_fn_with_state(
+        admin.clone(),
+        audit_requests,
+    ));
+    Ok((
+        router,
+        Some(ApiRuntime {
+            database,
+            hub,
+            prompts,
+            follow,
+            interactions,
+            events,
+        }),
+    ))
 }
 
 #[cfg(unix)]

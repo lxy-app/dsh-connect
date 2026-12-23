@@ -72,6 +72,7 @@ jobs:
               - 'protocol/**'
             e2e:
               - 'server/**'
+              - 'server-rs/**'
               - 'connector/dsh-plugin/**'
               - 'protocol/**'
             admin:
@@ -213,11 +214,28 @@ jobs:
         run: npm pack --dry-run
 
   server_rs:
-    name: Rust Server Bootstrap
+    name: Rust Server + PostgreSQL 18
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     needs: changes
     if: ${{ needs.changes.outputs.full == 'true' || needs.changes.outputs.server_rs == 'true' }}
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: dsh
+          POSTGRES_PASSWORD: dsh
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dsh -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DSH_CONNECT_REQUIRE_PG: '1'
+      DSH_CONNECT_TEST_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -276,6 +294,23 @@ jobs:
 
       - name: Test both database dialects
         run: make test-e2e
+
+      - name: Install Rust for Go/Rust differential
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+
+      - name: Build both Server binaries
+        run: |
+          go -C server build -o "$RUNNER_TEMP/dsh-connect-go" ./cmd/server
+          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-server
+
+      - name: Run Go/Rust differential and Go rollback
+        env:
+          DSH_CONNECT_REQUIRE_DIFFERENTIAL: '1'
+          DSH_CONNECT_GO_SERVER_BINARY: ${{ runner.temp }}/dsh-connect-go
+          DSH_CONNECT_RUST_SERVER_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect-server
+          DSH_CONNECT_TEST_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 test --manifest-path server-rs/Cargo.toml -p dsh-connect-infrastructure --test go_differential -- --nocapture
 
   admin:
     name: Admin
