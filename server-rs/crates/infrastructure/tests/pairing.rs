@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use dsh_connect_adapter::{
-    bootstrap::bootstrap_pairing_router,
+    bootstrap::{bootstrap_device_router, bootstrap_pairing_router},
     connector::{ConnectorHub, connector_router_with_pairing},
     event_hub::EventHub,
 };
@@ -32,13 +32,18 @@ async fn bootstrap_pairing_registers_real_connector_and_consumes_code_once() {
     database.migrate().await.expect("migrate");
     let hub = ConnectorHub::new();
     let pairing = PairingService::new(Arc::new(PgPairingStore::new(database.clone())));
+    let devices = Arc::new(PgDeviceStore::new(database.clone()));
     let app = bootstrap_pairing_router(
         pairing.clone(),
         SecretString::from("bootstrap-pairing"),
         "http://connector.example.test".to_owned(),
     )
+    .merge(bootstrap_device_router(
+        devices.clone(),
+        SecretString::from("bootstrap-pairing"),
+    ))
     .merge(connector_router_with_pairing(
-        Arc::new(PgDeviceStore::new(database.clone())),
+        devices,
         hub.clone(),
         EventHub::new(),
         pairing,
@@ -163,6 +168,51 @@ async fn bootstrap_pairing_registers_real_connector_and_consumes_code_once() {
             .await
             .expect("used code");
     assert!(used);
+
+    let unauthorized = http
+        .get(format!("http://{address}/v1/devices"))
+        .bearer_auth("not-the-bootstrap-token")
+        .send()
+        .await
+        .expect("unauthorized devices");
+    assert_eq!(unauthorized.status(), 401);
+    let unauthorized = unauthorized.json::<Value>().await.expect("error JSON");
+    assert_eq!(unauthorized["error"]["code"], "unauthorized");
+
+    let listed = http
+        .get(format!("http://{address}/v1/devices"))
+        .bearer_auth("bootstrap-pairing")
+        .send()
+        .await
+        .expect("list devices");
+    assert_eq!(listed.status(), 200);
+    let listed = listed.json::<Value>().await.expect("devices JSON");
+    let rows = listed["devices"].as_array().expect("devices");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["deviceId"], device_id);
+    assert_eq!(rows[0]["deviceName"], "Paired Desktop");
+    assert_eq!(rows[0]["connectorVersion"], "0.3.3");
+    assert_eq!(rows[0]["status"], "online");
+    assert_eq!(rows[0]["scopes"], json!(["read", "prompt"]));
+    assert_eq!(
+        rows[0]["workspaces"],
+        json!([{
+            "id": "ws-paired",
+            "name": "Paired",
+            "path": "/paired",
+            "mobileVisible": true
+        }])
+    );
+    assert!(
+        rows[0]["fingerprint"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert!(rows[0]["createdAt"].is_string());
+    assert!(rows[0]["updatedAt"].is_string());
+    assert!(rows[0]["lastSeenAt"].is_string());
+    assert!(rows[0].get("hasToken").is_none());
+    assert!(!listed.to_string().contains("tokenHash"));
 
     let mut reconnect = url.into_client_request().expect("reconnect request");
     reconnect.headers_mut().insert(

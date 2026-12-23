@@ -58,6 +58,44 @@ async fn go_rust_black_box_differential_and_go_rollback() {
         .to_owned();
     let mut go_connector = connector(&go.url).await;
     let mut rust_connector = connector(&rust.url).await;
+    let mut device_projections = Vec::new();
+    let mut device_errors = Vec::new();
+    for (base, access) in [(&go.url, &go_access), (&rust.url, &rust_access)] {
+        let response = http
+            .get(format!("{base}/v1/devices"))
+            .bearer_auth(access)
+            .send()
+            .await
+            .expect("Mobile token must not read bootstrap devices");
+        assert_eq!(response.status(), 401);
+        let error = response.json::<Value>().await.expect("unauthorized JSON");
+        assert_eq!(error["error"]["code"], "unauthorized");
+        device_errors.push(error);
+
+        let response = http
+            .get(format!("{base}/v1/devices"))
+            .bearer_auth("differential-only")
+            .send()
+            .await
+            .expect("bootstrap devices");
+        assert_eq!(response.status(), 200);
+        let mut body = response_json(response).await;
+        let devices = body["devices"].as_array().expect("devices");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0]["deviceId"], "dev-diff");
+        assert_eq!(devices[0]["status"], "online");
+        assert_eq!(devices[0]["workspaces"][0]["path"], "/workspace");
+        assert!(devices[0].get("hasToken").is_none());
+        for device in body["devices"].as_array_mut().expect("devices") {
+            for key in ["createdAt", "updatedAt", "lastSeenAt"] {
+                assert!(device[key].is_string(), "missing {key}");
+                device[key] = Value::String("<timestamp>".to_owned());
+            }
+        }
+        device_projections.push(body);
+    }
+    assert_eq!(device_projections[0], device_projections[1]);
+    assert_eq!(device_errors[0], device_errors[1]);
     for (base, access) in [(&go.url, &go_access), (&rust.url, &rust_access)] {
         let response = http
             .get(format!("{base}/v1/mobile/access"))

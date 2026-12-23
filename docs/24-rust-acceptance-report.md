@@ -23,8 +23,8 @@
 ### Rust Server
 
 - `make check-server-rs` 通过，含 rustfmt、Clippy `-D warnings` 和 PG-only 依赖树检查。
-- **56 个单元测试 + 18 个真实 PostgreSQL 18 / HTTP / WS / 双二进制集成测试通过**。
-- Go/Rust 双二进制差分通过，覆盖登录、严格错误、prompt 幂等、配对、session.list/transcript、model.catalog/select、附件、generated-expert、interaction。
+- **72 个单元测试 + 21 个真实 PostgreSQL 18 / HTTP / WS / 双二进制集成测试通过**。
+- Go/Rust 双二进制差分通过，覆盖登录、严格错误、prompt 幂等、配对与 bootstrap devices、session.list/transcript、model.catalog/select、附件、generated-expert、interaction。
 - Rust 写入后由 Go 接管同一数据库的 Access/Refresh、prompt 和 model.select 持久重放通过。
 
 ## 未通过的完整验收与限制
@@ -34,7 +34,7 @@
 使用预编译 `dsh-connect-server`、真实 PostgreSQL 18 和现有 Connector Host 仿真执行同一 E2E：
 
 - Server 正常启动并完成迁移。
-- E2E 在现有 Go 步骤 `/v1/devices` 处失败；该 bootstrap 设备列表接口尚未实现，返回空 404，测试报 `Unexpected end of JSON input`。
+- `/v1/devices` 已连续两次返回 200，配对轮询通过；随后 E2E 在现有 Go 步骤 `/v1/sessions` 处失败，该 bootstrap 会话列表接口尚未实现，返回空 404，测试报 `Unexpected end of JSON input`。
 - 因此这不是“Rust 已通过完整 E2E”，也不能据此宣称生产兼容。
 
 ### 真实 DSH 安装态
@@ -47,7 +47,7 @@
 
 ## 生产切换前的必要条件
 
-1. 补齐 `/v1/devices` 及完整 E2E 所需的其余 bootstrap/Admin API，或建立明确分阶段、可回滚的替代验收入口。
+1. 补齐 `/v1/sessions` 及完整 E2E 所需的其余 bootstrap/Admin API，或建立明确分阶段、可回滚的替代验收入口。
 2. 重跑同一 PostgreSQL 18 E2E 至通过，并保留 Go 回滚演练。
 3. 准备具备所需 DSH 服务挂载的隔离 profile，使用明确授权的测试模型凭据执行真实 Host/Agent 闭环；没有该环境时继续标记未验证。
 4. 真实 DSH 验收完成前，不发布 Rust 替代 Go 的生产结论。

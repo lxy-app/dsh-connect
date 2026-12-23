@@ -7,7 +7,7 @@ use dsh_connect_adapter::{
     admin::{admin_device_router, admin_mobile_device_router, admin_router, audit_requests},
     admin_sessions::admin_session_router,
     attachments::AttachmentService,
-    bootstrap::bootstrap_pairing_router,
+    bootstrap::{bootstrap_device_router, bootstrap_pairing_router},
     connector::{ConnectorDeviceRevoker, ConnectorHub, connector_router_with_interactions},
     event_hub::EventHub,
     events::FollowService,
@@ -243,6 +243,10 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
     ));
     let auth = MobileAuthService::new(mobile_store);
     let router = health
+        .merge(bootstrap_device_router(
+            device_store.clone(),
+            config.bootstrap_token().clone(),
+        ))
         .merge(bootstrap_pairing_router(
             pairing.clone(),
             config.bootstrap_token().clone(),

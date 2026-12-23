@@ -298,7 +298,7 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 
 ## 桌面配对与授权
 
-显式 Rust API 模式现提供 `POST /v1/pairing/desktop-codes`（bootstrap token）和未认证 Connector WS 的完整配对状态机：
+显式 Rust API 模式现提供 `POST /v1/pairing/desktop-codes`、`GET /v1/devices`（均使用 bootstrap token）和未认证 Connector WS 的完整配对状态机。设备列表按 ID 排序并返回 Go 兼容的公开 Device DTO，不包含 token hash 或 Admin 专有的 `hasToken`：
 
 1. `pair.start` 在 PG 事务内消费一次性 code、创建 waiting 设备并返回 challenge；重复/过期 code 默认拒绝。
 2. `pair.authorize` 在同一连接提交非空、唯一的 workspaces 和 scopes，校验 pairing token hash 与 5 分钟 challenge。
@@ -399,13 +399,13 @@ HTTP 审计中间件与领域审计记录关键写操作的操作者、来源 IP
 
 ## 验收报告
 
-2026-12-23 的完整结果见 [Rust Server 验收报告](../docs/24-rust-acceptance-report.md)：Go 双数据库 E2E、Connector 422 测试和 Rust 全门禁通过；Rust 完整 E2E 仍受 `/v1/devices` 未实现阻断，真实 DSH 只完成隔离安装与 pending 诊断，未完成真实 Agent 验收。生产不切换。
+2026-12-23 的完整结果见 [Rust Server 验收报告](../docs/24-rust-acceptance-report.md)：Go 双数据库 E2E、Connector 422 测试和 Rust 全门禁通过；Rust 完整 E2E 已越过 `/v1/devices`，仍受 `/v1/sessions` 未实现阻断，真实 DSH 只完成隔离安装与 pending 诊断，未完成真实 Agent 验收。生产不切换。
 
 ## 后续顺序
 
 已建立 `protocol/fixtures/v1/server_compat.json`，由 Go 和 Rust 共同验证 requestHash、Mobile wire requestId 与 Go JSON 编码。`DurableMethod` 固定当前六类持久幂等方法；新增持久参数形状前先扩展 golden。
 
-跨组件 E2E 已支持通过 `DSH_CONNECT_E2E_SERVER_BINARY` 选择预编译 Server，但 Rust 尚未通过完整业务 E2E；当前首个已知阻断仍是 bootstrap `/v1/devices` 未实现。
+跨组件 E2E 已支持通过 `DSH_CONNECT_E2E_SERVER_BINARY` 选择预编译 Server，但 Rust 尚未通过完整业务 E2E；当前首个已知阻断已推进到 bootstrap `/v1/sessions` 未实现。
 
 下一步：
 
