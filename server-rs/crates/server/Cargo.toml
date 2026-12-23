@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+clap.workspace = true
 dsh-connect-adapter.workspace = true
 dsh-connect-app.workspace = true
 dsh-connect-infrastructure.workspace = true

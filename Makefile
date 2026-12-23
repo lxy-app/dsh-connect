@@ -1,4 +1,5 @@
 ROOT := $(CURDIR)
+DSH_CONNECT_RUST_CONFIG ?= $(ROOT)/server-rs/config.toml
 # Website deployment secrets and private paths are loaded from .env below.
 WEBSITE_SSH_OPTIONS = -o BatchMode=yes $(if $(WEBSITE_SSH_KEY),-i "$(WEBSITE_SSH_KEY)" -o IdentitiesOnly=yes)
 WEBSITE_PACKAGE_TIMESTAMP := $(shell date +%Y%m%d-%H%M%S)
@@ -44,7 +45,7 @@ help:
 	@echo "db-reset       停止数据库并删除数据卷（破坏性）"
 	@echo "run-server     启动 Go Server（自动执行 ent 迁移与 Owner 引导）"
 	@echo "run-preview-worker 启动独立 Office 转 PDF Worker（需 LibreOffice）"
-	@echo "run-server-rs  启动 Rust Server（默认健康模式，API/migration 需显式启用）"
+	@echo "run-server-rs  启动 Rust Server（TOML 配置，默认健康模式）"
 	@echo "run-admin      启动管理后台开发服务器（Vite）"
 	@echo "run-mobile     启动 Expo Metro（需先安装 Development Build）"
 	@echo "test           全部既有测试（Server + Connector）"
@@ -125,7 +126,7 @@ run-server:
 	go -C server run ./cmd/server
 
 run-server-rs:
-	cd server-rs && cargo run --locked -p dsh-connect-server
+	cd server-rs && cargo run --locked -p dsh-connect-server -- --config "$(DSH_CONNECT_RUST_CONFIG)"
 
 run-preview-worker:
 	go -C server run ./cmd/preview-worker

@@ -1,4 +1,8 @@
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -15,14 +19,15 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
     CommandActor, CommandEnvelope, CommandServiceError, CommandTransport, DeviceStore,
     EventAuthorizer, MobileAuthService, ModelSelection, PromptError, PromptMode, PromptRequest,
-    PromptService, StoredCommandError, mobile_wire_request_id,
+    PromptRequestIdStore, PromptService, StoredCommandError, mobile_wire_request_id,
 };
 use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
     ApiError, ApiErrorResponse, ConnectorTranscript, MobileGeneratedExpertListResponse,
     MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
-    MobileTranscriptResponse, ModelSelection as ProtocolModelSelection, SessionListParams,
-    SessionModelCatalogParams, SessionTranscriptParams,
+    MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest, MobileTranscriptResponse,
+    ModelSelection as ProtocolModelSelection, SessionListParams, SessionModelCatalogParams,
+    SessionQueueListParams, SessionTranscriptParams,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -38,6 +43,7 @@ pub struct MobileSessionService {
     authorizer: Arc<dyn EventAuthorizer>,
     prompts: PromptService,
     attachments: AttachmentService,
+    request_ids: Arc<dyn PromptRequestIdStore>,
 }
 
 impl MobileSessionService {
@@ -47,6 +53,7 @@ impl MobileSessionService {
         authorizer: Arc<dyn EventAuthorizer>,
         prompts: PromptService,
         attachments: AttachmentService,
+        request_ids: Arc<dyn PromptRequestIdStore>,
     ) -> Self {
         Self {
             hub,
@@ -54,6 +61,7 @@ impl MobileSessionService {
             authorizer,
             prompts,
             attachments,
+            request_ids,
         }
     }
 
@@ -71,6 +79,10 @@ impl MobileSessionService {
             .route(
                 "/v1/mobile/sessions/{sessionId}/model",
                 get(session_model_catalog).post(select_model),
+            )
+            .route(
+                "/v1/mobile/sessions/{sessionId}/queue",
+                get(list_queue).post(update_queue),
             )
             .route(
                 "/v1/mobile/devices/{deviceId}/generated-experts",
@@ -94,9 +106,9 @@ impl MobileSessionService {
         let wire_request_id = mobile_wire_request_id(user_id, &request_id);
         let transport = self.hub.get(device_id).ok_or_else(|| StoredCommandError {
             code: "device_offline".to_owned(),
-            message: "device is offline".to_owned(),
+            message: "desktop Connector is offline".to_owned(),
             retryable: true,
-            details: None,
+            details: Some(br#"{"submitted":false}"#.to_vec()),
         })?;
         transport
             .execute(CommandEnvelope {
@@ -110,6 +122,313 @@ impl MobileSessionService {
             .await
             .map_err(|failure| failure.error)
     }
+}
+
+#[derive(Debug)]
+struct QueueCursorQuery {
+    item_id: String,
+    offset: i64,
+    revision: String,
+}
+
+async fn list_queue(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let query = SessionQuery::parse(raw.as_deref());
+    let (Ok(session_id), Ok(device_id), Ok(workspace_id)) = (
+        SessionId::new(session_id),
+        DeviceId::new(query.device_id),
+        WorkspaceId::new(query.workspace_id),
+    ) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "sessionId, deviceId and workspaceId are required",
+            false,
+        );
+    };
+    let item_id = query_value(raw.as_deref(), "itemId");
+    let offset = query_value(raw.as_deref(), "offset");
+    let revision = query_value(raw.as_deref(), "revision");
+    let cursor = if item_id.is_some() || offset.is_some() || revision.is_some() {
+        let parsed_offset = offset.as_deref().unwrap_or_default().parse::<i64>();
+        let (Ok(item_id), Ok(revision), Ok(offset)) = (
+            RequestId::new(item_id.unwrap_or_default()),
+            RequestId::new(revision.unwrap_or_default()),
+            parsed_offset,
+        ) else {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "invalid queue cursor",
+                false,
+            );
+        };
+        if offset < 0 {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "invalid queue cursor",
+                false,
+            );
+        }
+        Some(QueueCursorQuery {
+            item_id: item_id.as_str().to_owned(),
+            offset,
+            revision: revision.as_str().to_owned(),
+        })
+    } else {
+        None
+    };
+    let allowed = match service
+        .authorizer
+        .allow_read(&actor, &device_id, &workspace_id)
+        .await
+    {
+        Ok(allowed) => allowed,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not resolve user desktop access",
+                true,
+            );
+        }
+    };
+    if !allowed {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the user access policy does not include this desktop, workspace, and action",
+            false,
+        );
+    }
+    let params = match serde_json::to_vec(&SessionQueueListParams {
+        item_id: cursor.as_ref().map(|cursor| cursor.item_id.clone()),
+        offset: cursor.as_ref().map(|cursor| cursor.offset),
+        revision: cursor.as_ref().map(|cursor| cursor.revision.clone()),
+        session_id: session_id.as_str().to_owned(),
+        workspace_id: workspace_id.as_str().to_owned(),
+    }) {
+        Ok(params) => params,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not encode queue list request",
+                false,
+            );
+        }
+    };
+    let result = match service
+        .execute(&actor, CommandMethod::SessionQueueList, &device_id, params)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return command_error_response(error),
+    };
+    match service
+        .authorizer
+        .allow_read(&actor, &device_id, &workspace_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "mobile read permission changed before response",
+                false,
+            );
+        }
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not recheck mobile read authorization",
+                true,
+            );
+        }
+    }
+    let mut page: MobileQueuePage = match serde_json::from_slice(&result) {
+        Ok(page) => page,
+        Err(_) => return invalid_queue_page("invalid desktop queue page"),
+    };
+    if page.next.as_ref().is_some_and(|next| {
+        RequestId::new(next.item_id.clone()).is_err()
+            || RequestId::new(next.revision.clone()).is_err()
+            || next.offset < 0
+            || page.items.is_empty()
+    }) {
+        return invalid_queue_page("invalid desktop queue page");
+    }
+    if page.items.iter().any(|item| {
+        RequestId::new(item.id.clone()).is_err()
+            || (!item.request_id.is_empty() && RequestId::new(item.request_id.clone()).is_err())
+    }) {
+        return invalid_queue_page("invalid desktop queue item");
+    }
+    let CommandActor::Mobile(user_id) = &actor else {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "mobile access token required",
+            false,
+        );
+    };
+    let request_ids = match service
+        .request_ids
+        .prompt_request_ids(user_id, &device_id)
+        .await
+    {
+        Ok(request_ids) => request_ids,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not restore mobile queue request ids",
+                true,
+            );
+        }
+    };
+    let original_by_wire: HashMap<String, String> = request_ids
+        .iter()
+        .map(|request_id| {
+            (
+                mobile_wire_request_id(Some(user_id), request_id),
+                request_id.as_str().to_owned(),
+            )
+        })
+        .collect();
+    for item in &mut page.items {
+        if let Some(original) = original_by_wire.get(&item.request_id) {
+            item.request_id.clone_from(original);
+        }
+    }
+    json_response(StatusCode::OK, page)
+}
+
+fn invalid_queue_page(message: &str) -> Response {
+    error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        message,
+        false,
+    )
+}
+
+async fn update_queue(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let request: MobileQueueUpdateRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "invalid JSON request body",
+                false,
+            );
+        }
+    };
+    let (Ok(request_id), Ok(device_id), Ok(workspace_id), Ok(session_id), Ok(item_id)) = (
+        RequestId::new(request.request_id),
+        DeviceId::new(request.device_id),
+        WorkspaceId::new(request.workspace_id),
+        SessionId::new(session_id),
+        RequestId::new(request.item_id),
+    ) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "invalid session, workspace, device, request, item or queue action",
+            false,
+        );
+    };
+    if request.action != "remove" && request.action != "steer" {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "invalid session, workspace, device, request, item or queue action",
+            false,
+        );
+    }
+    let outcome = match service
+        .prompts
+        .update_queue(
+            PromptRequest {
+                actor,
+                request_id,
+                device_id,
+                workspace_id,
+                session_id,
+                mode: PromptMode::Queue,
+                text: String::new(),
+                timeout: Duration::from_secs(15),
+                attachments: Vec::new(),
+                expert: None,
+            },
+            item_id.as_str().to_owned(),
+            request.action,
+        )
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(PromptError::Command(CommandServiceError::Overloaded)) => {
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many commands are in flight",
+                true,
+            );
+        }
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "queue update failed",
+                true,
+            );
+        }
+    };
+    let result = match outcome.as_ref() {
+        Ok(result) => result,
+        Err(error) => return command_error_response(error.clone()),
+    };
+    let ack: MobileQueueAck = match serde_json::from_slice(result) {
+        Ok(ack) => ack,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "desktop did not confirm queue action",
+                false,
+            );
+        }
+    };
+    if !ack.accepted {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "desktop did not confirm queue action",
+            false,
+        );
+    }
+    json_response(StatusCode::OK, MobileQueueAck { accepted: true })
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,6 +562,7 @@ async fn list_sessions(
     let params = match serde_json::to_vec(&SessionListParams {
         workspace_ids: vec![workspace_id.as_str().to_owned()],
         page_bytes: 56 * 1024,
+        page_cursor: None,
     }) {
         Ok(params) => params,
         Err(_) => {
@@ -1008,6 +1328,7 @@ async fn debug_list(
     let params = SessionListParams {
         workspace_ids: vec![workspace_id.as_str().to_owned()],
         page_bytes: 56 * 1024,
+        page_cursor: None,
     };
     execute_debug(
         state,

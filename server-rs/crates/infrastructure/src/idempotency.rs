@@ -3,7 +3,7 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use dsh_connect_app::{
     CommandActor, Completion, IdempotencyKey, IdempotencyRecord, IdempotencyStore,
-    IdempotencyStoreError, StoredCommandError, StoredOutcome,
+    IdempotencyStoreError, PromptRequestIdStore, StoredCommandError, StoredOutcome,
 };
 use dsh_connect_domain::{DeviceId, DurableMethod, RequestId, UserId};
 use sqlx::{Row, error::ErrorKind, postgres::PgRow};
@@ -91,6 +91,35 @@ impl IdempotencyStore for PgIdempotencyStore {
             }
             Err(error) => Err(IdempotencyStoreError::storage(error)),
         }
+    }
+}
+
+#[async_trait]
+impl PromptRequestIdStore for PgIdempotencyStore {
+    async fn prompt_request_ids(
+        &self,
+        actor: &UserId,
+        device_id: &DeviceId,
+    ) -> Result<Vec<RequestId>, IdempotencyStoreError> {
+        let rows = sqlx::query(
+            "SELECT request_id FROM idempotency_records
+             WHERE actor_user_id = $1 AND device_id = $2
+               AND method IN ('session.prompt', 'session.generated-expert.prompt', 'session.expert.prompt')",
+        )
+        .bind(actor.as_str())
+        .bind(device_id.as_str())
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(IdempotencyStoreError::storage)?;
+        rows.into_iter()
+            .map(|row| {
+                let request_id: String = row
+                    .try_get("request_id")
+                    .map_err(IdempotencyStoreError::storage)?;
+                RequestId::new(request_id)
+                    .map_err(|error| IdempotencyStoreError::invalid_data(error.to_string()))
+            })
+            .collect()
     }
 }
 

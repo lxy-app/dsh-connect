@@ -15,6 +15,7 @@ pub enum CommandMethod {
     SessionList,
     SessionTranscript,
     SessionModelCatalog,
+    SessionQueueList,
     ExpertGeneratedList,
     InteractionRespond,
 }
@@ -33,6 +34,7 @@ impl CommandMethod {
             Self::SessionList => "session.list",
             Self::SessionTranscript => "session.transcript",
             Self::SessionModelCatalog => "session.model.catalog",
+            Self::SessionQueueList => "session.queue.list",
             Self::ExpertGeneratedList => "expert.generated.list",
             Self::InteractionRespond => "interaction.respond",
         }
@@ -115,5 +117,10 @@ mod tests {
             assert_eq!(method.as_str(), value);
         }
         assert!("session.list".parse::<DurableMethod>().is_err());
+        assert!("session.queue.list".parse::<DurableMethod>().is_err());
+        assert_eq!(
+            super::CommandMethod::SessionQueueList.as_str(),
+            "session.queue.list"
+        );
     }
 }

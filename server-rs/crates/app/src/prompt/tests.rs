@@ -17,7 +17,8 @@ use crate::{
 };
 
 use super::{
-    PromptAccessError, PromptAuthorizer, PromptService, SessionModelSelectParams, encode_params,
+    PromptAccessError, PromptAuthorizer, PromptService, SessionModelSelectParams,
+    SessionQueueUpdateParams, encode_params,
 };
 
 #[test]
@@ -51,6 +52,21 @@ fn model_select_params_match_go_golden() {
             &params,
         ),
         case["sha256"]
+    );
+}
+
+#[test]
+fn queue_update_params_use_go_map_order_and_html_escaping() {
+    let params = encode_params(&SessionQueueUpdateParams {
+        action: "steer".to_owned(),
+        item_id: "item<&>".to_owned(),
+        session_id: "ses_1".to_owned(),
+        workspace_id: "ws_1".to_owned(),
+    })
+    .expect("params");
+    assert_eq!(
+        String::from_utf8(params).expect("UTF-8"),
+        r#"{"action":"steer","itemId":"item\u003c\u0026\u003e","sessionId":"ses_1","workspaceId":"ws_1"}"#
     );
 }
 

@@ -104,6 +104,8 @@ pub trait MobileAuthStore: Send + Sync {
         credential: &MobileCredential,
     ) -> Result<Option<MobileActor>, MobileStoreError>;
 
+    async fn list_devices(&self) -> Result<Vec<MobileDevice>, MobileStoreError>;
+
     async fn authenticate_access(
         &self,
         token_hash: &str,
@@ -128,6 +130,8 @@ pub trait MobileAuthStore: Send + Sync {
 #[async_trait]
 pub trait MobileSessionRevoker: Send + Sync {
     async fn revoke(&self, actor: &MobileActor) -> Result<(), MobileAuthError>;
+
+    async fn revoke_device(&self, device_id: &MobileDeviceId) -> Result<bool, MobileAuthError>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -260,6 +264,13 @@ impl MobileAuthService {
             .await
             .map_err(MobileAuthError::Store)?
             .ok_or(MobileAuthError::Unauthorized)
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<MobileDevice>, MobileAuthError> {
+        self.store
+            .list_devices()
+            .await
+            .map_err(MobileAuthError::Store)
     }
 
     pub async fn logout(&self, actor: &MobileActor) -> Result<(), MobileAuthError> {

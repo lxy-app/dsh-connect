@@ -88,6 +88,7 @@ pub struct AuditPage {
 
 #[async_trait]
 pub trait AdminStore: Send + Sync {
+    async fn list_users(&self) -> Result<Vec<AdminUser>, AdminError>;
     async fn user_for_login(
         &self,
         normalized_email: &str,
@@ -227,6 +228,10 @@ impl AdminService {
 
     pub async fn audit_page(&self, query: &AuditQuery) -> Result<AuditPage, AdminError> {
         self.store.audit_page(query).await
+    }
+
+    pub async fn users(&self) -> Result<Vec<AdminUser>, AdminError> {
+        self.store.list_users().await
     }
 
     pub async fn approval_policy(&self) -> Result<Option<ApprovalPolicy>, AdminError> {

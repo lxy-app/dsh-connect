@@ -66,6 +66,17 @@ pub trait IdempotencyStore: Send + Sync {
     ) -> Result<Completion, IdempotencyStoreError>;
 }
 
+/// Read-only projection used to restore actor-namespaced prompt ids in queue pages.
+/// Keeping it separate preserves the narrow durable-command mutation port above.
+#[async_trait]
+pub trait PromptRequestIdStore: Send + Sync {
+    async fn prompt_request_ids(
+        &self,
+        actor: &UserId,
+        device_id: &DeviceId,
+    ) -> Result<Vec<RequestId>, IdempotencyStoreError>;
+}
+
 #[derive(Debug, Error)]
 pub enum IdempotencyStoreError {
     #[error("idempotency storage operation failed")]

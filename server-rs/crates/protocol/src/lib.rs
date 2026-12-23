@@ -32,7 +32,8 @@ pub use interaction::{
 };
 pub use mobile::{
     MobileDeviceResponse, MobileLoginRequest, MobileMeResponse, MobilePromptRequest,
-    MobileRefreshRequest, MobileSessionResponse, MobileUserResponse,
+    MobileQueueAck, MobileQueueCursor, MobileQueueItem, MobileQueuePage, MobileQueueUpdateRequest,
+    MobileRefreshRequest, MobileSessionResponse, MobileUserResponse, SessionQueueListParams,
 };
 pub use model::{
     MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,

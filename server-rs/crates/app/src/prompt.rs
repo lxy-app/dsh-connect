@@ -197,6 +197,40 @@ impl PromptService {
         .await
     }
 
+    pub async fn update_queue(
+        &self,
+        request: PromptRequest,
+        item_id: String,
+        action: String,
+    ) -> Result<Arc<CommandResult>, PromptError> {
+        if request.timeout.is_zero() || request.timeout > Duration::from_secs(120) {
+            return Ok(command_error(
+                "invalid_request",
+                "timeoutMs must be between 1 and 120000",
+                false,
+            ));
+        }
+        if RequestId::new(item_id.clone()).is_err() || (action != "remove" && action != "steer") {
+            return Ok(command_error(
+                "invalid_request",
+                "invalid queue action or item",
+                false,
+            ));
+        }
+        let params = SessionQueueUpdateParams {
+            action,
+            item_id,
+            session_id: request.session_id.as_str().to_owned(),
+            workspace_id: request.workspace_id.as_str().to_owned(),
+        };
+        self.execute_durable(
+            request,
+            DurableMethod::SessionQueueUpdate,
+            encode_params(&params)?,
+        )
+        .await
+    }
+
     async fn execute_durable(
         &self,
         request: PromptRequest,
@@ -406,6 +440,17 @@ struct SessionModelSelectParams {
     provider: String,
     #[serde(rename = "reasoningEffort", skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
+    #[serde(rename = "sessionId")]
+    session_id: String,
+    #[serde(rename = "workspaceId")]
+    workspace_id: String,
+}
+
+#[derive(Serialize)]
+struct SessionQueueUpdateParams {
+    action: String,
+    #[serde(rename = "itemId")]
+    item_id: String,
     #[serde(rename = "sessionId")]
     session_id: String,
     #[serde(rename = "workspaceId")]

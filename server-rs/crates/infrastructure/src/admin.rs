@@ -63,6 +63,17 @@ impl PgAdminStore {
 
 #[async_trait]
 impl AdminStore for PgAdminStore {
+    async fn list_users(&self) -> Result<Vec<AdminUser>, AdminError> {
+        let rows = sqlx::query(
+            "SELECT id, email, display_name, role, status, last_login_at, created_at, updated_at
+             FROM users ORDER BY created_at ASC",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(AdminError::storage)?;
+        rows.iter().map(admin_user).collect()
+    }
+
     async fn user_for_login(
         &self,
         normalized_email: &str,

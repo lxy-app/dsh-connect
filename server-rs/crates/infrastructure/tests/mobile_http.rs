@@ -1,8 +1,10 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use dsh_connect_adapter::{
+    attachments::AttachmentService,
     connector::{ConnectorHub, connector_router},
     mobile::mobile_router_with_revoker,
+    sessions::MobileSessionService,
 };
 use dsh_connect_app::{
     CommandTransportProvider, DurableCommandService, MobileAuthService, MobileEventIdentity,
@@ -10,6 +12,7 @@ use dsh_connect_app::{
 };
 use dsh_connect_domain::{DeviceId, MobileDeviceId, RequestId, UserId};
 use dsh_connect_infrastructure::{
+    attachments::PgAttachmentStore,
     devices::PgDeviceStore,
     idempotency::PgIdempotencyStore,
     mobile_auth::{PgMobileAuthStore, PgMobileSessionRevoker},
@@ -40,19 +43,39 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
     let events = RevocationRegistry::new();
     let mobile_store = PgMobileAuthStore::new(database.clone());
     let auth = MobileAuthService::new(Arc::new(mobile_store.clone()));
+    let devices = Arc::new(PgDeviceStore::new(database.clone()));
+    let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
+    let idempotency = Arc::new(PgIdempotencyStore::new(database.clone()));
     let transports: Arc<dyn CommandTransportProvider> = Arc::new(hub.clone());
     let prompts = PromptService::new(
-        DurableCommandService::with_provider(
-            Arc::new(PgIdempotencyStore::new(database.clone())),
-            transports,
-        ),
-        Arc::new(PgPromptAuthorizer::new(database.clone())),
+        DurableCommandService::with_provider(idempotency.clone(), transports),
+        access.clone(),
     );
     let revoker =
         PgMobileSessionRevoker::new(mobile_store, prompts.revocation_gate(), events.clone());
-    let app = connector_router(Arc::new(PgDeviceStore::new(database.clone())), hub.clone()).merge(
-        mobile_router_with_revoker(auth, prompts.clone(), Arc::new(revoker)),
+    let attachments = AttachmentService::new(
+        Arc::new(PgAttachmentStore::new(database.clone())),
+        access.clone(),
+        access.clone(),
+        devices.clone(),
+        PathBuf::from("/unused-mobile-http-attachments"),
+        "off",
     );
+    let sessions = MobileSessionService::new(
+        hub.clone(),
+        devices.clone(),
+        access,
+        prompts.clone(),
+        attachments,
+        idempotency,
+    );
+    let app = connector_router(devices, hub.clone())
+        .merge(mobile_router_with_revoker(
+            auth.clone(),
+            prompts.clone(),
+            Arc::new(revoker),
+        ))
+        .merge(sessions.router(auth));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     let server = tokio::spawn(async move {
@@ -161,6 +184,248 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
         tokio::time::timeout(Duration::from_millis(100), connector.next())
             .await
             .is_err()
+    );
+
+    let queue_path = "/v1/mobile/sessions/ses-1/queue";
+    let unauthenticated = http
+        .get(format!(
+            "{base_url}{queue_path}?deviceId=dev-http&workspaceId=ws-1&offset=bad"
+        ))
+        .send()
+        .await
+        .expect("unauthenticated queue request");
+    assert_eq!(unauthenticated.status(), 401);
+    let invalid_cursor = http
+        .get(format!(
+            "{base_url}{queue_path}?deviceId=dev-http&workspaceId=ws-1&itemId=item-1&offset=0"
+        ))
+        .bearer_auth(&access)
+        .send()
+        .await
+        .expect("invalid queue cursor");
+    assert_eq!(invalid_cursor.status(), 400);
+
+    let reading = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!(
+                "{base_url}{queue_path}?deviceId=dev-http&workspaceId=ws-1"
+            ))
+            .bearer_auth(access)
+            .send()
+            .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.queue.list");
+    assert_eq!(
+        command["params"],
+        json!({"sessionId":"ses-1","workspaceId":"ws-1"})
+    );
+    assert_eq!(command["timeoutMs"], 15_000);
+    let queue_read_wire = command["requestId"].as_str().expect("queue wire id");
+    assert_ne!(queue_read_wire, wire);
+    let other_wire = mobile_wire_request_id(
+        Some(&UserId::new("usr-other").expect("other user")),
+        &RequestId::new("req-http").expect("request"),
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": queue_read_wire,
+                "result": {
+                    "items": [
+                        {"id":"item-1","requestId":wire.clone(),"text":"continue"},
+                        {"id":"item-2","requestId":other_wire.clone(),"text":"other"}
+                    ],
+                    "next": {"itemId":"item-2","offset":2,"revision":"rev-1"}
+                }
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("queue result");
+    let page = reading
+        .await
+        .expect("queue read task")
+        .expect("queue read response");
+    assert_eq!(page.status(), 200);
+    let page: Value = page.json().await.expect("queue page");
+    assert_eq!(page["items"][0]["requestId"], "req-http");
+    assert_eq!(page["items"][1]["requestId"], other_wire);
+    assert_eq!(page["next"]["offset"], 2);
+
+    let reading = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.get(format!(
+                "{base_url}{queue_path}?deviceId=dev-http&workspaceId=ws-1&itemId=item-2&offset=2&revision=rev-1"
+            ))
+            .bearer_auth(access)
+            .send()
+            .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.queue.list");
+    assert_eq!(
+        command["params"],
+        json!({
+            "itemId":"item-2",
+            "offset":2,
+            "revision":"rev-1",
+            "sessionId":"ses-1",
+            "workspaceId":"ws-1"
+        })
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v":1,
+                "type":"result",
+                "requestId":command["requestId"],
+                "result":{"items":[]}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("empty queue result");
+    let empty = reading
+        .await
+        .expect("empty queue task")
+        .expect("empty queue response");
+    assert_eq!(empty.status(), 200);
+    assert_eq!(
+        empty.bytes().await.expect("empty queue body"),
+        br#"{"items":[]}"#[..]
+    );
+
+    let invalid_action = http
+        .post(format!("{base_url}{queue_path}"))
+        .bearer_auth(&access)
+        .json(&json!({
+            "requestId":"req-queue-invalid",
+            "deviceId":"dev-http",
+            "workspaceId":"ws-1",
+            "itemId":"item-1",
+            "action":"cancel"
+        }))
+        .send()
+        .await
+        .expect("invalid queue action");
+    assert_eq!(invalid_action.status(), 400);
+    let strict = http
+        .post(format!("{base_url}{queue_path}"))
+        .bearer_auth(&access)
+        .json(&json!({
+            "requestId":"req-queue-strict",
+            "deviceId":"dev-http",
+            "workspaceId":"ws-1",
+            "itemId":"item-1",
+            "action":"steer",
+            "text":"not allowed"
+        }))
+        .send()
+        .await
+        .expect("strict queue body");
+    assert_eq!(strict.status(), 400);
+
+    let update = json!({
+        "requestId":"req-queue-steer",
+        "deviceId":"dev-http",
+        "workspaceId":"ws-1",
+        "itemId":"item-1",
+        "action":"steer"
+    });
+    let updating = tokio::spawn({
+        let http = http.clone();
+        let access = access.clone();
+        let update = update.clone();
+        let base_url = base_url.clone();
+        async move {
+            http.post(format!("{base_url}{queue_path}"))
+                .bearer_auth(access)
+                .json(&update)
+                .send()
+                .await
+        }
+    });
+    let command = next_value(&mut connector).await;
+    assert_eq!(command["method"], "session.queue.update");
+    assert_eq!(
+        command["params"],
+        json!({
+            "action":"steer",
+            "itemId":"item-1",
+            "sessionId":"ses-1",
+            "workspaceId":"ws-1"
+        })
+    );
+    assert_eq!(
+        command["requestId"],
+        mobile_wire_request_id(
+            Some(&UserId::new("usr-mobile").expect("user")),
+            &RequestId::new("req-queue-steer").expect("request"),
+        )
+    );
+    connector
+        .send(Message::Text(
+            json!({
+                "v":1,
+                "type":"result",
+                "requestId":command["requestId"],
+                "result":{"accepted":true}
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("queue update result");
+    let updated = updating
+        .await
+        .expect("queue update task")
+        .expect("queue update response");
+    assert_eq!(updated.status(), 200);
+    assert_eq!(
+        updated.bytes().await.expect("update body"),
+        br#"{"accepted":true}"#[..]
+    );
+
+    let replay = http
+        .post(format!("{base_url}{queue_path}"))
+        .bearer_auth(&access)
+        .json(&update)
+        .send()
+        .await
+        .expect("queue update replay");
+    assert_eq!(replay.status(), 200);
+    assert_eq!(
+        replay.bytes().await.expect("replay body"),
+        br#"{"accepted":true}"#[..]
+    );
+    let mut changed = update.clone();
+    changed["itemId"] = Value::String("item-2".to_owned());
+    let conflict = http
+        .post(format!("{base_url}{queue_path}"))
+        .bearer_auth(&access)
+        .json(&changed)
+        .send()
+        .await
+        .expect("queue update conflict");
+    assert_eq!(conflict.status(), 409);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), connector.next())
+            .await
+            .is_err(),
+        "queue replay and conflict must not send another command"
     );
 
     let strict = http

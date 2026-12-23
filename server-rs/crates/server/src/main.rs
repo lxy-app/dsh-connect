@@ -1,8 +1,10 @@
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context;
+use clap::Parser;
 use dsh_connect_adapter::{
-    admin::{admin_device_router, admin_router, audit_requests},
+    admin::{admin_device_router, admin_mobile_device_router, admin_router, audit_requests},
+    admin_sessions::admin_session_router,
     attachments::AttachmentService,
     bootstrap::bootstrap_pairing_router,
     connector::{ConnectorDeviceRevoker, ConnectorHub, connector_router_with_interactions},
@@ -36,13 +38,23 @@ use tokio_util::sync::CancellationToken;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[derive(Debug, Parser)]
+#[command(name = "dsh-connect-server")]
+struct Arguments {
+    /// Path to the TOML configuration file.
+    #[arg(long, default_value = "config.toml")]
+    config: PathBuf,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let config = AppConfig::from_env()?;
+    let arguments = Arguments::parse();
+    let config = AppConfig::from_file(&arguments.config)?;
     init_tracing()?;
     let listen_addr = config.listen_addr();
     let listener = TcpListener::bind(listen_addr).await?;
     let (router, runtime) = build_runtime(&config).await?;
+    let router = router.layer(axum::middleware::from_fn(http::log_requests));
     let mut components_shutdown = false;
     let tasks = TaskSupervisor::new();
     tracing::info!(%listen_addr, api_enabled = config.api_enabled(), "DSH Connect Rust Server listening");
@@ -174,10 +186,8 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         .await?;
     let hub = ConnectorHub::new();
     let transports: Arc<dyn CommandTransportProvider> = Arc::new(hub.clone());
-    let commands = DurableCommandService::with_provider(
-        Arc::new(PgIdempotencyStore::new(database.clone())),
-        transports,
-    );
+    let idempotency = Arc::new(PgIdempotencyStore::new(database.clone()));
+    let commands = DurableCommandService::with_provider(idempotency.clone(), transports.clone());
     let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
     let prompts = PromptService::new(commands.clone(), access.clone());
     let interactions = InteractionService::new(
@@ -213,15 +223,16 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         access,
         prompts.clone(),
         attachments.clone(),
+        idempotency,
     );
     let pairing = PairingService::new(Arc::new(PgPairingStore::new(database.clone())));
-    let mobile_store = PgMobileAuthStore::new(database.clone());
-    let revoker = PgMobileSessionRevoker::new(
-        mobile_store.clone(),
+    let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
+    let revoker = Arc::new(PgMobileSessionRevoker::new(
+        mobile_store.as_ref().clone(),
         prompts.revocation_gate(),
         events.clone(),
-    );
-    let auth = MobileAuthService::new(Arc::new(mobile_store));
+    ));
+    let auth = MobileAuthService::new(mobile_store);
     let router = health
         .merge(bootstrap_pairing_router(
             pairing.clone(),
@@ -242,6 +253,17 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         .merge(follow.router(auth.clone()))
         .merge(interactions.router(auth.clone()))
         .merge(admin_router(admin.clone(), interactions.clone()))
+        .merge(admin_mobile_device_router(
+            admin.clone(),
+            auth.clone(),
+            revoker.clone(),
+        ))
+        .merge(admin_session_router(
+            admin.clone(),
+            device_store.clone(),
+            transports,
+            config.bootstrap_token().clone(),
+        ))
         .merge(admin_device_router(
             admin.clone(),
             device_store,
@@ -254,7 +276,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         .merge(mobile_router_with_attachments(
             auth,
             prompts.clone(),
-            Arc::new(revoker),
+            revoker,
             attachments,
         ));
     let router = router.layer(axum::middleware::from_fn_with_state(

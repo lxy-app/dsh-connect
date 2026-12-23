@@ -10,9 +10,10 @@ use axum::{
 };
 use dsh_connect_app::{
     AdminDevice, AdminError, AdminService, AdminUser, ApprovalPolicy, AuditEntry, AuditQuery,
-    DeviceStore, DeviceStoreError, PairingService,
+    DeviceStore, DeviceStoreError, MobileAuthService, MobileDevice, MobileSessionRevoker,
+    PairingService,
 };
-use dsh_connect_domain::{DeviceId, Role};
+use dsh_connect_domain::{DeviceId, MobileDeviceId, Role};
 use dsh_connect_protocol::ApiErrorResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,6 +30,13 @@ struct AdminDeviceState {
     server_url: String,
 }
 
+#[derive(Clone)]
+struct AdminMobileDeviceState {
+    admin: AdminService,
+    mobile: MobileAuthService,
+    revoker: Arc<dyn MobileSessionRevoker>,
+}
+
 pub fn admin_router(service: AdminService, interactions: InteractionService) -> Router {
     Router::new()
         .route("/v1/admin/auth/login", post(login))
@@ -37,6 +45,7 @@ pub fn admin_router(service: AdminService, interactions: InteractionService) -> 
         .route("/v1/admin/me", get(me))
         .route("/v1/admin/overview", get(overview))
         .route("/v1/admin/audit", get(audit))
+        .route("/v1/admin/users", get(list_users))
         .route(
             "/v1/admin/approval-policy",
             get(approval_policy).patch(update_approval_policy),
@@ -72,6 +81,24 @@ pub fn admin_device_router(
             pairing,
             revoker,
             server_url,
+        })
+}
+
+pub fn admin_mobile_device_router(
+    service: AdminService,
+    mobile: MobileAuthService,
+    revoker: Arc<dyn MobileSessionRevoker>,
+) -> Router {
+    Router::new()
+        .route("/v1/admin/mobile-devices", get(list_mobile_devices))
+        .route(
+            "/v1/admin/mobile-devices/{mobile_device_id}/revoke",
+            post(revoke_mobile_device),
+        )
+        .with_state(AdminMobileDeviceState {
+            admin: service,
+            mobile,
+            revoker,
         })
 }
 
@@ -411,6 +438,90 @@ async fn list_devices(State(state): State<AdminDeviceState>, headers: HeaderMap)
     }
 }
 
+async fn list_users(
+    State((service, _)): State<(AdminService, InteractionService)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticate_read(&service, &headers).await {
+        return response;
+    }
+    match service.users().await {
+        Ok(users) => json_response(json!({
+            "users": users.iter().map(user_json).collect::<Vec<_>>(),
+        })),
+        Err(_) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "could not load users",
+            true,
+        ),
+    }
+}
+
+async fn list_mobile_devices(
+    State(state): State<AdminMobileDeviceState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = authenticate_read(&state.admin, &headers).await {
+        return response;
+    }
+    match state.mobile.list_devices().await {
+        Ok(devices) => json_response(json!({
+            "devices": devices.iter().map(mobile_device_json).collect::<Vec<_>>(),
+        })),
+        Err(_) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "could not load mobile devices",
+            true,
+        ),
+    }
+}
+
+async fn revoke_mobile_device(
+    State(state): State<AdminMobileDeviceState>,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    Path(mobile_device_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let user = match authenticate_write(&state.admin, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Ok(mobile_device_id) = MobileDeviceId::new(mobile_device_id) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "valid mobileDeviceId required",
+            false,
+        );
+    };
+    match state.revoker.revoke_device(&mobile_device_id).await {
+        Ok(true) => {
+            audit_management(
+                &state.admin,
+                &user,
+                "admin.mobile_device.revoke",
+                &address.ip().to_string(),
+            )
+            .await;
+            json_response(json!({"status":"revoked"}))
+        }
+        Ok(false) => error_response(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "mobile device not found",
+            false,
+        ),
+        Err(_) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "could not revoke mobile device",
+            true,
+        ),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RenameDeviceRequest {
@@ -662,6 +773,34 @@ fn device_json(device: &AdminDevice) -> Value {
     value
 }
 
+fn mobile_device_json(device: &MobileDevice) -> Value {
+    let mut value = json!({
+        "mobileDeviceId": device.id.as_str(),
+        "userId": device.user_id.as_str(),
+        "deviceName": device.device_name,
+        "platform": device.platform.as_str(),
+        "appVersion": device.app_version,
+        "status": device.status,
+        "createdAt": device.created_at.format(&Rfc3339).expect("timestamp"),
+        "updatedAt": device.updated_at.format(&Rfc3339).expect("timestamp"),
+    });
+    if let Some(last_seen_at) = device.last_seen_at {
+        insert_string(
+            &mut value,
+            "lastSeenAt",
+            last_seen_at.format(&Rfc3339).expect("timestamp"),
+        );
+    }
+    if let Some(revoked_at) = device.revoked_at {
+        insert_string(
+            &mut value,
+            "revokedAt",
+            revoked_at.format(&Rfc3339).expect("timestamp"),
+        );
+    }
+    value
+}
+
 fn audit_json(entry: AuditEntry) -> Value {
     let mut value = json!({
         "occurredAt": entry.occurred_at.format(&Rfc3339).expect("timestamp"),
@@ -771,7 +910,7 @@ async fn authenticate(service: &AdminService, headers: &HeaderMap) -> Result<Adm
         })
 }
 
-async fn authenticate_read(
+pub(crate) async fn authenticate_read(
     service: &AdminService,
     headers: &HeaderMap,
 ) -> Result<AdminUser, Response> {
@@ -834,7 +973,7 @@ fn policy_json(policy: ApprovalPolicy) -> Value {
     })
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get("Authorization")?.to_str().ok()?;
     let mut parts = value.split_whitespace();
     let scheme = parts.next()?;
@@ -887,7 +1026,12 @@ fn admin_error(error: AdminError) -> Response {
     error_response(status, code, message, retryable)
 }
 
-fn error_response(status: StatusCode, code: &str, message: &str, retryable: bool) -> Response {
+pub(crate) fn error_response(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    retryable: bool,
+) -> Response {
     let mut response = (
         status,
         axum::Json(ApiErrorResponse::new(code, message, retryable)),
@@ -899,7 +1043,7 @@ fn error_response(status: StatusCode, code: &str, message: &str, retryable: bool
     response
 }
 
-fn json_response(value: Value) -> Response {
+pub(crate) fn json_response(value: Value) -> Response {
     let mut response = (StatusCode::OK, axum::Json(value)).into_response();
     response
         .headers_mut()

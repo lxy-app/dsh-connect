@@ -1270,6 +1270,7 @@ async fn seed(database: &PgDatabase) {
 struct ServerProcess {
     child: Child,
     url: String,
+    config_path: Option<std::path::PathBuf>,
 }
 
 impl ServerProcess {
@@ -1278,27 +1279,49 @@ impl ServerProcess {
         let address = listener.local_addr().expect("address");
         drop(listener);
         let mut command = Command::new(binary);
-        command
-            .env("DSH_CONNECT_BOOTSTRAP_TOKEN", "differential-only")
-            .env("DSH_CONNECT_ATTACHMENTS", "readwrite")
-            .env(
-                "DSH_CONNECT_ATTACHMENT_DIR",
-                std::env::temp_dir().join("dsh-connect-go-rust-differential-attachments"),
-            )
-            .env("DSH_CONNECT_DATABASE_URL", test.database_url())
-            .env("DSH_CONNECT_LISTEN_ADDR", address.to_string())
-            .env("DSH_CONNECT_SERVER_URL", format!("http://{address}"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if rust {
+        let attachment_dir =
+            std::env::temp_dir().join("dsh-connect-go-rust-differential-attachments");
+        let config_path = if rust {
+            let path = std::env::temp_dir().join(format!(
+                "dsh-connect-rust-differential-{}-{}.toml",
+                std::process::id(),
+                address.port()
+            ));
+            let quote = |value: &str| serde_json::to_string(value).expect("TOML string");
+            let contents = format!(
+                r#"bootstrap_token = "differential-only"
+database_url = {}
+listen_addr = "{}"
+server_url = "http://{}"
+api_enabled = true
+run_migrations = false
+attachments_mode = "readwrite"
+attachment_dir = {}
+"#,
+                quote(&test.database_url()),
+                address,
+                address,
+                quote(&attachment_dir.to_string_lossy()),
+            );
+            std::fs::write(&path, contents).expect("write Rust differential configuration");
+            command.arg("--config").arg(&path);
+            Some(path)
+        } else {
             command
-                .env("DSH_CONNECT_RUST_ENABLE_API", "true")
-                .env("DSH_CONNECT_RUST_RUN_MIGRATIONS", "false");
-        }
+                .env("DSH_CONNECT_BOOTSTRAP_TOKEN", "differential-only")
+                .env("DSH_CONNECT_ATTACHMENTS", "readwrite")
+                .env("DSH_CONNECT_ATTACHMENT_DIR", &attachment_dir)
+                .env("DSH_CONNECT_DATABASE_URL", test.database_url())
+                .env("DSH_CONNECT_LISTEN_ADDR", address.to_string())
+                .env("DSH_CONNECT_SERVER_URL", format!("http://{address}"));
+            None
+        };
+        command.stdout(Stdio::null()).stderr(Stdio::null());
         let child = command.spawn().expect("spawn Server");
         let mut process = Self {
             child,
             url: format!("http://{address}"),
+            config_path,
         };
         process.wait_ready().await;
         process
@@ -1326,6 +1349,9 @@ impl ServerProcess {
     fn stop(&mut self) {
         self.child.kill().expect("stop Server");
         self.child.wait().expect("wait Server");
+        if let Some(path) = self.config_path.take() {
+            std::fs::remove_file(path).expect("remove Rust differential configuration");
+        }
     }
 }
 
@@ -1333,6 +1359,9 @@ impl Drop for ServerProcess {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(path) = self.config_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 

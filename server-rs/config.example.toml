@@ -1,0 +1,26 @@
+# DSH Connect Rust Server configuration.
+# Copy to config.toml and replace all development-only secrets before starting.
+
+# Required even in health-only mode. Generate with: openssl rand -hex 32
+bootstrap_token = "replace-with-a-long-random-token"
+
+# PostgreSQL 18 only; SQLite and MySQL are not supported by the Rust Server.
+database_url = "postgres://dsh:dsh@127.0.0.1:5432/dsh_connect?sslmode=disable"
+
+# Optional defaults.
+listen_addr = "127.0.0.1:8787"
+server_url = "http://127.0.0.1:8787"
+
+# Health-only mode by default. run_migrations = true requires api_enabled = true.
+# Never let Go and Rust automatically migrate the same database concurrently.
+api_enabled = false
+run_migrations = false
+
+# off disables attachment routes; read allows downloads; readwrite also allows uploads.
+attachments_mode = "read"
+attachment_dir = "./dsh-connect-attachments"
+
+# Optional first-Owner bootstrap. Email and password must be configured together.
+# owner_email = "owner@example.com"
+# owner_password = "replace-with-a-strong-password"
+# owner_name = "Owner"

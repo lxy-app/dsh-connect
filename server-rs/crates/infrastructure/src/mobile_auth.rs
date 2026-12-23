@@ -42,22 +42,32 @@ impl PgMobileSessionRevoker {
             events,
         }
     }
+
+    async fn revoke_by_id(&self, device_id: &MobileDeviceId) -> Result<bool, MobileAuthError> {
+        let _guard = self.gate.lock_revocation().await;
+        let revoked = self
+            .store
+            .revoke_device(device_id, OffsetDateTime::now_utc())
+            .await
+            .map_err(MobileAuthError::Store)?;
+        if revoked {
+            self.events.close_mobile_device(device_id);
+        }
+        Ok(revoked)
+    }
 }
 
 #[async_trait]
 impl MobileSessionRevoker for PgMobileSessionRevoker {
     async fn revoke(&self, actor: &MobileActor) -> Result<(), MobileAuthError> {
-        let _guard = self.gate.lock_revocation().await;
-        let revoked = self
-            .store
-            .revoke_device(&actor.device.id, OffsetDateTime::now_utc())
-            .await
-            .map_err(MobileAuthError::Store)?;
-        if !revoked {
+        if !self.revoke_by_id(&actor.device.id).await? {
             return Err(MobileAuthError::Unauthorized);
         }
-        self.events.close_mobile_device(&actor.device.id);
         Ok(())
+    }
+
+    async fn revoke_device(&self, device_id: &MobileDeviceId) -> Result<bool, MobileAuthError> {
+        self.revoke_by_id(device_id).await
     }
 }
 
@@ -157,6 +167,18 @@ impl MobileAuthStore for PgMobileAuthStore {
             device: device.clone(),
             user,
         }))
+    }
+
+    async fn list_devices(&self) -> Result<Vec<MobileDevice>, MobileStoreError> {
+        let rows = sqlx::query(
+            "SELECT id, user_id, device_name, platform, app_version, status,
+                    created_at, updated_at, last_seen_at, revoked_at
+             FROM mobile_devices ORDER BY created_at DESC",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(MobileStoreError::storage)?;
+        rows.iter().map(device_from_row).collect()
     }
 
     async fn authenticate_access(

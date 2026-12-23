@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 bcrypt.workspace = true
+config.workspace = true
 dsh-connect-app.workspace = true
 dsh-connect-domain.workspace = true
 secrecy.workspace = true

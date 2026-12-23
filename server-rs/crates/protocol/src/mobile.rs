@@ -102,3 +102,74 @@ pub struct MobileMeResponse {
     pub mobile_device: MobileDeviceResponse,
     pub user: MobileUserResponse,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobileQueueUpdateRequest {
+    #[serde(rename = "requestId", default, deserialize_with = "null_default")]
+    pub request_id: String,
+    #[serde(rename = "deviceId", default, deserialize_with = "null_default")]
+    pub device_id: String,
+    #[serde(rename = "workspaceId", default, deserialize_with = "null_default")]
+    pub workspace_id: String,
+    #[serde(rename = "itemId", default, deserialize_with = "null_default")]
+    pub item_id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub action: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MobileQueuePage {
+    pub items: Vec<MobileQueueItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<MobileQueueCursor>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MobileQueueItem {
+    #[serde(default, deserialize_with = "null_default")]
+    pub id: String,
+    #[serde(
+        rename = "requestId",
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub request_id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MobileQueueCursor {
+    pub revision: String,
+    #[serde(rename = "itemId")]
+    pub item_id: String,
+    pub offset: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionQueueListParams {
+    #[serde(rename = "itemId", skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct MobileQueueAck {
+    pub accepted: bool,
+}
+
+fn null_default<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}

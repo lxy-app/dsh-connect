@@ -69,6 +69,8 @@ pub struct SessionListParams {
     pub workspace_ids: Vec<String>,
     #[serde(rename = "pageBytes")]
     pub page_bytes: u32,
+    #[serde(rename = "pageCursor", skip_serializing_if = "Option::is_none")]
+    pub page_cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

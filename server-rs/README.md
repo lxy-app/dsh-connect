@@ -36,7 +36,7 @@ cli ──→ 未来的版本化 API client ──→ protocol
 ## 当前能力
 
 - `GET /healthz` 返回 `{"status":"ok"}`，只表示进程存活，不表示 PostgreSQL readiness。
-- `AppConfig` 要求非空 `DSH_CONNECT_BOOTSTRAP_TOKEN` 和 PostgreSQL URL；SQLite URL 明确拒绝。
+- `AppConfig` 只从 `--config` 指定的 TOML 文件加载业务配置，不读取 `.env` 或环境变量覆盖；要求非空 `bootstrap_token` 和 PostgreSQL `database_url`，SQLite URL 明确拒绝。
 - `PgDatabase` 只使用 SQLx PostgreSQL 驱动；构建门禁拒绝 `sqlx-mysql`、`sqlx-sqlite` 和 `libsqlite3-sys`。
 - `migrations/202612210001_ent_baseline.sql` 内嵌于二进制，通过 SQLx 显式版本账本执行；是否以及何时迁移由调用方决定。
 - `IdempotencyStore` 只提供按 actor+requestId 查询和原子完成；`PgIdempotencyStore` 将唯一冲突映射为 `AlreadyExists`，不在 Store 内执行命令或等待 WSS。
@@ -58,6 +58,7 @@ make run-server-rs     # 仅启动初始化骨架
 
 ```sh
 cd server-rs
+cp config.example.toml config.toml # 随后填写本地 Token、数据库 URL 等配置
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -68,15 +69,14 @@ cargo run -p dsh-connect-cli -- --help
 
 ```sh
 cd server-rs
-DSH_CONNECT_BOOTSTRAP_TOKEN='local-development-only' \
-DSH_CONNECT_DATABASE_URL='postgres://dsh:dsh@127.0.0.1:5432/dsh_connect?sslmode=disable' \
-DSH_CONNECT_LISTEN_ADDR='127.0.0.1:8788' \
-cargo run -p dsh-connect-server
+cargo run -p dsh-connect-server -- --config ./config.toml
 
-curl --fail http://127.0.0.1:8788/healthz
+curl --fail http://127.0.0.1:8787/healthz
 ```
 
-当前不会使用上述数据库 URL 建立连接。不要在 Go Server 已占用 8787 时以同一地址并行启动。
+默认健康模式不会使用上述数据库 URL 建立连接。不要在 Go Server 已占用 8787 时以同一地址并行启动；可在 TOML 中同时调整 `listen_addr`、`server_url` 和下方 curl 端口。`make run-server-rs` 默认使用 `server-rs/config.toml`，也可通过 `DSH_CONNECT_RUST_CONFIG=/absolute/path/to/config.toml` 指定其他文件，该 Make 变量只用于生成 `--config` 参数。
+
+主入口会在每个 HTTP 请求完成后输出 `info` 级日志，包含 method、不含 query 的 path、HTTP status 和耗时；默认日志级别为 `info`，可用 `RUST_LOG` 调整。请求日志不记录 query、Header 或正文，避免 Access Token 和会话内容进入日志。
 
 ## Docker 镜像
 
@@ -89,17 +89,17 @@ docker build \
   .
 ```
 
-镜像使用多阶段 Alpine 构建，运行用户为 UID/GID `10001`，监听 `0.0.0.0:8787`。默认仍是仅健康检查模式，不连接数据库；即使如此，当前配置校验仍要求传入非空 bootstrap token 和 PostgreSQL URL：
+镜像使用多阶段 Alpine 构建，运行用户为 UID/GID `10001`。挂载的 TOML 应将 `listen_addr` 设为 `0.0.0.0:8787`，并按容器网络设置 `database_url`、`server_url` 和 `attachment_dir=/data/attachments`。默认仍是仅健康检查模式，不连接数据库；即使如此，当前配置校验仍要求非空 bootstrap token 和 PostgreSQL URL：
 
 ```sh
 docker run --rm \
   -p 8787:8787 \
-  -e DSH_CONNECT_BOOTSTRAP_TOKEN='local-development-only' \
-  -e DSH_CONNECT_DATABASE_URL='postgres://dsh:dsh@host.docker.internal:5432/dsh_connect?sslmode=disable' \
+  --mount type=bind,src="$PWD/server-rs/config.toml",dst=/app/config.toml,readonly \
+  -v dsh-connect-rs-attachments:/data/attachments \
   lxyapp/dsh-connect-rs:0.4.0-dev
 ```
 
-也可以使用根目录 `.env` 和 Compose；先复制 `.env.example` 并填写 PostgreSQL 18、Token、外部 URL 与 Owner 配置：
+也可以使用 Compose；先复制 `server-rs/config.example.toml` 为 `server-rs/config.toml`，并填写 PostgreSQL 18、Token、外部 URL 与 Owner 配置：
 
 ```sh
 docker compose -f docker-compose.server-rs.yml build
@@ -107,15 +107,15 @@ docker compose -f docker-compose.server-rs.yml up -d
 docker compose -f docker-compose.server-rs.yml ps
 ```
 
-Compose 通过 `env_file` 把 `.env` 传入容器，并强制覆盖容器内的监听地址和附件目录。`DSH_CONNECT_HTTP_PORT` 控制宿主机端口，Go Server 已占用 8787 时可设为 8788；同时应让 `DSH_CONNECT_SERVER_URL` 反映实际外部地址和端口。
+Compose 将 TOML 只读挂载到 `/app/config.toml`，Rust Server 不读取 `.env`。Compose 自己的 `DSH_CONNECT_HTTP_PORT` 仍控制宿主机端口，Go Server 已占用 8787 时可在根目录 `.env` 设为 8788；同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
 
 同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；Rust API 必须显式启用后才能登录。当前 Rust Admin API 尚不完整，未实现的管理页不能视为可用。
 
-显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `DSH_CONNECT_SERVER_URL`。只有专用实例允许设置 `DSH_CONNECT_RUST_RUN_MIGRATIONS=true`；不得让 Go/Rust 同时自动迁移同一数据库。该开发镜像不是生产切换或完整 v1 兼容承诺。
+显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `server_url`。只有专用实例允许设置 `run_migrations=true`；不得让 Go/Rust 同时自动迁移同一数据库。该开发镜像不是生产切换或完整 v1 兼容承诺。
 
 ## PostgreSQL 18 与 migration
 
-`PgDatabase::migrate()` 只会在 `DSH_CONNECT_RUST_ENABLE_API=true` 且 `DSH_CONNECT_RUST_RUN_MIGRATIONS=true` 时由主入口调用。API 开启但未授权 migration 时，启动会验证 SQLx baseline 和关键表，失败关闭。禁止 Go/Rust 同时自动迁移同一个生产库。
+`PgDatabase::migrate()` 只会在 TOML 的 `api_enabled=true` 且 `run_migrations=true` 时由主入口调用。API 开启但未授权 migration 时，启动会验证 SQLx baseline 和关键表，失败关闭。禁止 Go/Rust 同时自动迁移同一个生产库。
 
 当前 baseline 来自真实 Go/ent PostgreSQL 18 schema，保留全部 18 张业务/历史表及索引。它只新增缺失表/列，并替换已知的旧全局 requestId 唯一索引；不删除业务行、旧手机表或旧 Expert 表。集成测试验证：
 
@@ -227,15 +227,17 @@ Connector route 已在显式 Rust API 模式挂接；配对和事件/follow 仍�
 
 `dsh-connect-server` 默认仅提供健康检查，不连接数据库。显式 API 示例：
 
+```toml
+# server-rs/config.toml；其余必填项见 config.example.toml
+api_enabled = true
+run_migrations = true
+```
+
 ```sh
-DSH_CONNECT_RUST_ENABLE_API=true \
-DSH_CONNECT_RUST_RUN_MIGRATIONS=true \
-DSH_CONNECT_BOOTSTRAP_TOKEN='local-development-only' \
-DSH_CONNECT_DATABASE_URL='postgres://dsh:dsh@127.0.0.1:5432/dsh_connect?sslmode=disable' \
 make run-server-rs
 ```
 
-Fresh/ent 接管后可把 `RUN_MIGRATIONS` 改回 `false`；启动会验证 baseline。未迁移库拒绝启动，不会暗中迁移。真实进程 smoke 覆盖健康模式不连库、显式迁移、已接管重启和未迁移拒绝。主入口先成功绑定监听端口，再执行任何数据库启动副作用；地址占用失败不会迁移或清理仍在运行实例的 online presence。Rust 当前不执行 Go 的 Owner bootstrap、邀请或 Admin 初始化；fresh 数据库仍需通过现有受信管理流程准备用户与设备，不能把空库启动等同于完整产品可用。
+Fresh/ent 接管后可把 `run_migrations` 改回 `false`；启动会验证 baseline。未迁移库拒绝启动，不会暗中迁移。真实进程 smoke 覆盖健康模式不连库、显式迁移、已接管重启和未迁移拒绝。主入口先成功绑定监听端口，再执行任何数据库启动副作用；地址占用失败不会迁移或清理仍在运行实例的 online presence。Rust 当前不执行 Go 的 Owner bootstrap、邀请或 Admin 初始化；fresh 数据库仍需通过现有受信管理流程准备用户与设备，不能把空库启动等同于完整产品可用。
 
 SIGINT/SIGTERM 后先取消 HTTP 新准入，并立即关闭 follow/prompt/Hub，再等待 HTTP 排空；每个阶段最多 10 秒。随后等待命令结果、后台任务，最后关闭 PostgreSQL。主入口始终提供 ConnectInfo，Mobile 限流可用。
 
@@ -320,6 +322,8 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 
 Go/Rust 差分覆盖方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、离线 warnings、timeout details、隐藏 workspace 和非法 limit。尚未实现多桌面 fanout、多页 list 聚合、附件学习或 Expert 管理。
 
+同一 Session Router 还提供 `GET/POST /v1/mobile/sessions/{sessionId}/queue`：GET 支持完整游标分页、RPC 前后 read 复核和 Mobile 原始 requestId 还原；POST 仅接受 remove/steer，复用 prompt scope、提交 fence 与 PostgreSQL 持久幂等，并校验桌面 `{accepted:true}` 确认。真实 PostgreSQL 18 + Mobile HTTP + Connector WS 闭环覆盖路由、游标、requestId 还原、严格输入、更新回放与异参冲突。
+
 ## 模型目录与选择
 
 显式 Rust API 模式新增：
@@ -336,7 +340,7 @@ Go/Rust 差分覆盖两种 catalog、selection、命令帧、响应和持久重�
 
 ## 附件上传、下载与 prompt 引用
 
-显式 Rust API 模式实现 `DSH_CONNECT_ATTACHMENTS=off|read|readwrite`（默认 read）和 `DSH_CONNECT_ATTACHMENT_DIR`。off 关闭全部附件入口，read 仅允许下载，readwrite 才允许上传。
+显式 Rust API 模式实现 TOML `attachments_mode="off"|"read"|"readwrite"`（默认 read）和 `attachment_dir`。off 关闭全部附件入口，read 仅允许下载，readwrite 才允许上传。
 
 - `POST /v1/mobile/sessions/{sessionId}/attachments` 接收 raw bytes 和 `X-DSH-Attachment-Name`，要求 Content-Length，单文件最大 20MiB；display name 禁止路径分隔符。
 - 字节按 SHA-256 内容寻址原子落盘，目录权限 0700、文件权限 0600；数据库只保存索引和 upload/mobileDevice/device/session/workspace 绑定。
@@ -373,15 +377,17 @@ Go/Rust 差分覆盖 approval pending、allow-once respond、并发决定仅一�
 
 ## Owner/Admin、交互设置与审计
 
-`DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL/PASSWORD` 可幂等创建首个 Owner；email 入库前统一 trim+lowercase，已有任意用户时不会覆盖现有凭据。Owner email/password 必须成对配置，display name 默认 Owner。
+TOML `owner_email`/`owner_password` 可幂等创建首个 Owner；email 入库前统一 trim+lowercase，已有任意用户时不会覆盖现有凭据。Owner email/password 必须成对配置，`owner_name` 默认 Owner。
 
 Admin 使用 bearer session：
 
 - `POST /v1/admin/auth/login` 校验 active owner/admin/auditor 与 bcrypt，明文 token 仅返回一次，数据库只存 hash，默认 7 天有效。
 - `POST /v1/admin/auth/logout` 撤销 session；`GET /v1/admin/auth/me` 返回无密码用户。auditor 可登录并只读访问管理页；member 登录与个人 `/v1/me/*` 页面尚未开放。
 - `GET /v1/admin/overview` 提供设备/用户计数、pending interactions 与最近审计；`GET /v1/admin/audit` 支持 action/actor/deviceId/result/时间范围过滤和分页。
+- `GET /v1/admin/sessions` 支持 Admin/Bootstrap Bearer，以最多 4 路并发聚合桌面 Connector 的会话元数据，支持分页、权限复核与单设备失败 warning；响应不包含正文、消息或工作区路径。
 - `GET/PATCH /v1/admin/approval-policy` 管理 remoteEnabled 和 30..86400 秒 TTL。启动幂等创建 revision=1 默认策略行，更新使用原子条件 UPDATE；禁用立即清空 pending/decided，TTL 修改将现有项收窄到 createdAt + ttl，提交 fence 同时复查 enabled 与最新 expires_at。
 - `GET /v1/admin/devices` 返回桌面、工作区、授权 scopes 与 `hasToken`；`PATCH /v1/admin/devices/{deviceId}` 改名，`POST .../revoke` 吊销并断开 Connector/事件订阅，`DELETE` 删除记录。读接口允许 owner/admin/auditor，写接口仅 owner/admin。
+- `GET /v1/admin/users` 返回按创建时间排序的无密码用户投影；`GET /v1/admin/mobile-devices` 按最新创建排序返回手机登录设备，`POST /v1/admin/mobile-devices/{mobileDeviceId}/revoke` 清空全部手机凭据并关闭对应事件订阅。读接口允许 owner/admin/auditor，吊销仅 owner/admin。
 - `POST /v1/admin/pairing-codes` 由 owner/admin 签发一次性配对码并返回 `pairingId`；`GET /v1/admin/pairing-codes` 返回最近 20 条 active/waiting/used/expired 生命周期记录，不回显明文或 hash。
 
 HTTP 审计中间件与领域审计记录关键写操作的操作者、来源 IP 和结果，不记录正文、token 或会话内容。真实 PG 集成测试覆盖 Owner 幂等、Admin 登录/me/overview、并发 revision 冲突、禁用审批与在途 fence、TTL 更新、审计查询，以及配对码签发/消费、设备列表/改名/吊销/删除的完整闭环。

@@ -31,7 +31,7 @@ pub use health::{HealthReport, HealthService, HealthStatus};
 pub use idempotency::{mobile_wire_request_id, request_hash, restore_mobile_request_id};
 pub use idempotency_store::{
     CommandActor, Completion, IdempotencyKey, IdempotencyRecord, IdempotencyStore,
-    IdempotencyStoreError, StoredCommandError, StoredOutcome,
+    IdempotencyStoreError, PromptRequestIdStore, StoredCommandError, StoredOutcome,
 };
 pub use mobile_auth::{
     MobileActor, MobileAuthConfig, MobileAuthError, MobileAuthService, MobileAuthStore,

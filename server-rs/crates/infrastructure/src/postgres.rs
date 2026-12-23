@@ -110,7 +110,7 @@ pub enum DatabaseError {
     #[error("could not verify PostgreSQL migration state")]
     Verify(#[source] sqlx::Error),
     #[error(
-        "PostgreSQL baseline is not adopted; explicitly set DSH_CONNECT_RUST_RUN_MIGRATIONS=true"
+        "PostgreSQL baseline is not adopted; explicitly set run_migrations = true in the TOML configuration"
     )]
     NotMigrated,
     #[error("PostgreSQL migration ledger does not match the required schema")]

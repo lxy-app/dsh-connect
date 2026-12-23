@@ -260,10 +260,11 @@ make run-admin        # http://127.0.0.1:5173
 
 ### Rust Server 与 AI 管理 CLI（v0.4 初始化）
 
-`server-rs/` 是并行开发的 Rust workspace，采用融合 COLA 职责边界的 crate 结构。当前包含健康检查、配置与运行时骨架、独立 PostgreSQL 18 连接/migration/幂等 Store/设备认证、应用层 durable command flight、Connector WSS CommandTransport 与认证 Hub adapter，以及可组合的 Mobile 登录/token、Bootstrap/Mobile prompt 垂直切片和 HTTP adapter；不实现完整业务 API，也不替换 Go Server。Rust 版不提供 SQLite/MySQL 兼容。主二进制默认仅健康模式，只有 `DSH_CONNECT_RUST_ENABLE_API=true` 才连接数据库并挂接 Router，`DSH_CONNECT_RUST_RUN_MIGRATIONS=true` 才允许显式迁移。
+`server-rs/` 是并行开发的 Rust workspace，采用融合 COLA 职责边界的 crate 结构。当前包含健康检查、配置与运行时骨架、独立 PostgreSQL 18 连接/migration/幂等 Store/设备认证、应用层 durable command flight、Connector WSS CommandTransport 与认证 Hub adapter，以及可组合的 Mobile 登录/token、Bootstrap/Mobile prompt 垂直切片和 HTTP adapter；不实现完整业务 API，也不替换 Go Server。Rust 版不提供 SQLite/MySQL 兼容。主二进制默认仅健康模式，只有 TOML 配置 `api_enabled=true` 才连接数据库并挂接 Router，`run_migrations=true` 才允许显式迁移。
 
 ```sh
 make check-server-rs
+cp server-rs/config.example.toml server-rs/config.toml # 填写本地配置；Rust 不读取 .env
 make run-server-rs
 cd server-rs && cargo run -p dsh-connect-cli -- --help
 ```

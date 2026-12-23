@@ -2,6 +2,8 @@
 .env
 .env.local
 !.env.example
+/server-rs/config.toml
+/server-rs/config.local.toml
 
 # Local runtime state
 server/data/

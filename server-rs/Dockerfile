@@ -5,6 +5,16 @@ ARG ALPINE_VERSION=3.22
 FROM ${DOCKER_REGISTRY}/rust:${RUST_VERSION}-alpine AS build
 WORKDIR /src/server-rs
 
+# Use Aliyun's sparse crates.io mirror for dependency index and downloads.
+RUN mkdir -p "${CARGO_HOME:-/usr/local/cargo}" \
+    && printf '%s\n' \
+        '[source.crates-io]' \
+        'replace-with = "aliyun"' \
+        '' \
+        '[source.aliyun]' \
+        'registry = "sparse+https://mirrors.aliyun.com/crates.io-index/"' \
+        > "${CARGO_HOME:-/usr/local/cargo}/config.toml"
+
 # Fetch dependencies in a separate layer so application source changes do not
 # invalidate the dependency download cache.
 COPY server-rs/Cargo.toml server-rs/Cargo.lock ./
@@ -59,16 +69,12 @@ WORKDIR /app
 COPY --from=build /out/dsh-connect-server /usr/local/bin/dsh-connect-server
 COPY LICENSE NOTICE TRADEMARK.md /usr/local/share/dsh-connect/legal/
 
-# Health-only mode is the safe default. API access and migrations must be
-# enabled separately and explicitly; PostgreSQL 18 is the only supported DB.
-ENV DSH_CONNECT_LISTEN_ADDR=0.0.0.0:8787 \
-    DSH_CONNECT_ATTACHMENT_DIR=/data/attachments \
-    DSH_CONNECT_ATTACHMENTS=read \
-    DSH_CONNECT_RUST_ENABLE_API=false \
-    DSH_CONNECT_RUST_RUN_MIGRATIONS=false
+# Health-only mode is the safe default in the mounted TOML configuration. API
+# access and migrations must be enabled separately; PostgreSQL 18 is the only DB.
 
 EXPOSE 8787
 USER app
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD wget -q -O /dev/null http://127.0.0.1:8787/healthz || exit 1
 ENTRYPOINT ["/usr/local/bin/dsh-connect-server"]
+CMD ["--config", "/app/config.toml"]

@@ -61,9 +61,14 @@ const existingSessionId = `existing-session-${Date.now()}-${process.pid}`;
 // The default remains the real Go Server. A prebuilt compatible implementation can
 // be selected without changing any protocol assertions or allowing shell commands.
 const configuredServerBinary = process.env.DSH_CONNECT_E2E_SERVER_BINARY ?? '';
+const serverUsesTomlConfig = process.env.DSH_CONNECT_E2E_SERVER_TOML === '1';
 const binary = configuredServerBinary
   ? resolve(root, configuredServerBinary)
   : join(temp, process.platform === 'win32' ? 'server.exe' : 'server');
+if (serverUsesTomlConfig && (!configuredServerBinary || databaseDialect !== 'postgres')) {
+  throw new Error('DSH_CONNECT_E2E_SERVER_TOML=1 requires a prebuilt Server binary and PostgreSQL');
+}
+const serverConfigPath = join(temp, 'server.toml');
 let server: ChildProcess | null = null;
 let runtime: ConnectorRuntime | null = null;
 let personalRuntime: ConnectorRuntime | null = null;
@@ -107,7 +112,27 @@ async function main(): Promise<void> {
         },
       });
     }
-    server = spawn(binary, [], {
+    const serverArgs: string[] = [];
+    if (serverUsesTomlConfig) {
+      await writeFile(serverConfigPath, [
+        `bootstrap_token = ${JSON.stringify(token)}`,
+        `database_url = ${JSON.stringify(databaseURL)}`,
+        `listen_addr = ${JSON.stringify(`127.0.0.1:${port}`)}`,
+        `server_url = ${JSON.stringify(serverUrl)}`,
+        'api_enabled = true',
+        'run_migrations = true',
+        'attachments_mode = "readwrite"',
+        `attachment_dir = ${JSON.stringify(join(temp, 'attachments'))}`,
+        'owner_email = "e2e-owner@example.com"',
+        'owner_password = "e2e-owner-password-not-for-production"',
+        'owner_name = "E2E Owner"',
+        '',
+      ].join('\n'));
+      serverArgs.push('--config', serverConfigPath);
+    }
+    server = spawn(binary, serverArgs, serverUsesTomlConfig ? {
+      env: { ...process.env },
+    } : {
       env: {
         ...process.env,
         DSH_CONNECT_BOOTSTRAP_TOKEN: token,

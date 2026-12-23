@@ -3,7 +3,7 @@
 - 本目录是并行开发的 Rust workspace；现有 `server/` Go Server 在迁移验收前仍是生产实现。
 - 数据库只支持 **PostgreSQL 18**。不得加入 SQLite/MySQL/`sqlx::Any`、方言 trait 或对应兼容测试。
 - SQLx 不使用会拉入其他驱动的 migrate 宏；migration 内嵌并通过运行时 `Migrator` 执行。`make check-server-rs` 必须保持非 PG 驱动依赖检查通过。
-- Server 仅可在 `DSH_CONNECT_RUST_ENABLE_API=true` 时连接业务库，且只有 `DSH_CONNECT_RUST_RUN_MIGRATIONS=true` 才可迁移；Go/Rust 不得同时自动迁移同一实例。新 migration 必须验证旧库数据、索引和 Go 回滚。
+- Server 仅可在 TOML 配置 `api_enabled=true` 时连接业务库，且只有 `run_migrations=true` 才可迁移；Go/Rust 不得同时自动迁移同一实例。新 migration 必须验证旧库数据、索引和 Go 回滚。
 - `IdempotencyStore` 保持窄端口：原子完成依赖 PG 唯一约束，命令执行、flight 和 WSS 等待不得进入 Store，也不得让数据库事务跨 Connector await。
 - `DurableCommandService` 的等待者取消不得取消已登记后台命令；registry 不得跨 `.await` 持锁。未解决 durable submitted 状态前，不得宣称进程崩溃后的 exactly-once。
 - Connector 认证入口只接受已配对设备 token，不得为测试开放无认证调试连接。Hub 必须按 generation unregister，旧连接不得清除新代际 presence；关闭旧连接不得无限等待写锁。

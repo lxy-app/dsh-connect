@@ -1,6 +1,7 @@
 //! Inbound and outbound transport adapters.
 
 pub mod admin;
+pub mod admin_sessions;
 pub mod attachments;
 pub mod bootstrap;
 pub mod connector;

@@ -1,6 +1,6 @@
 # Rust Server 0.4.0-dev development deployment.
-# Copy .env.example to .env first and set the required token, PostgreSQL 18 URL,
-# external Server URL and Owner credentials. This file does not start a database.
+# Copy server-rs/config.example.toml to server-rs/config.toml first and set the
+# required token, PostgreSQL 18 URL and external Server URL. No database is started.
 services:
   server-rs:
     image: lxyapp/dsh-connect-rs:0.4.0-dev
@@ -11,20 +11,14 @@ services:
         IMAGE_VERSION: 0.4.0-dev
     container_name: dsh-connect-rs
     restart: unless-stopped
-    env_file:
-      - .env
-    environment:
-      # A host .env commonly uses 127.0.0.1 and a local attachment path.
-      # Override both so published ports and the persistent volume work.
-      DSH_CONNECT_LISTEN_ADDR: 0.0.0.0:8787
-      DSH_CONNECT_ATTACHMENT_DIR: /data/attachments
     ports:
       # Set DSH_CONNECT_HTTP_PORT=8788 in .env when Go Server uses 8787.
       - "${DSH_CONNECT_HTTP_PORT:-8787}:8787"
     volumes:
+      - ./server-rs/config.toml:/app/config.toml:ro
       - dsh-connect-rs-attachments:/data/attachments
     extra_hosts:
-      # Supports DSH_CONNECT_DATABASE_URL using host.docker.internal.
+      # Supports database_url using host.docker.internal in the mounted TOML.
       - "host.docker.internal:host-gateway"
     stop_grace_period: 60s
 
