@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use dsh_connect_domain::{DeviceId, Scope, WorkspaceId};
 
-use crate::{CommandActor, PromptAccessError};
+use crate::{CommandActor, MobileActor, PromptAccessError};
 
 #[async_trait]
 pub trait EventAuthorizer: Send + Sync {
@@ -22,6 +22,17 @@ pub trait EventAuthorizer: Send + Sync {
     async fn allow_approve(
         &self,
         actor: &CommandActor,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+    ) -> Result<bool, PromptAccessError>;
+}
+
+#[async_trait]
+pub trait SpeechAuthorizer: Send + Sync {
+    /// Includes current mobile-login status in addition to effective workspace speech scope.
+    async fn allow_speech(
+        &self,
+        actor: &MobileActor,
         device_id: &DeviceId,
         workspace_id: &WorkspaceId,
     ) -> Result<bool, PromptAccessError>;

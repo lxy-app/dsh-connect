@@ -2527,8 +2527,9 @@ paths:
       summary: Pull the next one or two native PCM playback frames
       description: |
         Requires an effective user-policy and desktop `speech` scope and ownership
-        of the playback. This unary pull provides client-driven backpressure and
-        bounded responses instead of putting audio on Session events. `maxFrames`
+        of the playback. This unary pull provides bounded responses instead of putting
+        audio on Session events. A Server may prefetch serially into a bounded playback
+        buffer while preserving pull order, backpressure and request replay. `maxFrames`
         is optional and must be 1 or 2 (default 1). `requestId` identifies one pull:
         retry an uncertain pull with the identical body, and use a fresh requestId
         for the next distinct pull. Each response frame is canonical base64 raw

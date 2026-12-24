@@ -3,7 +3,7 @@ use std::error::Error;
 use async_trait::async_trait;
 use dsh_connect_app::{
     CommandActor, EventAuthorizer, PromptAccessError, PromptAuthorizer, PromptRevocationGate,
-    RevocationRegistry,
+    RevocationRegistry, SpeechAuthorizer,
 };
 use dsh_connect_domain::{DeviceId, Scope, WorkspaceId};
 use serde::Deserialize;
@@ -16,6 +16,25 @@ use crate::postgres::PgDatabase;
 #[derive(Debug, Clone)]
 pub struct PgPromptAuthorizer {
     database: PgDatabase,
+}
+
+#[async_trait]
+impl SpeechAuthorizer for PgPromptAuthorizer {
+    async fn allow_speech(
+        &self,
+        actor: &dsh_connect_app::MobileActor,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+    ) -> Result<bool, PromptAccessError> {
+        self.allow_scope_with_mobile(
+            &CommandActor::Mobile(actor.user.id.clone()),
+            device_id,
+            workspace_id,
+            "speech",
+            Some(actor.device.id.as_str()),
+        )
+        .await
+    }
 }
 
 impl PgPromptAuthorizer {
@@ -189,6 +208,18 @@ impl PgPromptAuthorizer {
         workspace_id: &WorkspaceId,
         scope: &str,
     ) -> Result<bool, PromptAccessError> {
+        self.allow_scope_with_mobile(actor, device_id, workspace_id, scope, None)
+            .await
+    }
+
+    async fn allow_scope_with_mobile(
+        &self,
+        actor: &CommandActor,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+        scope: &str,
+        mobile_device_id: Option<&str>,
+    ) -> Result<bool, PromptAccessError> {
         let record = sqlx::query_as::<_, (String, Option<String>, String, String)>(
             "SELECT status, owner_user_id, scopes::text, workspaces::text
              FROM devices WHERE id = $1",
@@ -220,12 +251,30 @@ impl PgPromptAuthorizer {
         let CommandActor::Mobile(user_id) = actor else {
             return Ok(true);
         };
-        let user_status = sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
+        let user_active = if let Some(mobile_device_id) = mobile_device_id {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(
+                     SELECT 1 FROM users u
+                     JOIN mobile_devices md ON md.user_id = u.id
+                     WHERE u.id = $1 AND u.status = 'active'
+                       AND md.id = $2 AND md.status = 'active'
+                 )",
+            )
             .bind(user_id.as_str())
-            .fetch_optional(self.database.pool())
+            .bind(mobile_device_id)
+            .fetch_one(self.database.pool())
             .await
-            .map_err(PromptAccessError::storage)?;
-        if user_status.as_deref() != Some("active") {
+            .map_err(PromptAccessError::storage)?
+        } else {
+            sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
+                .bind(user_id.as_str())
+                .fetch_optional(self.database.pool())
+                .await
+                .map_err(PromptAccessError::storage)?
+                .as_deref()
+                == Some("active")
+        };
+        if !user_active {
             return Ok(false);
         }
         let visibility = sqlx::query_scalar::<_, bool>(

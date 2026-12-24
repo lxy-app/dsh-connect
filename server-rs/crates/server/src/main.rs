@@ -15,6 +15,7 @@ use dsh_connect_adapter::{
     interactions::InteractionService,
     mobile::mobile_router_with_attachments,
     sessions::{MobileSessionService, bootstrap_session_router},
+    speech::SpeechService,
 };
 use dsh_connect_app::{
     AccessPolicyService, AdminService, CommandTransportProvider, DurableCommandService,
@@ -118,6 +119,7 @@ struct ApiRuntime {
     prompts: PromptService,
     follow: FollowService,
     interactions: InteractionService,
+    speech: SpeechService,
     events: RevocationRegistry,
 }
 
@@ -139,6 +141,12 @@ async fn shutdown_components(runtime: &ApiRuntime) {
         .is_err()
     {
         tracing::warn!("prompt shutdown exceeded 10 seconds before Hub close");
+    }
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.speech.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("speech shutdown exceeded 10 seconds before Hub close");
     }
     if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.hub.close_all())
         .await
@@ -204,6 +212,12 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             .await;
     }
     let events = RevocationRegistry::new();
+    let speech = SpeechService::new(
+        transports.clone(),
+        access.clone(),
+        events.clone(),
+        prompts.revocation_gate(),
+    );
     let access_policies = AccessPolicyService::new(
         Arc::new(PgAccessPolicyStore::new(database.clone())),
         admin.clone(),
@@ -265,6 +279,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         ))
         .merge(follow.router(auth.clone()))
         .merge(interactions.router(auth.clone()))
+        .merge(speech.router(auth.clone()))
         .merge(admin_router(admin.clone(), interactions.clone()))
         .merge(admin_access_policy_router(access_policies, admin.clone()))
         .merge(admin_mobile_device_router(
@@ -305,6 +320,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             prompts,
             follow,
             interactions,
+            speech,
             events,
         }),
     ))

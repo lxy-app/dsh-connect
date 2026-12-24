@@ -352,9 +352,10 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     if (config.ttsProvider === 'dsh') {
       const target = options?.target;
       if (!target) throw new Error('DSH 原生朗读目标无效。');
+      const startRequestId = createRequestId('tts_start');
       const player = new DshPcmPlayer({
         start: (signal) => authorized((serverUrl, token) => startMobileSpeechPlayback(serverUrl, token, {
-          ...target, requestId: createRequestId('tts_start'),
+          ...target, requestId: startRequestId,
         }, signal)),
         next: (playbackId, requestId, signal) => authorized((serverUrl, token) => nextMobileSpeechPlayback(serverUrl, token, {
           deviceId: target.deviceId, workspaceId: target.workspaceId, playbackId, requestId,

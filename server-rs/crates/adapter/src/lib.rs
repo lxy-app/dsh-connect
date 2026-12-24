@@ -12,3 +12,4 @@ pub mod http;
 pub mod interactions;
 pub mod mobile;
 pub mod sessions;
+pub mod speech;

@@ -221,7 +221,20 @@ Connector route 已在显式 Rust API 模式挂接；配对和事件/follow 仍�
 
 登录限流按 ConnectInfo 来源 IP + 规范化邮箱，每分钟 5 次失败后阻断 5 分钟，最多 4096 个进程内条目。准入会原子占用 in-flight permit，失败数与进行中请求共用 5 个预算；成功、失败、内部错误和取消分别结算，避免并发突发绕过首批失败计数。零宽限 Refresh 在 SQL 查询层只匹配 current token，不接受 previous-token 分支，避免等待行锁的旧时间戳造成双成功。组合 Router 时必须使用 `into_make_service_with_connect_info::<SocketAddr>()`。
 
-真实 PG18 + HTTP + 认证 Hub + WS Connector 测试从登录响应取得 token，完成 Mobile prompt 和原 requestId 响应，验证无新帧持久重放、严格 JSON、Refresh 宽限、旧 Access 失效、query token 401 和 logout 后 401。这些 Router 已在显式 Rust API 模式挂接；logout 后的事件断流/语音清理以及 Mobile 登录/刷新/登出审计由对应能力实现时接入。
+真实 PG18 + HTTP + 认证 Hub + WS Connector 测试从登录响应取得 token，完成 Mobile prompt 和原 requestId 响应，验证无新帧持久重放、严格 JSON、Refresh 宽限、旧 Access 失效、query token 401 和 logout 后 401。这些 Router 已在显式 Rust API 模式挂接；logout 后的事件断流和语音清理由 `RevocationRegistry` 与 `SpeechService` 接入。
+
+## DSH 原生语音与 TTS 预取
+
+显式 Rust API 模式提供完整 Mobile DSH 原生语音入口：`speech/catalog`、ASR `start/chunk/finish/cancel` 和 TTS `start/next/stop`。普通操作要求手机登录与账号均为 active，有效用户策略、桌面 grant、workspace visibility 均包含 `speech`，并在 Connector socket 写入前通过共享 revocation gate 再次校验。`ownerId` 由 Server 从用户和手机登录设备派生，upload/playback 同时绑定用户、手机、桌面和工作区；手机提交的 `ownerId` 或其他未知字段会被严格拒绝。
+
+- ASR 保持 16 kHz / mono / PCM16、canonical base64 和单片最多 16 KiB 的 v1 契约，音频只在 Connector 内存中组装并在 finish 时转写。finish 与 TTS start/next 使用 120 秒命令界，其他命令使用 15 秒界。
+- TTS 每个播放会话只有一个串行预取循环，在首次手机 next 前即可开始桌面合成；手机拉取与后续桌面合成并行，减少 unary RTT 和分段切换造成的播放断粮。内部每次只拉一个 Host 帧，再按手机 `maxFrames` 和 24 KiB 响应总量组包，避免大 PCM 帧被双帧预取打断。Server 缓冲最多 256 KiB PCM 或 32 个响应批次，达到任一水位即暂停，不为未来音频建立无界队列。
+- 手机仍按原 `maxFrames` 和顺序取帧。每个 playback 保存最多 16 个逻辑 next 的 requestId 音频响应；同一请求重试不会再次消费音频，异参重用返回 `idempotency_conflict`。另有最多 1000 条有界历史，历史窗口内响应淘汰后的旧 ID 失败关闭，不会消费新音频。内部预取使用独立 requestId，不写入 PostgreSQL 幂等表、Session、附件或审计正文。完成项有独立的有界历史配额，不占活跃操作名额。
+- stop/cancel 是 owner-bound best-effort 清理；logout、手机/用户/桌面撤权、策略或 visibility 变化通过 `RevocationRegistry` 中止预取并清理桌面工作。Server 关停先结算语音清理再关闭 Connector Hub。
+
+核心单元测试覆盖归属隔离、canonical PCM、大帧组包、首次拉取前预取、重放淘汰失败关闭、缓冲水位暂停/恢复、完成项状态和撤权清理。真实 PostgreSQL/HTTP/Connector 与真实 DSH Host/真机验收分别按测试环境和部署条件执行，不能由这些单元测试代替。
+
+通用 HTTP 审计中间件目前不冒充 Go 的 `mobile.speech.*` actor/requestId 归因审计；该审计需在真实 Mobile actor 边界单独补齐。音频和转写文本始终不得进入审计详情。
 
 ## 主二进制与有界关停
 
@@ -250,7 +263,7 @@ SIGINT/SIGTERM 后先取消 HTTP 新准入，并立即关闭 follow/prompt/Hub�
 - `ConnectorDeviceRevoker` 持 Hub transition 执行 token 吊销，幂等关闭当前权威 Connector WS 和匹配订阅；旧代际不能把 revoked 改回 offline，新认证随后也会 401。
 - 主进程退出时 `close_all()` 释放剩余订阅。
 
-真实 PG/WS 测试验证 logout 通知、策略/visibility/scope 通知、桌面吊销断连与重连拒绝。Admin 桌面 revoke/delete HTTP 已复用该撤权路径，并同时持有 `PromptRevocationGate` 写锁；语音清理尚未实现。
+真实 PG/WS 测试验证 logout 通知、策略/visibility/scope 通知、桌面吊销断连与重连拒绝。Admin 桌面 revoke/delete HTTP 已复用该撤权路径，并同时持有 `PromptRevocationGate` 写锁；同一 Registry 也通知 `SpeechService` 清理对应语音操作。
 
 ## CLI 后续设计约束
 

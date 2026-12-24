@@ -19,6 +19,14 @@ pub enum CommandMethod {
     SessionQueueList,
     ExpertGeneratedList,
     InteractionRespond,
+    SpeechCatalog,
+    SpeechAsrStart,
+    SpeechAsrChunk,
+    SpeechAsrFinish,
+    SpeechAsrCancel,
+    SpeechTtsStart,
+    SpeechTtsNext,
+    SpeechTtsStop,
 }
 
 impl CommandMethod {
@@ -39,6 +47,14 @@ impl CommandMethod {
             Self::SessionQueueList => "session.queue.list",
             Self::ExpertGeneratedList => "expert.generated.list",
             Self::InteractionRespond => "interaction.respond",
+            Self::SpeechCatalog => "speech.catalog",
+            Self::SpeechAsrStart => "speech.asr.start",
+            Self::SpeechAsrChunk => "speech.asr.chunk",
+            Self::SpeechAsrFinish => "speech.asr.finish",
+            Self::SpeechAsrCancel => "speech.asr.cancel",
+            Self::SpeechTtsStart => "speech.tts.start",
+            Self::SpeechTtsNext => "speech.tts.next",
+            Self::SpeechTtsStop => "speech.tts.stop",
         }
     }
 }
@@ -129,5 +145,27 @@ mod tests {
             super::CommandMethod::SessionExpertGet.as_str(),
             "session.expert.get"
         );
+    }
+
+    #[test]
+    fn speech_methods_have_exact_strings_and_are_not_durable() {
+        use super::CommandMethod;
+
+        for (method, value) in [
+            (CommandMethod::SpeechCatalog, "speech.catalog"),
+            (CommandMethod::SpeechAsrStart, "speech.asr.start"),
+            (CommandMethod::SpeechAsrChunk, "speech.asr.chunk"),
+            (CommandMethod::SpeechAsrFinish, "speech.asr.finish"),
+            (CommandMethod::SpeechAsrCancel, "speech.asr.cancel"),
+            (CommandMethod::SpeechTtsStart, "speech.tts.start"),
+            (CommandMethod::SpeechTtsNext, "speech.tts.next"),
+            (CommandMethod::SpeechTtsStop, "speech.tts.stop"),
+        ] {
+            assert_eq!(method.as_str(), value);
+            assert!(
+                value.parse::<DurableMethod>().is_err(),
+                "{value} is non-durable"
+            );
+        }
     }
 }

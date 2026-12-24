@@ -259,9 +259,10 @@ export function useVoiceTranscription(onTranscript: (text: string) => void, scop
     if (!scope?.deviceId || !scope.workspaceId) throw new Error('请先选择使用语音的桌面和工作区。');
     const permission = await requestRecordingPermissionsAsync();
     if (!permission.granted) throw new Error('请允许麦克风权限后重试。');
+    const startRequestId = createRequestId('asr_start');
     const session = new DshAsrUploadSession({
       start: (signal) => authorized((serverUrl, token) => startMobileSpeechAsr(serverUrl, token, scope, {
-        requestId: createRequestId('asr_start'), language: 'auto', signal,
+        requestId: startRequestId, language: 'auto', signal,
       })),
       upload: (uploadId, seq, pcm, signal) => authorized((serverUrl, token) => uploadMobileSpeechAsrChunk(serverUrl, token, {
         ...scope, uploadId, seq,

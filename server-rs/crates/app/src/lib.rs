@@ -31,7 +31,7 @@ pub use durable_command::{
     CommandServiceError, CommandTransport, CommandTransportProvider, DurableCommandService,
     Submission, SubmissionFence, SubmissionPermit,
 };
-pub use event::EventAuthorizer;
+pub use event::{EventAuthorizer, SpeechAuthorizer};
 pub use health::{HealthReport, HealthService, HealthStatus};
 pub use idempotency::{mobile_wire_request_id, request_hash, restore_mobile_request_id};
 pub use idempotency_store::{

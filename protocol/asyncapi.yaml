@@ -74,7 +74,9 @@ channels:
         that may still be dispatched after that grant is revoked. Each ASR chunk is
         one small command containing canonical base64 headerless PCM16 (16 kHz mono,
         at most 16 KiB decoded), never WAV; Connector assembles WAV only at finish.
-        TTS uses client-driven `speech.tts.next` pulls of one or two base64 PCM frames.
+        TTS uses `speech.tts.next` pulls of one or two base64 PCM frames. A Server
+        may run one bounded serial prefetch per owner-bound playback; it must preserve
+        the mobile pull order, response bounds, backpressure and request replay semantics.
 
         Audio and transcripts are deliberately not Session events on either the
         Connector or mobile event channels. They are transient operation results,

@@ -1171,9 +1171,10 @@ function ChatScreenContent() {
         const permission = await requestRecordingPermissionsAsync();
         if (!permission.granted) throw new Error('请允许麦克风权限后重试。');
         const scope = { deviceId, workspaceId };
+        const startRequestId = createRequestId('asr_start');
         const session = new DshAsrUploadSession({
           start: (signal) => authorized((serverUrl, token) => startMobileSpeechAsr(serverUrl, token, scope, {
-            requestId: createRequestId('asr_start'), language: 'auto', signal,
+            requestId: startRequestId, language: 'auto', signal,
           })),
           upload: (uploadId, seq, pcm, signal) => authorized((serverUrl, token) => uploadMobileSpeechAsrChunk(serverUrl, token, {
             ...scope, uploadId, seq,

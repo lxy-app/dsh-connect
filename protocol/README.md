@@ -99,10 +99,10 @@ Mobile REST:
   POST /v1/mobile/speech/tts/stop
 ```
 
-- 除下述 cancel/stop 清理例外，所有方法都要求目标 desktop + workspace 的有效 `speech` 授权。请求体严格匹配 `server/internal/protocol/speech.go`，拒绝未定义字段；REST 的 `requestId` 由 Server 放进 Connector command 信封，Connector params 另带 Server 派生的 `ownerId`，手机不能直接提供 `ownerId`。
+- 除下述 cancel/stop 清理例外，所有方法都要求目标 desktop + workspace 的有效 `speech` 授权。请求体严格匹配 `server/internal/protocol/speech.go`，拒绝未定义字段；直接中继的 REST `requestId` 由 Server 放进 Connector command 信封，Connector params 另带 Server 派生的 `ownerId`，手机不能直接提供 `ownerId`。
 - ASR start 返回 `uploadId` 与限制。chunk 的 `audioBase64` 是**无文件头的 little-endian PCM16、16 kHz、mono**，按 canonical standard base64 编码，每片 decoded bytes 为偶数且不超过 16 KiB；手机不得发送 WAV/RIFF。`seq` 从 0 连续递增，同 seq + 同音频可重放，异音频冲突。Connector 只在内存按序拼接 PCM，finish 时才增加 Host 所需 WAV 头并一次转写；没有边说边出的临时字幕。
-- TTS start 只返回 playback plan。next 是 unary pull，body 必须含本次 `requestId`，可选 `maxFrames=1|2`（默认 1）；一次不确定 pull 用相同 requestId 和 body 重试，下一批音频使用新的 requestId。响应含最多两个 canonical base64 的 little-endian PCM16 mono frames，采用 start 返回的 `sampleRate`，另有 `done/segmentIndex`；音频不是 WAV。start/finish/TTS start/next 的 requestId 只依赖 Connector 进程内命令去重，不是 Server 持久幂等记录。
-- 音频不加入 AsyncAPI 的 Connector/App/Mobile Session events，也不写入 Session Log、附件或审计详情。音频是临时操作结果，不是可恢复的 `(sessionId,seq)` 事实；unary REST → command 让每片 ASR 和每次 TTS 响应保持有界，并由手机拉动实现播放 backpressure，避免临时音频游标与持久事件恢复混用。
+- TTS start 只返回 playback plan。next 是 unary pull，body 必须含本次 `requestId`，可选 `maxFrames=1|2`（默认 1）；一次不确定 pull 用相同 requestId 和 body 重试，下一批音频使用新的 requestId。响应含最多两个 canonical base64 的 little-endian PCM16 mono frames，采用 start 返回的 `sampleRate`，另有 `done/segmentIndex`；音频不是 WAV。start/finish/TTS start 的 requestId 依赖 Connector 进程内命令去重；next 由 Connector 或启用预取的 Server 提供有界重放，均不是 Server 持久幂等记录。Server 可在 playback 内做有界串行预取，但必须保留手机逻辑 pull 的顺序、backpressure 和同 requestId 重放语义；内部预取 ID 不改变手机请求契约，有界历史窗口内响应淘汰后的旧 ID 必须失败关闭，不能消费新音频。
+- 音频不加入 AsyncAPI 的 Connector/App/Mobile Session events，也不写入 Session Log、附件或审计详情。音频是临时操作结果，不是可恢复的 `(sessionId,seq)` 事实；unary REST → command 让每片 ASR 和每次 TTS 响应保持有界，并由手机与 Server 的有界缓冲共同实现播放 backpressure，避免临时音频游标与持久事件恢复混用。
 - `speech.asr.cancel` 与 `speech.tts.stop` 仅能做 owner-bound best-effort cleanup，不能启动/继续语音或返回音频、转写。有效手机登录即使已失去 `speech` 策略/桌面 grant，仍可清理由该登录登记的操作；未知、非本人、已完成或已清理 ID 返回 `{cancelled|stopped:true,absent:true}`，不泄露他人操作。owner 记录删除后 Connector offline/timeout 也按 absent best-effort 返回。策略/授权收窄、吊销或登出时 Server 另用脱离原请求上下文的清理命令；已吊销的手机凭证本身不能重新认证调用 REST。
 
 ## 消息反馈 v1

@@ -168,6 +168,27 @@
         "items": [null, 1, false, "中文"]
       },
       "json": "{\"items\":[null,1,false,\"中文\"]}"
+    },
+    {
+      "name": "native speech ASR chunk params use Go map ordering",
+      "value": {
+        "workspaceId": "ws_1",
+        "seq": 0,
+        "ownerId": "0123456789abcdef",
+        "audioBase64": "AQA=",
+        "uploadId": "asr_1"
+      },
+      "json": "{\"audioBase64\":\"AQA=\",\"ownerId\":\"0123456789abcdef\",\"seq\":0,\"uploadId\":\"asr_1\",\"workspaceId\":\"ws_1\"}"
+    },
+    {
+      "name": "native speech TTS pull params preserve numeric maxFrames",
+      "value": {
+        "workspaceId": "ws_1",
+        "playbackId": "tts_1",
+        "maxFrames": 1,
+        "ownerId": "0123456789abcdef"
+      },
+      "json": "{\"maxFrames\":1,\"ownerId\":\"0123456789abcdef\",\"playbackId\":\"tts_1\",\"workspaceId\":\"ws_1\"}"
     }
   ]
 }

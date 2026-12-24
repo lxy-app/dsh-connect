@@ -11,6 +11,7 @@ mod interaction;
 mod mobile;
 mod model;
 mod pairing;
+mod speech;
 mod transcript;
 
 pub use attachment::{MobileAttachment, MobileAttachmentUploadResult, MobilePromptAttachment};
@@ -42,6 +43,16 @@ pub use model::{
 };
 pub use pairing::{
     DesktopCodeResponse, PairAuthorize, PairChallenge, PairComplete, PairStart, PairWorkspace,
+};
+pub use speech::{
+    MobileSpeechAsrCancelRequest, MobileSpeechAsrCancelResponse, MobileSpeechAsrCatalog,
+    MobileSpeechAsrChunkRequest, MobileSpeechAsrChunkResponse, MobileSpeechAsrFinishRequest,
+    MobileSpeechAsrStartRequest, MobileSpeechAsrStartResponse, MobileSpeechAsrTranscript,
+    MobileSpeechCatalogResponse, MobileSpeechTtsCatalog, MobileSpeechTtsNextRequest,
+    MobileSpeechTtsNextResponse, MobileSpeechTtsStartRequest, MobileSpeechTtsStartResponse,
+    MobileSpeechTtsStopRequest, MobileSpeechTtsStopResponse, SpeechAsrCancelParams,
+    SpeechAsrChunkParams, SpeechAsrFinishParams, SpeechAsrStartParams, SpeechCatalogParams,
+    SpeechTtsNextParams, SpeechTtsStartParams, SpeechTtsStopParams,
 };
 pub use transcript::{
     ConnectorTranscript, MobileExpertRejection, MobileMessage, MobileTranscriptResponse,
