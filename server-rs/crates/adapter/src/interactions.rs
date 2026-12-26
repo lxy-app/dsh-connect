@@ -154,6 +154,14 @@ impl InteractionService {
         self.inner.list().len()
     }
 
+    pub fn admin_list(&self) -> Vec<dsh_connect_protocol::InteractionRequestData> {
+        self.inner
+            .list()
+            .into_iter()
+            .map(|pending| pending.data)
+            .collect()
+    }
+
     pub async fn audience(
         &self,
         device_id: &DeviceId,

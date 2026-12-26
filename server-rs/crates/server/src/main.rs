@@ -5,7 +5,11 @@ use clap::Parser;
 use dsh_connect_adapter::{
     access_policy::admin_access_policy_router,
     admin::{admin_device_router, admin_mobile_device_router, admin_router, audit_requests},
+    admin_access::admin_access_router,
+    admin_interactions::admin_interaction_router,
+    admin_operations::{AdminOperationsParts, AdminOperationsService},
     admin_sessions::admin_session_router,
+    admin_settings::{AdminSettingsConfig, admin_settings_router},
     admin_users::admin_user_router,
     attachment_preview::{
         OfficePreviewError as AdapterPreviewError, OfficePreviewOutcome as AdapterPreviewOutcome,
@@ -28,11 +32,12 @@ use dsh_connect_adapter::{
 use dsh_connect_app::{
     AccessPolicyService, AdminService, CommandTransportProvider, DesktopGrantService,
     DurableCommandService, HealthService, MobileAuthService, PairingService, PromptService,
-    RevocationRegistry,
+    RevocationRegistry, admin_access::AdminAccessService,
 };
 use dsh_connect_infrastructure::{
     access_policy::PgAccessPolicyStore,
     admin::PgAdminStore,
+    admin_operations::PgAdminOperationsStore,
     attachments::PgAttachmentStore,
     config::AppConfig,
     devices::PgDeviceStore,
@@ -369,6 +374,19 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         .merge(interactions.router(auth.clone()))
         .merge(speech.router(auth.clone()))
         .merge(admin_router(admin.clone(), interactions.clone()))
+        .merge(admin_settings_router(
+            admin.clone(),
+            AdminSettingsConfig {
+                server_url: config.server_url().to_owned(),
+                attachments_mode: config.attachments_mode().to_owned(),
+            },
+            Arc::new(PgAdminStore::new(database.clone())),
+        ))
+        .merge(admin_interaction_router(
+            admin.clone(),
+            interactions.clone(),
+            device_store.clone(),
+        ))
         .merge(admin_user_router(
             admin.clone(),
             events.clone(),
@@ -378,6 +396,13 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             prompts.revocation_gate(),
         ))
         .merge(admin_access_policy_router(access_policies, admin.clone()))
+        .merge(admin_access_router(
+            AdminAccessService::new(
+                Arc::new(PgAdminStore::new(database.clone())),
+                Arc::new(hub.clone()),
+            ),
+            admin.clone(),
+        ))
         .merge(admin_mobile_device_router(
             admin.clone(),
             auth.clone(),
@@ -389,6 +414,17 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             transports,
             config.bootstrap_token().clone(),
         ))
+        .merge(
+            AdminOperationsService::new(AdminOperationsParts {
+                admin: admin.clone(),
+                devices: device_store.clone(),
+                transports: Arc::new(hub.clone()),
+                interactions: interactions.clone(),
+                operations: Arc::new(PgAdminOperationsStore::new(database.clone())),
+                bootstrap_token: config.bootstrap_token().clone(),
+            })
+            .router(),
+        )
         .merge(admin_device_router(
             admin.clone(),
             device_store,

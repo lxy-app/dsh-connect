@@ -7,7 +7,11 @@ use dsh_connect_domain::{DeviceId, Role, UserId};
 use sqlx::{Postgres, QueryBuilder, Row};
 use time::OffsetDateTime;
 
-use crate::postgres::PgDatabase;
+use crate::{access_policy::PgAccessPolicyStore, devices::PgDeviceStore, postgres::PgDatabase};
+use dsh_connect_app::{
+    AccessPolicy, AccessPolicyStore, AdminDevice, DeviceStore,
+    admin_access::{AdminAccessError, AdminAccessStore, ExpertRelease, ExpertReleaseStatus},
+};
 
 #[derive(Debug, Clone)]
 pub struct PgAdminStore {
@@ -530,6 +534,16 @@ impl AdminStore for PgAdminStore {
     }
 }
 
+#[async_trait]
+impl dsh_connect_app::AdminSettingsStore for PgAdminStore {
+    async fn database_connected(&self) -> bool {
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(self.database.pool())
+            .await
+            .is_ok()
+    }
+}
+
 async fn lock_active_owners(tx: &mut sqlx::Transaction<'_, Postgres>) -> Result<i64, AdminError> {
     let rows = sqlx::query(
         "SELECT id FROM users WHERE role = 'owner' AND status = 'active' ORDER BY id ASC FOR UPDATE",
@@ -623,5 +637,138 @@ fn audit_row(row: sqlx::postgres::PgRow) -> Result<AuditEntry, AdminError> {
         error_code: row.get(8),
         source_ip: row.get(9),
         details: row.get(10),
+    })
+}
+
+const EXPERT_RELEASE_SELECT: &str = "SELECT id, expert_id, version, sha256, status, revision,
+        manifest_json, created_at, updated_at,
+        COALESCE(submitted_by_device_id, '') AS submitted_by_device_id,
+        COALESCE(submission_request_id, '') AS submission_request_id,
+        COALESCE(reviewed_by, '') AS reviewed_by,
+        reviewed_at,
+        COALESCE(review_reason, '') AS review_reason,
+        COALESCE(withdrawn_by, '') AS withdrawn_by,
+        withdrawn_at,
+        COALESCE(withdraw_reason, '') AS withdraw_reason
+ FROM expert_releases";
+
+#[async_trait]
+impl AdminAccessStore for PgAdminStore {
+    async fn user_exists(&self, user_id: &UserId) -> Result<bool, AdminAccessError> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
+            .bind(user_id.as_str())
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(AdminAccessError::storage)
+    }
+
+    async fn enabled_policies(&self) -> Result<Vec<AccessPolicy>, AdminAccessError> {
+        let policies = PgAccessPolicyStore::new(self.database.clone())
+            .list()
+            .await
+            .map_err(AdminAccessError::storage)?;
+        Ok(policies
+            .into_iter()
+            .filter(|policy| policy.enabled)
+            .collect())
+    }
+
+    async fn devices(&self) -> Result<Vec<AdminDevice>, AdminAccessError> {
+        PgDeviceStore::new(self.database.clone())
+            .list()
+            .await
+            .map_err(AdminAccessError::storage)
+    }
+
+    async fn hidden_workspaces(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<(String, String)>, AdminAccessError> {
+        sqlx::query_as(
+            "SELECT device_id, workspace_id FROM mobile_workspace_preferences
+             WHERE user_id = $1 AND visible = false",
+        )
+        .bind(user_id.as_str())
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(AdminAccessError::storage)
+    }
+
+    async fn expert_releases(
+        &self,
+        status: Option<ExpertReleaseStatus>,
+    ) -> Result<Vec<ExpertRelease>, AdminAccessError> {
+        let mut query = QueryBuilder::<Postgres>::new(EXPERT_RELEASE_SELECT);
+        if let Some(status) = status {
+            query.push(" WHERE status = ").push_bind(status.as_str());
+        }
+        query.push(" ORDER BY created_at DESC, id DESC");
+        let rows = query
+            .build()
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(AdminAccessError::storage)?;
+        rows.iter().map(expert_release_row).collect()
+    }
+
+    async fn expert_release(
+        &self,
+        release_id: &str,
+    ) -> Result<Option<ExpertRelease>, AdminAccessError> {
+        let sql = format!("{EXPERT_RELEASE_SELECT} WHERE id = $1");
+        let row = sqlx::query(&sql)
+            .bind(release_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(AdminAccessError::storage)?;
+        row.as_ref().map(expert_release_row).transpose()
+    }
+}
+
+fn expert_release_row(row: &sqlx::postgres::PgRow) -> Result<ExpertRelease, AdminAccessError> {
+    Ok(ExpertRelease {
+        release_id: row.try_get("id").map_err(AdminAccessError::storage)?,
+        expert_id: row
+            .try_get("expert_id")
+            .map_err(AdminAccessError::storage)?,
+        version: row.try_get("version").map_err(AdminAccessError::storage)?,
+        sha256: row.try_get("sha256").map_err(AdminAccessError::storage)?,
+        status: row.try_get("status").map_err(AdminAccessError::storage)?,
+        revision: row.try_get("revision").map_err(AdminAccessError::storage)?,
+        manifest_json: row
+            .try_get("manifest_json")
+            .map_err(AdminAccessError::storage)?,
+        created_at: row
+            .try_get::<OffsetDateTime, _>("created_at")
+            .map_err(AdminAccessError::storage)?
+            .to_offset(time::UtcOffset::UTC),
+        updated_at: row
+            .try_get::<OffsetDateTime, _>("updated_at")
+            .map_err(AdminAccessError::storage)?
+            .to_offset(time::UtcOffset::UTC),
+        submitted_by_device_id: row
+            .try_get("submitted_by_device_id")
+            .map_err(AdminAccessError::storage)?,
+        submission_request_id: row
+            .try_get("submission_request_id")
+            .map_err(AdminAccessError::storage)?,
+        reviewed_by: row
+            .try_get("reviewed_by")
+            .map_err(AdminAccessError::storage)?,
+        reviewed_at: row
+            .try_get::<Option<OffsetDateTime>, _>("reviewed_at")
+            .map_err(AdminAccessError::storage)?,
+        review_reason: row
+            .try_get("review_reason")
+            .map_err(AdminAccessError::storage)?,
+        withdrawn_by: row
+            .try_get("withdrawn_by")
+            .map_err(AdminAccessError::storage)?,
+        withdrawn_at: row
+            .try_get::<Option<OffsetDateTime>, _>("withdrawn_at")
+            .map_err(AdminAccessError::storage)?,
+        withdraw_reason: row
+            .try_get("withdraw_reason")
+            .map_err(AdminAccessError::storage)?,
     })
 }

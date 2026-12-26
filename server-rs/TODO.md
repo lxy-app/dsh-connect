@@ -47,7 +47,7 @@
 - [x] `GET /v1/mobile/workspaces`。
 - [x] `POST /v1/mobile/sessions/{sessionId}/cancel`，使用独立 `cancel` scope 和共享提交 fence。
 - [x] `GET /v1/mobile/sessions/{sessionId}/preset`，实现 `session.preset.get`，不创建或激活 Agent。
-- [ ] 消息反馈：
+- [x] 消息反馈：
   - [x] `GET /v1/mobile/sessions/{sessionId}/feedback`
   - [x] `PUT /v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback`
   - [x] `DELETE /v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback`
@@ -58,13 +58,14 @@
 
 ### Admin 管理面
 
-- [ ] `GET /v1/admin/interactions`：返回当前 pending 的安全管理投影。
-- [ ] `GET /v1/admin/settings`：返回真实运行配置与数据库状态。
-- [ ] `GET /v1/admin/users/{userId}/access-preview`：复用有效权限公式，不能绕过 visibility 或桌面 grants。
-- [ ] 完成 `/v1/admin/overview` 的真实数据：`tz`、`recentActivity` 上限、active sessions、今日 prompt、7 日趋势、最近会话、pending 和 warnings，移除固定 0/空数组。
-- [ ] 实现历史 Expert Release 只读接口（不属于本次排除的 5 个退役写/目录接口）：
-  - [ ] `GET /v1/admin/experts/submissions`
-  - [ ] `GET /v1/admin/experts/submissions/{releaseId}`
+- [x] `GET /v1/admin/interactions`：返回当前 pending 的安全管理投影。
+- [x] `GET /v1/admin/settings`：返回真实运行配置与数据库状态。
+- [x] `GET /v1/admin/users/{userId}/access-preview`：复用有效权限公式，不能绕过 visibility 或桌面 grants。
+- [x] 完成 `/v1/admin/overview` 的真实数据：`tz`、`recentActivity` 上限、active sessions、今日 prompt、7 日趋势、最近会话、pending 和 warnings，移除固定 0/空数组。
+- [x] 实现历史 Expert Release 只读接口（不属于本次排除的 5 个退役写/目录接口）：
+  - [x] `GET /v1/admin/experts/submissions`
+  - [x] `GET /v1/admin/experts/submissions/{releaseId}`
+  - 验证：Overview 2 项、Admin pending/audit 2 项、access/Release 2 项、settings 1 项真实 PG/WS 测试，以及 Go/Rust settings、access-preview、Release、Overview 差分；退役写接口未注册。
 
 ### 已挂接口的兼容修正
 

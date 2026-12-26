@@ -2,6 +2,10 @@
 
 mod access_policy;
 mod admin;
+pub mod admin_access;
+mod admin_operations;
+pub use admin_operations::{AdminOperationsError, AdminOperationsStore, PromptTrendDay};
+mod admin_settings;
 mod attachment;
 mod desktop_grants;
 mod device;
@@ -23,6 +27,7 @@ pub use admin::{
     AdminError, AdminService, AdminSession, AdminStore, AdminUser, ApprovalPolicy, AuditEntry,
     AuditOverview, AuditPage, AuditQuery, CreateUserInput, UpdateUserInput, UserUpdateOutcome,
 };
+pub use admin_settings::AdminSettingsStore;
 pub use attachment::{
     AttachmentBlob, AttachmentDeclaration, AttachmentError, AttachmentPart, AttachmentRecord,
     AttachmentStore,

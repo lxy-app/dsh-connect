@@ -2142,6 +2142,93 @@ async fn go_rust_black_box_differential_and_go_rollback() {
         assert_eq!(cached.status(), 304);
     }
 
+    let mut settings_bodies = Vec::new();
+    for base in [&go.url, &rust.url] {
+        let response = http
+            .get(format!("{base}/v1/admin/settings"))
+            .bearer_auth("differential-only")
+            .send()
+            .await
+            .expect("runtime settings");
+        assert_eq!(response.status(), 200);
+        let mut body = response_json(response).await;
+        assert_eq!(body["pairingCodeTTLSeconds"], 600);
+        assert_eq!(body["mobileAccessTokenTTLSeconds"], 900);
+        assert_eq!(body["adminSessionTTLSeconds"], 43200);
+        assert_eq!(body["commandTimeoutSeconds"], 15);
+        assert_eq!(body["attachmentsMode"], "readwrite");
+        assert_eq!(body["maxAttachmentBytes"], 20 * 1024 * 1024);
+        assert_eq!(body["attachmentTTLSeconds"], 604800);
+        assert_eq!(body["databaseDialect"], "postgres");
+        assert_eq!(body["databaseConnected"], true);
+        body["goVersion"] = Value::String("<runtime>".to_owned());
+        body["generatedAt"] = Value::String("<generatedAt>".to_owned());
+        body["serverUrl"] = Value::String("<serverUrl>".to_owned());
+        settings_bodies.push(body);
+    }
+    assert_eq!(settings_bodies[0], settings_bodies[1]);
+
+    let mut preview_bodies = Vec::new();
+    for base in [&go.url, &rust.url] {
+        let response = http
+            .get(format!("{base}/v1/admin/users/usr-diff/access-preview"))
+            .bearer_auth("differential-only")
+            .send()
+            .await
+            .expect("access preview");
+        assert_eq!(response.status(), 200);
+        let body = response_json(response).await;
+        assert_eq!(body["userId"], "usr-diff");
+        assert_eq!(body["policyIds"], json!([]));
+        assert_eq!(body["desktops"][0]["deviceId"], "dev-diff");
+        assert_eq!(body["desktops"][0]["online"], true);
+        assert!(!body.to_string().contains("/workspace"));
+        preview_bodies.push(body);
+    }
+    assert_eq!(preview_bodies[0], preview_bodies[1]);
+
+    let mut release_bodies = Vec::new();
+    for base in [&go.url, &rust.url] {
+        let list = http
+            .get(format!(
+                "{base}/v1/admin/experts/submissions?status=published"
+            ))
+            .bearer_auth("differential-only")
+            .send()
+            .await
+            .expect("expert submissions");
+        if list.status() != 200 {
+            panic!(
+                "{base} submissions failed: {}",
+                list.text().await.expect("submissions error")
+            );
+        }
+        let list_body = response_json(list).await;
+        assert_eq!(
+            list_body["submissions"]
+                .as_array()
+                .expect("submissions")
+                .len(),
+            1
+        );
+        let detail = http
+            .get(format!("{base}/v1/admin/experts/submissions/rel-diff"))
+            .bearer_auth("differential-only")
+            .send()
+            .await
+            .expect("expert submission detail");
+        assert_eq!(detail.status(), 200);
+        let mut body = response_json(detail).await;
+        assert_eq!(body["releaseId"], "rel-diff");
+        assert_eq!(body["expertId"], "exp-diff");
+        assert_eq!(body["status"], "published");
+        for key in ["createdAt", "updatedAt"] {
+            body[key] = Value::String("<timestamp>".to_owned());
+        }
+        release_bodies.push(body);
+    }
+    assert_eq!(release_bodies[0], release_bodies[1]);
+
     send_interaction(&mut go_connector, "int-offline").await;
     send_interaction(&mut rust_connector, "int-offline").await;
     let _ = wait_interactions(&http, &go.url, &go_access, 1).await;
@@ -2151,6 +2238,40 @@ async fn go_rust_black_box_differential_and_go_rollback() {
     let go_empty = wait_interactions(&http, &go.url, &go_access, 0).await;
     let rust_empty = wait_interactions(&http, &rust.url, &rust_access, 0).await;
     assert_eq!(go_empty, rust_empty);
+
+    let mut overview_bodies = Vec::new();
+    for base in [&go.url, &rust.url] {
+        let response = http
+            .get(format!("{base}/v1/admin/overview?tz=Asia/Shanghai"))
+            .bearer_auth("differential-only")
+            .send()
+            .await
+            .expect("admin overview");
+        assert_eq!(response.status(), 200);
+        let body = response_json(response).await;
+        assert!(body["devices"]["total"].as_i64().expect("devices") >= 1);
+        assert!(body["devices"]["online"].is_number());
+        assert!(body["users"]["total"].as_i64().expect("users") >= 2);
+        assert!(body["recentActivity"].as_array().expect("recent").len() <= 8);
+        assert_eq!(body["promptTrend"].as_array().expect("trend").len(), 7);
+        assert!(body["activeSessions"].is_number());
+        assert!(body["todayPrompts"].is_number());
+        assert!(body["pendingInteractions"].is_number());
+        assert!(body["sessions"].is_array());
+        assert!(body["pendingRequests"].is_array());
+        assert!(body["warnings"].is_array());
+        assert!(!body.to_string().contains("/workspace"));
+        overview_bodies.push(body);
+    }
+    assert_eq!(overview_bodies[0]["devices"], overview_bodies[1]["devices"]);
+    assert_eq!(overview_bodies[0]["users"], overview_bodies[1]["users"]);
+    let invalid_tz = http
+        .get(format!("{}/v1/admin/overview?tz=Mars%2FNowhere", rust.url))
+        .bearer_auth("differential-only")
+        .send()
+        .await
+        .expect("invalid timezone");
+    assert_eq!(invalid_tz.status(), 400);
 
     rust.stop();
     let mut rollback = ServerProcess::start(&rust_db, &go_binary, false).await;
@@ -2248,6 +2369,20 @@ async fn seed(database: &PgDatabase) {
     .execute(database.pool())
     .await
     .expect("device");
+    let release_manifest = r#"{"manifestVersion":1,"expertId":"exp-diff","version":"v1","title":"Reviewer","roleLabel":"Reviewer","summary":"Summary","scenarios":[],"instructions":"Review code","roleText":"Review code","compilerVersion":"dsh-connect-role-v2","requiredSkills":[],"requiredMcp":[],"allowedMcp":[]}"#;
+    let release_digest = hex::encode(sha2::Sha256::digest(release_manifest.as_bytes()));
+    sqlx::query(
+        "INSERT INTO expert_releases
+         (id, expert_id, version, manifest_json, sha256, status, revision,
+          submitted_by_device_id, submission_request_id, created_at, updated_at)
+         VALUES ('rel-diff', 'exp-diff', 'v1', $1, $2,
+                 'published', 1, 'dev-diff', 'req-release', now(), now())",
+    )
+    .bind(release_manifest)
+    .bind(release_digest)
+    .execute(database.pool())
+    .await
+    .expect("expert release");
 }
 
 struct ServerProcess {

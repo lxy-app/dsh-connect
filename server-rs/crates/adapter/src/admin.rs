@@ -43,7 +43,6 @@ pub fn admin_router(service: AdminService, interactions: InteractionService) -> 
         .route("/v1/admin/auth/logout", post(logout))
         .route("/v1/admin/auth/me", get(me))
         .route("/v1/admin/me", get(me))
-        .route("/v1/admin/overview", get(overview))
         .route("/v1/admin/audit", get(audit))
         .route("/v1/admin/users", get(list_users))
         .route(
@@ -212,48 +211,6 @@ async fn me(
     match authenticate(&service, &headers).await {
         Ok(user) => json_response(user_json(&user)),
         Err(response) => response,
-    }
-}
-
-async fn overview(
-    State((service, interactions)): State<(AdminService, InteractionService)>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(response) = authenticate_read(&service, &headers).await {
-        return response;
-    }
-    match service.overview().await {
-        Ok(overview) => {
-            let recent: Vec<Value> = overview
-                .recent_activity
-                .into_iter()
-                .map(audit_json)
-                .collect();
-            json_response(json!({
-                "devices": {
-                    "total": overview.devices_total,
-                    "online": overview.devices_online,
-                    "offline": overview.devices_offline,
-                    "waiting": overview.devices_waiting,
-                    "revoked": overview.devices_revoked,
-                },
-                "users": {
-                    "total": overview.users_total,
-                    "active": overview.users_active,
-                    "disabled": overview.users_disabled,
-                },
-                "auditEntries": overview.audit_entries,
-                "recentActivity": recent,
-                "pendingInteractions": interactions.pending_count(),
-                "activeSessions": 0,
-                "todayPrompts": 0,
-                "promptTrend": [],
-                "sessions": [],
-                "pendingRequests": [],
-                "warnings": [],
-            }))
-        }
-        Err(error) => admin_error(error),
     }
 }
 

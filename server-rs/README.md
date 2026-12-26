@@ -369,7 +369,7 @@ catalog 使用 read 授权和 RPC 后复查，严格校验 device/workspace/sess
 
 model.select 复用 PromptService 的 prompt scope、提交 fence、PG 幂等记录和后台 flight；params 只含 sessionId/workspaceId/provider/model/reasoningEffort，响应必须回显同一 requestId、sessionId 和精确 selection。重放同 requestId 不产生第二条 Connector 命令。
 
-Go/Rust 差分覆盖两种 catalog、selection、命令帧、响应和持久重放。尚未实现 agentPreset、Expert 或审批管理。
+Go/Rust 差分覆盖两种 catalog、selection、命令帧、响应和持久重放。agentPreset 只读与审批管理见前文；旧 Expert 工作流仍不实现。
 
 ## 附件上传、下载与 prompt 引用
 
@@ -386,7 +386,7 @@ Go/Rust 差分覆盖两种 catalog、selection、命令帧、响应和持久重�
 
 Go/Rust 差分覆盖 PNG 上传、Mobile/Connector 下载、空文本 prompt 附件帧、跨 Session 拒绝，以及真实 `att_ + source=message + state=known` transcript 声明经 202 抓取、Connector 回传到 200 原图的闭环。另修复 Go 上传 ID `atu_` 与下载正则 `att_` 不一致：仅 Mobile 下载接受两种前缀，Connector 上传和 transcript 学习不重绑 upload 行，但仍用现有 Server 行覆盖状态。
 
-尚未实现 preview、过期 GC、删除或附件审计事件。
+尚未实现附件过期 GC、删除或附件审计事件。
 
 ## Generated Expert
 
@@ -396,7 +396,7 @@ Mobile prompt 的 `expert` 字段保持 omitted/null 区分：省略为普通 pr
 
 Go/Rust 差分覆盖列表、prompt、revision 冲突、持久重放、显式 null、嵌套未知字段、`expert_changed/expert_unavailable`（409）、权限归一化和 `method_not_found → method_not_supported`（502，retryable=false，无 details）。另修复 Go 将 `expert:null` 当作 omitted 的问题，现两端均失败关闭。
 
-尚未实现旧版专家库/版本管理或 Expert Release。
+不恢复旧版专家库/版本管理；仅保留 Admin 历史 Expert Release 只读接口。
 
 ## 远程审批与提问
 
@@ -417,9 +417,14 @@ TOML `owner_email`/`owner_password` 可幂等创建首个 Owner；email 入库�
 
 Admin 使用 bearer session，也接受配置后的 Bootstrap Bearer 并映射为 synthetic owner（`id=bootstrap`、`role=owner`）；空 token 不启用该通道，普通 Admin session 仍按原凭据表认证：
 
-- `POST /v1/admin/auth/login` 校验 active owner/admin/auditor 与 bcrypt，明文 token 仅返回一次，数据库只存 hash，默认 7 天有效。
+- `POST /v1/admin/auth/login` 校验 active owner/admin/auditor/member 与 bcrypt，明文 token 仅返回一次，数据库只存 hash，session 默认 12 小时有效。
 - `POST /v1/admin/auth/logout` 撤销 session；`GET /v1/admin/auth/me` 返回无密码用户。auditor 可登录并只读访问管理页；active member 也可登录并仅获得个人资源身份，不获得全局 Admin 权限，个人 `/v1/me/*` 页面仍待实现。
-- `GET /v1/admin/overview` 提供设备/用户计数、pending interactions 与最近审计；`GET /v1/admin/audit` 支持 action/actor/deviceId/result/时间范围过滤和分页。
+- `GET /v1/admin/interactions` 返回当前 pending approval/question 的只读投影，含审批原因与题目，不含决定、答案或文件系统路径。
+- `GET /v1/admin/settings` 仅 owner/admin 可读，返回 Server URL、token/session/command/attachment TTL、附件模式与大小限制，以及真实数据库探测。
+- `GET /v1/admin/overview?tz=<IANA>` 使用真实设备、用户、审计、pending 与会话聚合；prompt trend 按 PostgreSQL 幂等完成记录和 IANA/DST 日界统计 7 天，recentActivity 最多 8 条、sessions 最多 5 条，并返回实际 warnings，不再使用占位值。
+- `GET /v1/admin/users/{userId}/access-preview` 按 `(owner ∪ enabled policy) ∩ desktop grants ∩ visibility` 计算有效访问，隐藏/无 scopes 工作区不返回，在线状态来自真实 Hub。
+- 历史 Expert Release 提供只读列表与详情；退役 approve/reject/withdraw 和 Mobile Expert 目录/prompt 不注册路由。
+- `GET /v1/admin/audit` 支持 action/actor/deviceId/result/时间范围过滤和分页。
 - `GET /v1/admin/sessions` 支持 Admin/Bootstrap Bearer，以最多 4 路并发聚合桌面 Connector 的会话元数据，支持分页、权限复核与单设备失败 warning；响应不包含正文、消息或工作区路径。
 - `GET/PATCH /v1/admin/approval-policy` 管理 remoteEnabled 和 30..86400 秒 TTL。启动幂等创建 revision=1 默认策略行，更新使用原子条件 UPDATE；禁用立即清空 pending/decided，TTL 修改将现有项收窄到 createdAt + ttl，提交 fence 同时复查 enabled 与最新 expires_at。
 - `GET /v1/admin/devices` 返回桌面、工作区、授权 scopes 与 `hasToken`；`PATCH /v1/admin/devices/{deviceId}` 改名，`POST .../revoke` 吊销并断开 Connector/事件订阅，`DELETE` 删除记录。读接口允许 owner/admin/auditor，写接口仅 owner/admin。
@@ -430,7 +435,7 @@ Admin 使用 bearer session，也接受配置后的 Bootstrap Bearer 并映射�
 
 HTTP 审计中间件与领域审计记录关键写操作的操作者、来源 IP 和结果，不记录正文、token 或会话内容。真实 PG 集成测试覆盖 Owner 幂等、Admin 登录/me/overview、并发 revision 冲突、禁用审批与在途 fence、TTL 更新、审计查询，以及配对码签发/消费、设备列表/改名/吊销/删除的完整闭环。
 
-尚未实现 Admin 邀请管理、访问策略 access-preview 或实时交互推送。
+尚未实现 Admin 邀请管理或实时交互推送。
 
 ## 验收报告
 

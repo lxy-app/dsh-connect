@@ -2,6 +2,7 @@
 
 pub mod access_policy;
 pub mod admin;
+pub mod admin_operations;
 pub mod attachments;
 pub mod config;
 pub mod devices;

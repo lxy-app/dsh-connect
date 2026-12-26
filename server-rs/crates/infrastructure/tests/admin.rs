@@ -2,6 +2,8 @@ use std::{net::SocketAddr, sync::Arc};
 
 use dsh_connect_adapter::{
     admin::{admin_router, audit_requests},
+    admin_interactions::admin_interaction_router,
+    admin_operations::{AdminOperationsParts, AdminOperationsService},
     interactions::InteractionService,
 };
 use dsh_connect_app::{
@@ -9,9 +11,10 @@ use dsh_connect_app::{
     MobileLoginInput, MobilePlatform, SubmissionFence,
 };
 use dsh_connect_infrastructure::{
-    admin::PgAdminStore, devices::PgDeviceStore, idempotency::PgIdempotencyStore,
-    mobile_auth::PgMobileAuthStore, prompt::PgPromptAuthorizer,
+    admin::PgAdminStore, admin_operations::PgAdminOperationsStore, devices::PgDeviceStore,
+    idempotency::PgIdempotencyStore, mobile_auth::PgMobileAuthStore, prompt::PgPromptAuthorizer,
 };
+use secrecy::SecretString;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -52,12 +55,28 @@ async fn owner_admin_settings_and_audit_form_a_closed_loop() {
     let interactions = InteractionService::new(
         commands,
         access,
-        device_store,
+        device_store.clone(),
         mobile_store.clone(),
         dsh_connect_app::PromptRevocationGate::new(),
     );
     let mobile_auth = MobileAuthService::new(mobile_store);
     let app = admin_router(admin.clone(), interactions.clone())
+        .merge(admin_interaction_router(
+            admin.clone(),
+            interactions.clone(),
+            device_store.clone(),
+        ))
+        .merge(
+            AdminOperationsService::new(AdminOperationsParts {
+                admin: admin.clone(),
+                devices: device_store,
+                transports: Arc::new(hub),
+                interactions: interactions.clone(),
+                operations: Arc::new(PgAdminOperationsStore::new(database.clone())),
+                bootstrap_token: SecretString::from("unused-bootstrap"),
+            })
+            .router(),
+        )
         .merge(interactions.router(mobile_auth.clone()))
         .layer(axum::middleware::from_fn_with_state(
             admin.clone(),
@@ -127,6 +146,27 @@ async fn owner_admin_settings_and_audit_form_a_closed_loop() {
 
     send_interaction(&interactions);
     assert_eq!(interactions.pending_count(), 1);
+    let pending = http
+        .get(format!("http://{address}/v1/admin/interactions"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("admin pending interactions");
+    assert_eq!(pending.status(), 200);
+    let pending = pending.json::<Value>().await.expect("pending JSON");
+    assert_eq!(
+        pending["interactions"]
+            .as_array()
+            .expect("interactions")
+            .len(),
+        1
+    );
+    assert_eq!(pending["interactions"][0]["interactionId"], "int-settings");
+    assert_eq!(pending["interactions"][0]["kind"], "approval");
+    assert_eq!(pending["interactions"][0]["deviceId"], "dev-settings");
+    assert!(pending["interactions"][0].get("deviceName").is_some());
+    assert_eq!(pending["interactions"][0]["questions"], json!([]));
+    assert!(pending["interactions"][0].get("answers").is_none());
     let updated = http
         .patch(format!("http://{address}/v1/admin/approval-policy"))
         .bearer_auth(token)

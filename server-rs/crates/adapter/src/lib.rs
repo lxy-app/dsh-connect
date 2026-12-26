@@ -2,7 +2,11 @@
 
 pub mod access_policy;
 pub mod admin;
+pub mod admin_access;
+pub mod admin_interactions;
+pub mod admin_operations;
 pub mod admin_sessions;
+pub mod admin_settings;
 pub mod admin_users;
 pub mod attachment_preview;
 pub mod attachments;

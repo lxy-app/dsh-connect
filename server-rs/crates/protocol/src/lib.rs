@@ -2,7 +2,15 @@
 
 use serde::Serialize;
 
+pub mod admin_access;
+mod admin_interactions;
+mod admin_operations;
 mod attachment;
+pub use admin_operations::{
+    AdminAccessWarning, AdminAuditEntry, AdminDeviceCounts, AdminOverviewResponse,
+    AdminPendingRequest, AdminPromptTrendPoint, AdminSessionMetadata, AdminUserCounts,
+};
+mod admin_settings;
 mod connector;
 mod events;
 mod expert;
@@ -17,6 +25,8 @@ mod rest;
 mod speech;
 mod transcript;
 
+pub use admin_interactions::{AdminInteractionDetail, AdminInteractionListResponse};
+pub use admin_settings::AdminRuntimeSettings;
 pub use attachment::{MobileAttachment, MobileAttachmentUploadResult, MobilePromptAttachment};
 pub use connector::{
     CommandFrame, ConnectorError, ConnectorErrorFrame, ConnectorHeader, ConnectorRequestFrame,

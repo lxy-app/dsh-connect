@@ -10,7 +10,7 @@ use dsh_connect_app::{
     AdminDevice, AdminService, CommandEnvelope, CommandTransportProvider, DeviceStore,
 };
 use dsh_connect_domain::{CommandMethod, RequestId, Role, SessionId, WorkspaceId};
-use dsh_connect_protocol::SessionListParams;
+use dsh_connect_protocol::{AdminAccessWarning, AdminSessionMetadata, SessionListParams};
 use futures_util::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -28,11 +28,11 @@ const LIST_REQUEST_BUDGET: Duration = Duration::from_secs(21);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
-struct AdminSessionState {
-    admin: AdminService,
-    devices: Arc<dyn DeviceStore>,
-    transports: Arc<dyn CommandTransportProvider>,
-    bootstrap_token: SecretString,
+pub(crate) struct AdminSessionState {
+    pub(crate) admin: AdminService,
+    pub(crate) devices: Arc<dyn DeviceStore>,
+    pub(crate) transports: Arc<dyn CommandTransportProvider>,
+    pub(crate) bootstrap_token: SecretString,
 }
 
 /// Lists display-safe session metadata by querying each eligible Connector.
@@ -56,22 +56,11 @@ async fn list_admin_sessions(
     State(state): State<AdminSessionState>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(token) = bearer_token(&headers).map(str::to_owned) else {
-        return error_response(
-            axum::http::StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "bearer token required",
-            false,
-        );
-    };
-    let access = if token == state.bootstrap_token.expose_secret() {
-        AdminAccess::Bootstrap
-    } else {
-        if let Err(response) = authenticate_read(&state.admin, &headers).await {
-            return response;
-        }
-        AdminAccess::Session(token)
-    };
+    let access =
+        match authenticate_admin_access(&state.admin, &headers, &state.bootstrap_token).await {
+            Ok(access) => access,
+            Err(response) => return response,
+        };
     let devices = match state.devices.list().await {
         Ok(devices) => devices,
         Err(_) => {
@@ -83,6 +72,39 @@ async fn list_admin_sessions(
             );
         }
     };
+    let (sessions, warnings) = aggregate_admin_sessions(&state, access, devices).await;
+    json_response(json!({
+        "sessions": sessions.into_iter().map(AdminSession::into_metadata).collect::<Vec<_>>(),
+        "warnings": warnings.into_iter().map(DeviceWarning::into_warning).collect::<Vec<_>>(),
+    }))
+}
+
+pub(crate) async fn authenticate_admin_access(
+    admin: &AdminService,
+    headers: &HeaderMap,
+    bootstrap_token: &SecretString,
+) -> Result<AdminAccess, Response> {
+    let Some(token) = bearer_token(headers).map(str::to_owned) else {
+        return Err(error_response(
+            axum::http::StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "bearer token required",
+            false,
+        ));
+    };
+    if !bootstrap_token.expose_secret().is_empty() && token == bootstrap_token.expose_secret() {
+        Ok(AdminAccess::Bootstrap)
+    } else {
+        authenticate_read(admin, headers).await?;
+        Ok(AdminAccess::Session(token))
+    }
+}
+
+pub(crate) async fn aggregate_admin_sessions(
+    state: &AdminSessionState,
+    access: AdminAccess,
+    devices: Vec<AdminDevice>,
+) -> (Vec<AdminSession>, Vec<DeviceWarning>) {
     let eligible = devices
         .into_iter()
         .filter(|device| {
@@ -115,6 +137,7 @@ async fn list_admin_sessions(
     let mut sessions = results
         .iter()
         .flat_map(|result| result.sessions.iter())
+        .cloned()
         .collect::<Vec<_>>();
     sessions.sort_by(|left, right| {
         right
@@ -123,15 +146,11 @@ async fn list_admin_sessions(
             .then_with(|| left.device_id.cmp(&right.device_id))
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
-    json_response(json!({
-        "sessions": sessions.into_iter().cloned().map(AdminSession::json).collect::<Vec<_>>(),
-        "warnings": results.into_iter().filter_map(|result| result.warning).map(|warning| json!({
-            "deviceId": warning.device_id,
-            "deviceName": warning.device_name,
-            "code": warning.code,
-            "message": warning.message,
-        })).collect::<Vec<_>>(),
-    }))
+    let warnings = results
+        .into_iter()
+        .filter_map(|result| result.warning)
+        .collect::<Vec<_>>();
+    (sessions, warnings)
 }
 
 #[derive(Default)]
@@ -154,43 +173,54 @@ impl DeviceSessions {
     }
 }
 
-struct DeviceWarning {
-    device_id: String,
-    device_name: String,
-    code: String,
-    message: String,
+pub(crate) struct DeviceWarning {
+    pub(crate) device_id: String,
+    pub(crate) device_name: String,
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+impl DeviceWarning {
+    pub(crate) fn into_warning(self) -> AdminAccessWarning {
+        AdminAccessWarning {
+            device_id: self.device_id,
+            device_name: self.device_name,
+            code: self.code,
+            message: self.message,
+        }
+    }
 }
 
 #[derive(Clone)]
-enum AdminAccess {
+pub(crate) enum AdminAccess {
     Bootstrap,
     Session(String),
 }
 
 #[derive(Clone)]
-struct AdminSession {
-    session_id: String,
-    title: String,
-    device_id: String,
-    device_name: String,
-    workspace_id: String,
-    workspace_name: String,
-    status: String,
-    updated_at: OffsetDateTime,
+pub(crate) struct AdminSession {
+    pub(crate) session_id: String,
+    pub(crate) title: String,
+    pub(crate) device_id: String,
+    pub(crate) device_name: String,
+    pub(crate) workspace_id: String,
+    pub(crate) workspace_name: String,
+    pub(crate) status: String,
+    pub(crate) updated_at: OffsetDateTime,
 }
 
 impl AdminSession {
-    fn json(self) -> Value {
-        json!({
-            "sessionId": self.session_id,
-            "title": self.title,
-            "deviceId": self.device_id,
-            "deviceName": self.device_name,
-            "workspaceId": self.workspace_id,
-            "workspaceName": self.workspace_name,
-            "status": self.status,
-            "updatedAt": self.updated_at.format(&Rfc3339).expect("valid timestamp"),
-        })
+    pub(crate) fn into_metadata(self) -> AdminSessionMetadata {
+        AdminSessionMetadata {
+            session_id: self.session_id,
+            title: self.title,
+            device_id: self.device_id,
+            device_name: self.device_name,
+            workspace_id: self.workspace_id,
+            workspace_name: self.workspace_name,
+            status: self.status,
+            updated_at: self.updated_at.format(&Rfc3339).expect("valid timestamp"),
+        }
     }
 }
 
