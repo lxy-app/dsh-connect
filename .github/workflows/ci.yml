@@ -66,6 +66,8 @@ jobs:
               - 'protocol/**'
             server_rs:
               - 'server-rs/**'
+              - 'server/cmd/preview-worker/**'
+              - 'server/internal/preview/**'
               - 'protocol/**'
             connector:
               - 'connector/dsh-plugin/**'
@@ -93,6 +95,7 @@ jobs:
               - '.dockerignore'
               - 'docker-compose.server.yml'
               - 'server/**'
+              - 'server-rs/**'
               - 'apps/admin/**'
               - 'protocol/**'
             ent:
@@ -247,6 +250,20 @@ jobs:
 
       - name: Check Rust workspace
         run: make check-server-rs
+
+      - name: Set up Go for preview Worker differential
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.0'
+          cache-dependency-path: server/go.sum
+
+      - name: Run Go/Rust preview Worker differential
+        env:
+          DSH_CONNECT_REQUIRE_WORKER_DIFFERENTIAL: '1'
+          DSH_CONNECT_GO_PREVIEW_WORKER_BINARY: ${{ runner.temp }}/dsh-connect-go-preview-worker
+        run: |
+          go -C server build -o "$DSH_CONNECT_GO_PREVIEW_WORKER_BINARY" ./cmd/preview-worker
+          cargo +1.100.1 test --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-preview-worker --test go_differential -- --nocapture
 
   e2e:
     name: Cross-component E2E

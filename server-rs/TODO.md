@@ -54,6 +54,8 @@
   - [x] 覆盖 Host CAS、ifVersion、结果不确定重试和 `method_not_supported`，不在 Server 持久化反馈结果。
 - [x] `GET /v1/mobile/attachments/{attachmentId}/preview`：PDF 直出、独立 Worker 转换、缓存、202/304/409/415/503 语义。
   - 验证：controls 5 项、feedback 5 项、preview 15 项，及 Go/Rust 工作区、cancel、preset、反馈与 PDF preview 差分；Office 转换以 mock Worker 验证，未宣称真实 LibreOffice 视觉/版式验收。
+- [x] 独立 Rust `crates/preview-worker`：复用 Go Worker env 与内部 HTTP 契约，默认 Makefile/Docker 镜像切换为 Rust，保留 Go 源码作差分对照。
+  - 验证：Worker 单元测试与真实 Go/Rust 二进制 28 场景差分；本地 `linux/amd64` Docker + 真实 LibreOffice DOC→PDF smoke 通过，CI/发布流程继续强制执行该 smoke；未以假 `soffice` 差分替代复杂版式或视觉验收。
 - [ ] `GET /v1/mobile/interactions` 支持 `deviceId/sessionId` 过滤及非法参数 400。
 
 ### Admin 管理面
@@ -113,6 +115,7 @@
 
 ## 生产运行加固与验收
 
+- [ ] 对齐独立 Worker 的连接层防护：header 读取 10 秒、keep-alive 空闲 60 秒、16 KiB 头部上限及 Go ServeMux 路径清洗；当前仅适用于隔离内网，不以业务差分替代这些传输层验收。
 - [ ] 提供明确的 HTTPS/WSS 终止方案：原生 TLS 或受验证的反向代理；避免明文端口绑定所有网卡。
 - [ ] 补齐 Admin CORS、HTTP 读/空闲超时、Header 上限和统一 JSON 404/405。
 - [ ] 增加数据库 readiness，明确 `/healthz` 仅 liveness；完善关键业务、WS、错误和关停日志。

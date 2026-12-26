@@ -1,5 +1,6 @@
-# Build stages run natively. On ARM hosts pass
+# Go and Admin build stages run natively. On ARM hosts pass
 # --build-arg BUILDPLATFORM=linux/arm64 together with --platform linux/amd64.
+# The Rust Worker build and runtime stages both inherit Docker's target platform.
 ARG BUILDPLATFORM=linux/amd64
 
 # Build the React admin without carrying Node.js into the runtime image.
@@ -10,7 +11,7 @@ RUN npm ci --no-audit --no-fund
 COPY apps/admin/ ./
 RUN npm run build
 
-# Build a static Go binary so the final image needs no Go toolchain.
+# Build a static Go Server binary so the final image needs no Go toolchain.
 FROM --platform=${BUILDPLATFORM} docker.m.daocloud.io/library/golang:1.26-alpine AS server-build
 ENV GOPROXY=https://goproxy.cn,direct
 WORKDIR /src/server
@@ -20,8 +21,22 @@ COPY server/ ./
 ARG TARGETARCH=amd64
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" \
     -o /out/dsh-connect-server ./cmd/server
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" \
-    -o /out/dsh-connect-preview-worker ./cmd/preview-worker
+
+# Build the isolated Worker as a lightweight Rust crate without the Server's
+# database stack. Copy all workspace sources so Cargo can resolve every member.
+FROM docker.m.daocloud.io/library/rust:1.100.1-alpine AS preview-worker-build
+WORKDIR /src/server-rs
+RUN mkdir -p "${CARGO_HOME:-/usr/local/cargo}" \
+    && printf '%s\n' \
+        '[source.crates-io]' \
+        'replace-with = "aliyun"' \
+        '' \
+        '[source.aliyun]' \
+        'registry = "sparse+https://mirrors.aliyun.com/crates.io-index/"' \
+        > "${CARGO_HOME:-/usr/local/cargo}/config.toml"
+COPY server-rs/Cargo.toml server-rs/Cargo.lock ./
+COPY server-rs/crates ./crates
+RUN cargo build --release --locked --package dsh-connect-preview-worker
 
 # Office conversion is isolated from the API image. This target is deployed only
 # when application-internal Office preview is enabled.
@@ -36,7 +51,7 @@ RUN if [ -n "$APK_REPOSITORY_HOST" ]; then \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app
 WORKDIR /app
-COPY --from=server-build /out/dsh-connect-preview-worker /usr/local/bin/dsh-connect-preview-worker
+COPY --from=preview-worker-build /src/server-rs/target/release/dsh-connect-preview-worker /usr/local/bin/dsh-connect-preview-worker
 COPY LICENSE NOTICE TRADEMARK.md /usr/local/share/dsh-connect/legal/
 ENV DSH_CONNECT_PREVIEW_LISTEN_ADDR=0.0.0.0:8788 \
     DSH_CONNECT_PREVIEW_SOFFICE=soffice \

@@ -269,9 +269,9 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 - **上传后的长度一致性**：已有摘要的附件，大小以该摘要对应的 blob 索引为准，后续 transcript 声明不能覆盖。会话刷新会修复旧版本覆盖过的长度（包括零字节文件）；更新带摘要条件，避免与并发上传完成互相覆盖。升级后关闭旧预览、刷新会话，再重新打开附件；无需删除文件或清空缓存。
 - **就绪通知**：上传成功后向该 `(deviceId, sessionId)` 广播 `attachment.ready`（仅元数据），App 立即重载而不轮询。
 - **失败关闭**：Connector 侧路径必须落在会话工作区内（默认拒绝工作区外交付）、拒绝 final symlink、命中敏感名单直接拒绝、并在读盘前重新 `stat` 比对基线，变化返回 `attachment_changed` 且不发送内容。
-- **预览隔离**：主 Server 不执行 LibreOffice。`DSH_CONNECT_PREVIEW_WORKER_URL` 与独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN` 同时配置后，才把已授权 blob 发给 `cmd/preview-worker`；Worker 使用固定扩展名白名单、临时目录、无 Shell 的命令执行、输入/输出上限和超时。预览 PDF 按原文件摘要与转换版本派生缓存键，原子写入 `AttachmentDir/previews`。
+- **预览隔离**：主 Server 不执行 LibreOffice。`DSH_CONNECT_PREVIEW_WORKER_URL` 与独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN` 同时配置后，才把已授权 blob 发给独立 Rust Worker（`server-rs/crates/preview-worker`）；Worker 使用固定扩展名白名单、临时目录、无 Shell 的命令执行、输入/输出上限和超时。预览 PDF 按原文件摘要与转换版本派生缓存键，原子写入 `AttachmentDir/previews`。
 
-独立 Worker 使用同一组 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`、`DSH_CONNECT_PREVIEW_TIMEOUT`、`DSH_CONNECT_MAX_PREVIEW_BYTES` 配置，并通过 `DSH_CONNECT_PREVIEW_LISTEN_ADDR` 设置监听地址（默认 `127.0.0.1:8788`，容器可改为 `0.0.0.0:8788`）。`DSH_CONNECT_PREVIEW_CONCURRENCY` 默认 `2`，限制 LibreOffice 进程数且排队同样受转换超时约束；`DSH_CONNECT_PREVIEW_SOFFICE` 可显式指定可执行文件，空时依次查找 `soffice`、`libreoffice`。转换子进程仅获得最小环境白名单，不继承 Worker Token。`GET /healthz` 返回无敏感信息的 `200 ok`；转换入口仅接受带共享 Bearer Token 的 `POST /convert` 原始字节。
+独立 Rust Worker 使用同一组 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`、`DSH_CONNECT_PREVIEW_TIMEOUT`、`DSH_CONNECT_MAX_PREVIEW_BYTES` 配置，并通过 `DSH_CONNECT_PREVIEW_LISTEN_ADDR` 设置监听地址（默认 `127.0.0.1:8788`，容器可改为 `0.0.0.0:8788`）。`DSH_CONNECT_PREVIEW_CONCURRENCY` 默认 `2`，限制 LibreOffice 进程数且排队同样受转换超时约束；`DSH_CONNECT_PREVIEW_SOFFICE` 可显式指定可执行文件，空时依次查找 `soffice`、`libreoffice`。转换子进程仅获得最小环境白名单，不继承 Worker Token。`GET /healthz` 返回无敏感信息的 `200`，正文为 `ok\n`；转换入口仅接受带共享 Bearer Token 的 `POST /convert` 原始字节。
 
 移动端支持图片、MD/TXT/PDF 应用内预览，Office 文档依赖上述可选 Worker；手机上行需启用 `DSH_CONNECT_ATTACHMENTS=readwrite`，并由用户策略和桌面当前授权共同为该工作区提供 `prompt` 权限。基础配置项见 `.env.example` 的 `DSH_CONNECT_ATTACHMENT*` 与 `DSH_CONNECT_PREVIEW*`（默认单文件 20 MiB，blob 目录总量 2 GiB，blob TTL 168h，预览 PDF 50 MiB，转换 90 秒）。
 

@@ -23,6 +23,7 @@ COPY server-rs/crates/app/Cargo.toml crates/app/Cargo.toml
 COPY server-rs/crates/cli/Cargo.toml crates/cli/Cargo.toml
 COPY server-rs/crates/domain/Cargo.toml crates/domain/Cargo.toml
 COPY server-rs/crates/infrastructure/Cargo.toml crates/infrastructure/Cargo.toml
+COPY server-rs/crates/preview-worker/Cargo.toml crates/preview-worker/Cargo.toml
 COPY server-rs/crates/protocol/Cargo.toml crates/protocol/Cargo.toml
 COPY server-rs/crates/server/Cargo.toml crates/server/Cargo.toml
 RUN mkdir -p \
@@ -31,6 +32,7 @@ RUN mkdir -p \
         crates/cli/src \
         crates/domain/src \
         crates/infrastructure/src \
+        crates/preview-worker/src \
         crates/protocol/src \
         crates/server/src \
     && touch \
@@ -38,8 +40,10 @@ RUN mkdir -p \
         crates/app/src/lib.rs \
         crates/domain/src/lib.rs \
         crates/infrastructure/src/lib.rs \
+        crates/preview-worker/src/lib.rs \
         crates/protocol/src/lib.rs \
     && printf 'fn main() {}\n' > crates/cli/src/main.rs \
+    && printf 'fn main() {}\n' > crates/preview-worker/src/main.rs \
     && printf 'fn main() {}\n' > crates/server/src/main.rs
 RUN cargo fetch --locked
 

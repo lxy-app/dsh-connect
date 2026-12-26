@@ -26,7 +26,7 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 |---|---|---|
 | Workflow Lint | 使用固定版本 actionlint 检查所有 GitHub Actions 工作流 | 任一 workflow、Dependabot Actions 配置或完整检查 |
 | Server | gofmt、`go vet`、PostgreSQL/SQLite 测试 | `server/`、`protocol/` |
-| Rust Server + PostgreSQL 18 | rustfmt、Clippy `-D warnings`、PG-only 依赖检查、workspace 单元测试及真实 PostgreSQL 18 migration/幂等 Store/设备认证/Mobile 策略与凭据/prompt 垂直切片、Mobile HTTP、吊销协调和 follow/event WS 集成测试；不替代 Go 验收 | `server-rs/`、`protocol/` |
+| Rust Server + PostgreSQL 18 | rustfmt、Clippy `-D warnings`、PG-only 依赖检查、workspace 单元测试、独立 Rust/Go preview-worker 二进制差分，以及真实 PostgreSQL 18 migration/幂等 Store/设备认证/Mobile 策略与凭据/prompt 垂直切片、Mobile HTTP、吊销协调和 follow/event WS 集成测试；不替代 Go Server 验收 | `server-rs/`、Go preview Worker、`protocol/` |
 | ent 一致性 | 重新生成并检查生成代码无差异 | ent schema、`go.mod`、`go.sum` 或完整检查 |
 | Connector | 严格 TypeScript、构建、Node 测试、npm pack dry-run | Connector、`protocol/` |
 | Cross-component E2E | 真实 Go Server + Connector + 可控 Host，分别覆盖两种数据库 | Server、Connector、`protocol/` |
@@ -36,7 +36,7 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 | Mobile JS | ESLint、TypeScript、单元测试、iOS/Android JS bundle | Mobile、Mobile Shared、`protocol/` |
 | HarmonyOS Static Checks | ESLint、TypeScript、单元测试 | Harmony、Mobile Shared、`protocol/` |
 | Website | 类型检查、组件测试、静态导出及资源校验 | `website/` |
-| Docker Smoke | Server 镜像构建、SQLite 启动、健康检查、SPA 深路由、未授权 401、非 root 与卷可写；独立 preview-worker 镜像构建、健康检查及真实 LibreOffice DOC→PDF 转换 | Server、Admin、Docker 配置、`protocol/` |
+| Docker Smoke | Server 镜像构建、SQLite 启动、健康检查、SPA 深路由、未授权 401、非 root 与卷可写；独立 Rust preview-worker 镜像构建、健康检查及真实 LibreOffice DOC→PDF 转换 | Server、Rust workspace、Admin、Docker 配置、`protocol/` |
 
 `apps/mobile-shared/` 同时触发主线 Mobile 和 HarmonyOS。`Makefile`、任一 GitHub Actions 工作流、Actions Dependabot 配置或 `scripts/ci/` 变化会运行完整矩阵和 actionlint。文档和原型等无关变更只运行变更检测与最终 Gate。ent 一致性检查同时拒绝已跟踪差异和新生成但未提交的文件。
 
@@ -48,7 +48,7 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 
 ## 3. Server + Admin 镜像发布
 
-当前发布流程仍只构建和发布 Go Server；`server-rs/` 初始化骨架不进入现有镜像，也不具备业务兼容或生产发布资格。
+当前发布流程的主 Server 镜像仍只构建和发布 Go Server；独立 `preview-worker` 镜像已改用 `server-rs/crates/preview-worker` 的 Rust 二进制。Rust Server 骨架本身仍不进入主 Server 镜像，也不因此获得完整业务兼容或生产替换资格。
 
 工作流：`.github/workflows/release-server.yml`。
 

@@ -129,7 +129,7 @@ run-server-rs:
 	cd server-rs && cargo run --locked -p dsh-connect-server -- --config "$(DSH_CONNECT_RUST_CONFIG)"
 
 run-preview-worker:
-	go -C server run ./cmd/preview-worker
+	cd server-rs && cargo run --locked -p dsh-connect-preview-worker
 
 admin-install:
 	npm --prefix apps/admin install

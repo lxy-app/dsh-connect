@@ -21,7 +21,7 @@
 - interaction decision 由 TaskTracker 持有到完成；成功项进入 decided 终态，仅同手机同 requestId 可回放，HTTP 断开不得遗留 reservation。
 - Owner bootstrap 必须幂等且不得覆盖已有用户凭据；Admin token 只存 hash，approval policy 必须带 revision，禁用/TTL 收窄立即作用于现有 pending。
 - 提交 fence permit 必须持有到 socket 写结束，撤权 Store 更新必须持有对应 `PromptRevocationGate` 写锁；不得退化为只在 HTTP 准入检查一次权限。
-- 保持 `adapter → app → domain` 与 `infrastructure → app/domain` 的依赖方向；只有 `crates/server` 负责跨层组装。
+- 保持 `adapter → app → domain` 与 `infrastructure → app/domain` 的依赖方向；只有 `crates/server` 负责 Server 业务跨层组装。`crates/preview-worker` 是无数据库、独立隔离部署的服务 composition root，不得反向组装 Server 业务层。
 - `domain` 不依赖 HTTP、异步运行时、ORM 或日志框架；`protocol` 只承载版本化 wire DTO，不泄漏 DSH Host 类型。
 - 不为未来业务创建空层、通用 `Repository<T>`、事件总线、无第二实现的 trait 或逐实体同构 DTO。按真实用例扩展 COLA 结构。
 - REST 输入必须严格拒绝未知字段。透明中继需要 raw JSON 时，只在协议/适配边界保留，不在领域内部传播任意 JSON。

@@ -21,6 +21,34 @@ services:
       # Supports database_url using host.docker.internal in the mounted TOML.
       - "host.docker.internal:host-gateway"
     stop_grace_period: 60s
+    networks: [default, preview-internal]
+
+  # Optional Rust Office converter. Set preview_worker_url =
+  # "http://preview-worker:8788" and the same preview_worker_token in config.toml.
+  preview-worker:
+    image: lxyapp/dsh-connect-preview-worker:0.4.0-dev
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: preview-worker
+    container_name: dsh-connect-preview-worker-rs
+    restart: unless-stopped
+    profiles: [office-preview]
+    init: true
+    env_file:
+      - .env
+    environment:
+      DSH_CONNECT_PREVIEW_LISTEN_ADDR: 0.0.0.0:8788
+      DSH_CONNECT_PREVIEW_SOFFICE: soffice
+      HOME: /tmp
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [preview-internal]
 
   admin:
     image: lxyapp/dsh-connect-admin:0.4.0-dev
@@ -39,6 +67,10 @@ services:
     depends_on:
       server-rs:
         condition: service_healthy
+
+networks:
+  preview-internal:
+    internal: true
 
 volumes:
   dsh-connect-rs-attachments:

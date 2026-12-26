@@ -15,7 +15,8 @@ Rust Server 的数据库目标仅为 **PostgreSQL 18**。不引入 SQLite/MySQL/
 | `crates/app` | Application | 按业务能力组织 command/query 用例和所需 ports；不处理 HTTP/SQL |
 | `crates/adapter` | Adapter | Axum handler/router、DTO 转换和未来的 WSS 接入；不直接访问 Store |
 | `crates/infrastructure` | Infrastructure | 配置、日志、任务监督、PostgreSQL 连接/migration，以及未来文件和 SMTP 适配器 |
-| `crates/server` | Start | 唯一 Server composition root；组装配置、用例、适配器和退出流程 |
+| `crates/server` | Start | 唯一 Server 业务 composition root；组装配置、用例、适配器和退出流程 |
+| `crates/preview-worker` | 独立隔离服务 | 无数据库的 Office-to-PDF Worker；自有 env 配置、HTTP 入口和 LibreOffice 进程组装，不依赖 Server 业务层 |
 | `crates/cli` | 独立管理入口 | 面向 AI 与运维人员的 `dsh-connect` CLI；只调用版本化 Server API |
 
 依赖方向：
@@ -29,7 +30,7 @@ server ──→ adapter ──→ app ──→ domain
 cli ──→ 未来的版本化 API client ──→ protocol
 ```
 
-只有 `server` 可以跨层组装具体实现。`app` 按真实用例定义自己需要的 port，不预先建立通用 `Repository<T>`。转换优先使用 `From/TryFrom`，CQRS 只体现为有类型的 command/query 用例，不引入 bus。
+只有 `server` 可以跨层组装 Server 业务实现；`preview-worker` 是独立隔离服务的 composition root，不访问数据库，也不依赖 Server 的 app/domain。`app` 按真实用例定义自己需要的 port，不预先建立通用 `Repository<T>`。转换优先使用 `From/TryFrom`，CQRS 只体现为有类型的 command/query 用例，不引入 bus。
 
 当前 workspace 使用 crate 强制长期边界，但不要求为每个实体继续拆 crate。新层、trait 或抽象必须对应已经出现的耦合、替换或测试需求。
 
@@ -52,6 +53,7 @@ cli ──→ 未来的版本化 API client ──→ protocol
 ```sh
 make check-server-rs   # 格式、Clippy、PG-only 依赖检查与 workspace tests
 make run-server-rs     # 仅启动初始化骨架
+make run-preview-worker # 启动独立 Rust Office Worker（需 LibreOffice）
 ```
 
 也可以直接运行：
@@ -110,6 +112,16 @@ docker compose -f docker-compose.server-rs.yml ps
 ```
 
 Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-connect-rs-attachments` 挂载到 `WORKDIR` `/data/attachments`，所以示例中的相对 `attachment_dir` 会落在该可写持久卷内。若 Linux 宿主上的 `config.toml` 权限为 `0600` 且属主不是 UID `10001`，容器内 `app` 会读不到配置，可用 `chown 10001:10001 server-rs/config.toml` 调整属主（无需放宽为全局可读）。Rust Server 不读取 `.env`。Compose 自己的 `DSH_CONNECT_HTTP_PORT` 仍控制宿主机端口，Go Server 已占用 8787 时可在根目录 `.env` 设为 8788；同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
+
+可选 Office Worker 使用根目录 `Dockerfile` 的 `preview-worker` target，产物为 Rust 二进制：
+
+```sh
+docker build --target preview-worker \
+  --tag lxyapp/dsh-connect-preview-worker:0.4.0-dev .
+docker compose -f docker-compose.server-rs.yml --profile office-preview up -d
+```
+
+启用 Compose profile 前，在根目录 `.env` 设置独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，并在挂载的 TOML 中设置相同的 `preview_worker_token` 与 `preview_worker_url = "http://preview-worker:8788"`。Worker 不发布宿主机端口，只与 Server 加入无外网的 `preview-internal` 网络。
 
 同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；Rust API 必须显式启用后才能登录。当前 Rust Admin API 尚不完整，未实现的管理页不能视为可用。
 
@@ -355,7 +367,26 @@ Go/Rust 差分覆盖 access 与 owned-device 投影、省略/标准/创作 prese
 
 - `GET /v1/mobile/attachments/{attachmentId}/preview` 复用原附件归属、read 授权与 fetching 生命周期。PDF 直接返回并支持 ETag/304；DOC/DOCX/PPT/PPTX/XLS/XLSX 通过独立 preview Worker 转换，Server 进程不执行 Office。
 - Worker 地址、token、超时和大小限制使用严格 TOML 配置。缓存 key 为 `sha256(originalSHA + "\\x00libreoffice-pdf-v1")`，派生 PDF 与原 blob 分离并原子发布；同 key 转换合并 flight，并发、失败回放、损坏缓存和关停均有界。未配置 Worker 时 PDF 仍可用，Office 返回 `preview_unavailable`。
-- 真实 HTTP mock Worker 测试覆盖 PDF/Office、缓存与 304、fetching/converting、并发上限、超时取消、错误映射和原下载回归；未宣称真实 LibreOffice 版式或视觉验收。
+- Server 侧真实 HTTP mock Worker 测试覆盖 PDF/Office、缓存与 304、fetching/converting、并发上限、超时取消、错误映射和原下载回归。
+
+### 独立 Rust Preview Worker
+
+`crates/preview-worker` 提供与 Go Worker 相同环境变量和内部 HTTP 接口的 `dsh-connect-preview-worker` 二进制；根目录执行 `make run-preview-worker` 即可启动。它不读取 Rust Server TOML、不连接数据库，`GET /healthz` 返回 `ok\n`，`POST /convert` 只接受共享 Bearer Token、固定 Office 扩展名和原始字节。
+
+- 输入流式写入每请求 0700 临时目录中的固定 `source.<ext>`（0600），不使用展示文件名。LibreOffice 无 Shell 执行，stdio 置空，只获得 `HOME/TMPDIR/SAL_DISABLE_OPENCL` 与可选 `PATH/LANG`；Worker Token 和其它部署秘密不会进入子进程。
+- 并发槽覆盖排队、写输入、转换和输出读取。排队与上传受统一 deadline 约束；每个占槽转换由独立有界任务持有，超时或 HTTP Future 断连取消都会终止整个 LibreOffice 进程组、等待直接子进程回收后才释放槽位和目录。Compose 与 smoke 启用 `init` 回收重托管孤儿；上传超时同时修复了 Go 慢上传可长期占槽的问题。
+- Worker 单元测试覆盖配置、鉴权、固定文件名、并发与排队、上传/转换超时和 PDF 校验。`tests/go_differential.rs` 启动真实 Go/Rust 二进制与同一假 `soffice`，比较 28 组状态码、关键响应头和响应体，包括成功、401/404/405/413/415/422/504。
+- 已知传输层差异包括 hyper/Go 的 header 读取与空闲连接超时、头部上限、路径清洗跳转和 HTTP framing；正常 Server Client 不依赖这些行为，但 Worker 仍只能部署在隔离内网，连接层防护对齐项保留在 TODO。真实 LibreOffice 镜像转换由 `scripts/ci/preview-worker-smoke.sh` 单独验收，单元测试和假 Worker 差分不代替版式或视觉验收。2026-12-26 本地 `linux/amd64` 镜像已通过真实 DOC→PDF smoke；复杂版式、中文字体和移动阅读器视觉仍需专项验收。
+
+本地强制执行 Go/Rust Worker 差分：
+
+```sh
+go -C server build -o /tmp/dsh-connect-go-preview-worker ./cmd/preview-worker
+DSH_CONNECT_REQUIRE_WORKER_DIFFERENTIAL=1 \
+DSH_CONNECT_GO_PREVIEW_WORKER_BINARY=/tmp/dsh-connect-go-preview-worker \
+cargo test --manifest-path server-rs/Cargo.toml \
+  -p dsh-connect-preview-worker --test go_differential -- --nocapture
+```
 
 ## 模型目录与选择
 

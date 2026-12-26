@@ -17,6 +17,7 @@ trap cleanup EXIT
 # RTF is a real DOC-family input and keeps the fixture text-only in the repo.
 printf '%s\n' '{\rtf1\ansi\deff0 {\fonttbl{\f0 Arial;}}\f0\fs24 DSH Connect Office preview smoke\par}' > "$WORK/input.doc"
 docker run -d --name "$CONTAINER" \
+  --init \
   -p "127.0.0.1:${PORT}:8788" \
   --read-only \
   --tmpfs /tmp:size=512m,mode=1777 \

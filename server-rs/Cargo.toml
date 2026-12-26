@@ -5,6 +5,7 @@ members = [
     "crates/cli",
     "crates/domain",
     "crates/infrastructure",
+    "crates/preview-worker",
     "crates/protocol",
     "crates/server",
 ]
@@ -39,11 +40,13 @@ secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rustix = { version = "1.1", features = ["process"] }
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["migrate", "postgres", "runtime-tokio-rustls", "time"] }
 subtle = "2"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
+tempfile = "3"
 tokio = { version = "1", features = [
     "fs",
     "io-util",
