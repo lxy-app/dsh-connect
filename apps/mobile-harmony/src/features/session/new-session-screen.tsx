@@ -4,6 +4,7 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -99,6 +100,7 @@ export function NewSessionScreen() {
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [promptFocused, setPromptFocused] = useState(false);
   const [agentPreset, setAgentPreset] = useState<MobileAgentPreset | undefined>(undefined);
   const [attachments, setAttachments] = useState<PromptAttachmentDraft[]>([]);
   const pickedAttachmentCache = usePickedAttachmentCache();
@@ -212,6 +214,7 @@ export function NewSessionScreen() {
     describeError: describeMobileApiError,
   });
   const openModelSheet = useCallback(() => {
+    Keyboard.dismiss();
     setModelSheetOpen(true);
     void refreshModel();
   }, [refreshModel]);
@@ -675,15 +678,17 @@ export function NewSessionScreen() {
                 <Text key={item.localId} style={[styles.attachmentFailure, { color: theme.danger }]}>{item.name} 上传失败。{item.error}</Text>
               ))}
               <View style={[styles.promptComposerRow, voice.voiceActive && styles.composeBoxHidden]}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={voice.voiceMode ? '切换为键盘输入' : '切换为语音输入'}
-                  disabled={!voice.voiceEnabled || locked || voice.voicePreparing || voice.voiceListening || voice.voiceStopping || voice.systemVoiceClosing}
-                  onPress={() => voice.setVoiceMode((current) => !current)}
-                  style={({ pressed }) => [styles.voiceSwitch, { backgroundColor: voice.voiceMode ? theme.accentSoft : 'transparent', opacity: !voice.voiceEnabled || locked ? 0.45 : 1 }, pressed && styles.pressed]}
-                >
-                  <ChatIcon name={voice.voiceMode ? 'keyboard' : 'voice'} color={theme.accent} size={18} />
-                </Pressable>
+                {!promptFocused ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={voice.voiceMode ? '切换为键盘输入' : '切换为语音输入'}
+                    disabled={!voice.voiceEnabled || locked || voice.voicePreparing || voice.voiceListening || voice.voiceStopping || voice.systemVoiceClosing}
+                    onPress={() => voice.setVoiceMode((current) => !current)}
+                    style={({ pressed }) => [styles.voiceSwitch, { backgroundColor: voice.voiceMode ? theme.accentSoft : 'transparent', opacity: !voice.voiceEnabled || locked ? 0.45 : 1 }, pressed && styles.pressed]}
+                  >
+                    <ChatIcon name={voice.voiceMode ? 'keyboard' : 'voice'} color={theme.accent} size={18} />
+                  </Pressable>
+                ) : null}
                 {voice.voiceMode ? (
                   <View
                     accessible
@@ -726,6 +731,8 @@ export function NewSessionScreen() {
                     editable={!locked}
                     maxLength={500}
                     multiline
+                    onBlur={() => setPromptFocused(false)}
+                    onFocus={() => setPromptFocused(true)}
                     onChangeText={(value) => {
                       setPrompt(value);
                       setPromptError(null);
@@ -737,21 +744,46 @@ export function NewSessionScreen() {
                     value={prompt}
                   />
                 )}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="更多输入选项"
-                  disabled={locked || voice.voiceActive}
-                  onPress={() => setMoreOptionsOpen(true)}
-                  style={({ pressed }) => [styles.voiceSwitch, { opacity: locked ? 0.45 : 1 }, pressed && styles.pressed]}
-                >
-                  <Text style={[styles.moreOptionsText, { color: theme.textSecondary }]}>＋</Text>
-                </Pressable>
+                {!promptFocused ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="更多输入选项"
+                    disabled={locked || voice.voiceActive}
+                    onPress={() => setMoreOptionsOpen(true)}
+                    style={({ pressed }) => [styles.voiceSwitch, { opacity: locked ? 0.45 : 1 }, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.moreOptionsText, { color: theme.textSecondary }]}>＋</Text>
+                  </Pressable>
+                ) : null}
               </View>
-              <Text style={[styles.promptMeta, { color: theme.textSecondary, borderTopColor: theme.border }]}>
-                {voice.voiceMode
-                  ? '语音转写后仍可编辑 · 创建前请确认内容'
-                  : `创建后立即发送 · ${modelCatalog ? `模型：${modelLabel(modelCatalog, modelCatalog.effective)}` : '模型跟随桌面默认'}`}
-              </Text>
+              {promptFocused ? (
+                <View style={[styles.focusedComposerActions, { borderTopColor: theme.border }]}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={voice.voiceMode ? '切换为键盘输入' : '切换为语音输入'}
+                    disabled={!voice.voiceEnabled || locked || voice.voicePreparing || voice.voiceListening || voice.voiceStopping || voice.systemVoiceClosing}
+                    onPress={() => voice.setVoiceMode((current) => !current)}
+                    style={({ pressed }) => [styles.focusedIconButton, pressed && styles.pressed]}
+                  >
+                    <ChatIcon name={voice.voiceMode ? 'keyboard' : 'voice'} color={theme.text} size={20} />
+                  </Pressable>
+                  <Pressable accessibilityRole="button" accessibilityLabel={`切换模型，当前 ${modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '跟随桌面默认'}`} onPress={openModelSheet} style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}>
+                    <Text style={[styles.modelPickerMark, { color: theme.text }]}>◈</Text>
+                    <Text numberOfLines={1} style={[styles.modelPickerText, { color: theme.text }]}>{modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '选择模型'}</Text>
+                    <Text style={[styles.modelPickerChevron, { color: theme.textSecondary }]}>⌄</Text>
+                  </Pressable>
+                  <View style={styles.composerActionSpacer} />
+                  <Pressable accessibilityRole="button" accessibilityLabel="更多输入选项" disabled={locked || voice.voiceActive} onPress={() => { Keyboard.dismiss(); setMoreOptionsOpen(true); }} style={({ pressed }) => [styles.focusedIconButton, { opacity: locked ? 0.45 : 1 }, pressed && styles.pressed]}>
+                    <Text style={[styles.focusedPlus, { color: theme.text }]}>＋</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <Pressable accessibilityRole="button" accessibilityLabel="选择会话模型" disabled={voice.voiceMode} onPress={openModelSheet} style={[styles.promptMeta, { borderTopColor: theme.border }]}>
+                  <Text style={[styles.promptMetaText, { color: theme.textSecondary }]}>
+                    {voice.voiceMode ? '语音转写后仍可编辑 · 创建前请确认内容' : `创建后立即发送 · ${modelCatalog ? `模型：${modelLabel(modelCatalog, modelCatalog.effective)}` : '模型跟随桌面默认'} ›`}
+                  </Text>
+                </Pressable>
+              )}
             </View>
             <Text style={[styles.promptHint, { color: promptError ? theme.danger : theme.textSecondary }]}>
               {promptError ?? '建议写清任务目标、范围和验收标准。'}
@@ -870,6 +902,14 @@ const styles = StyleSheet.create({
   promptCard: { position: 'relative', borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
   promptChipRow: { paddingHorizontal: 10, paddingTop: 8 },
   promptComposerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 7, paddingVertical: 6 },
+  focusedComposerActions: { minHeight: 48, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8 },
+  focusedIconButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  focusedPlus: { fontSize: 28, lineHeight: 30, fontWeight: '400' },
+  modelPicker: { flexShrink: 1, minWidth: 0, height: 38, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 },
+  modelPickerMark: { fontSize: 21, lineHeight: 24 },
+  modelPickerText: { flexShrink: 1, fontSize: Typography.control, lineHeight: 21, fontWeight: '500' },
+  modelPickerChevron: { fontSize: 18, lineHeight: 20, marginTop: -5 },
+  composerActionSpacer: { flex: 1, minWidth: 2 },
   promptInput: { flex: 1, minHeight: 112, maxHeight: 220, paddingHorizontal: 4, paddingVertical: 8, fontSize: Typography.reading, lineHeight: 24 },
   voiceSwitch: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   moreOptionsText: { fontSize: 24, lineHeight: 28, fontWeight: '500' },
@@ -885,7 +925,8 @@ const styles = StyleSheet.create({
   voiceActiveText: { fontSize: Typography.control, lineHeight: 22, fontWeight: '600', textAlign: 'center' },
   voiceWave: { height: 34, flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 20 },
   voiceWaveBar: { width: 4, borderRadius: 2 },
-  promptMeta: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 9, fontSize: Typography.caption, lineHeight: 18 },
+  promptMeta: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 9 },
+  promptMetaText: { fontSize: Typography.caption, lineHeight: 18 },
   promptHint: { fontSize: Typography.secondary, lineHeight: 20, marginTop: 7 },
   lockedHint: { fontSize: Typography.secondary, lineHeight: 20, marginTop: 6 },
   security: { fontSize: Typography.caption, lineHeight: 18, textAlign: 'center', marginTop: 18 },

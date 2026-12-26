@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  contextWindowLabel,
   isModelSelectionEvent,
   isUncertainModelSelectionError,
   modelBadgeText,
   modelLabel,
+  modelRouteKey,
   sameModelSelection,
   selectionForRoute,
   selectionInCatalog,
@@ -95,6 +97,14 @@ test('labels and badges remain display-safe with route fallback', () => {
   assert.equal(modelLabel(catalog, { provider: 'missing', model: 'custom' }), 'missing/custom');
   assert.equal(modelBadgeText({ en: 'Reasoning', 'zh-CN': '推理' }), '推理');
   assert.equal(modelBadgeText('Recommended'), 'Recommended');
+});
+
+test('model configuration formats context drafts and keys them by route only', () => {
+  assert.equal(contextWindowLabel(300_000), '300K');
+  assert.equal(contextWindowLabel(128_000), '128K');
+  assert.equal(contextWindowLabel(100_500), '101K');
+  assert.equal(contextWindowLabel(0), '跟随模型');
+  assert.equal(modelRouteKey({ provider: 'deepseek', model: 'chat' }), 'deepseek\u0000chat');
 });
 
 test('uncertain failures retain a model request while definite failures do not', () => {

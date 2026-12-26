@@ -71,6 +71,17 @@ export function modelBadgeText(text: string | Record<string, string>): string {
   return text['zh-CN'] ?? text.zh ?? text.en ?? Object.values(text)[0] ?? '';
 }
 
+export const MODEL_CONTEXT_WINDOW_OPTIONS = [64_000, 128_000, 200_000, 300_000] as const;
+
+export function contextWindowLabel(value: number): string {
+  if (!Number.isSafeInteger(value) || value <= 0) return '跟随模型';
+  return value % 1000 === 0 ? `${value / 1000}K` : `${Math.round(value / 1000)}K`;
+}
+
+export function modelRouteKey(selection: Pick<MobileModelSelection, 'provider' | 'model'>): string {
+  return `${selection.provider}\u0000${selection.model}`;
+}
+
 export function isUncertainModelSelectionError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const candidate = error as { code?: unknown; retryable?: unknown };

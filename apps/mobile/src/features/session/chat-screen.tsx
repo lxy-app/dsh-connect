@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   Platform,
   Pressable,
   RefreshControl,
@@ -499,6 +500,7 @@ function ChatScreenContent() {
     };
   }, []);
   const openModelSheet = useCallback(() => {
+    Keyboard.dismiss();
     setModelSheetOpen(true);
     void refreshModel();
   }, [refreshModel]);
@@ -507,6 +509,7 @@ function ChatScreenContent() {
     void refreshGeneratedExperts();
   }, [refreshGeneratedExperts]);
   const openMoreOptions = useCallback(() => {
+    Keyboard.dismiss();
     setMoreOptionsOpen(true);
     void refreshModel();
   }, [refreshModel]);
@@ -1636,21 +1639,23 @@ function ChatScreenContent() {
               {item.name} 上传失败。{item.error}
             </Text>
           ))}
-          <View style={[styles.composeBox, { backgroundColor: theme.surfaceMuted }, voiceActive && styles.composeBoxHidden]}>
+          <View style={[styles.composeBox, { backgroundColor: theme.surfaceMuted }, inputFocused && styles.composeBoxFocused, voiceActive && styles.composeBoxHidden]}>
             <View style={styles.voiceComposerRow}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={voiceMode ? '切换为键盘输入' : '切换为语音输入'}
-                disabled={!voiceHydrated || !voiceSettings.enabled || voicePreparing || voiceListening || voiceStopping || systemVoiceClosing}
-                onPress={() => setVoiceMode((current) => !current)}
-                style={({ pressed }) => [
-                  styles.voiceSwitch,
-                  { backgroundColor: voiceMode ? theme.accentSoft : 'transparent', opacity: !voiceHydrated || !voiceSettings.enabled ? 0.45 : 1 },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <ChatIcon name={voiceMode ? 'keyboard' : 'voice'} color={theme.accent} size={18} />
-              </Pressable>
+              {!inputFocused ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={voiceMode ? '切换为键盘输入' : '切换为语音输入'}
+                  disabled={!voiceHydrated || !voiceSettings.enabled || voicePreparing || voiceListening || voiceStopping || systemVoiceClosing}
+                  onPress={() => setVoiceMode((current) => !current)}
+                  style={({ pressed }) => [
+                    styles.voiceSwitch,
+                    { backgroundColor: voiceMode ? theme.accentSoft : 'transparent', opacity: !voiceHydrated || !voiceSettings.enabled ? 0.45 : 1 },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <ChatIcon name={voiceMode ? 'keyboard' : 'voice'} color={theme.accent} size={18} />
+                </Pressable>
+              ) : null}
               {voiceMode ? (
                 <View
                   accessible
@@ -1692,7 +1697,7 @@ function ChatScreenContent() {
                   accessibilityLabel="给 DSH 发送补充指令"
                   multiline
                   maxLength={32_000}
-                  placeholder="发消息或按住说话…"
+                  placeholder="发消息…"
                   placeholderTextColor={theme.textSecondary}
                   value={draft}
                   onChangeText={setDraft}
@@ -1701,7 +1706,7 @@ function ChatScreenContent() {
                   style={[styles.input, styles.voiceInput, { color: theme.text }]}
                 />
               )}
-              {showSend ? (
+              {!inputFocused && showSend ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="发送"
@@ -1722,7 +1727,7 @@ function ChatScreenContent() {
                 >
                   {sending || uploadingAttachments ? <ActivityIndicator color={theme.onAccent} size="small" /> : <Text style={[styles.sendText, { color: theme.onAccent }]}>↑</Text>}
                 </Pressable>
-              ) : (
+              ) : !inputFocused ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="更多输入选项"
@@ -1731,9 +1736,50 @@ function ChatScreenContent() {
                 >
                   <Text style={[styles.moreOptionsText, { color: theme.textSecondary }]}>＋</Text>
                 </Pressable>
-              )}
-              {!voiceActive ? stopExecutionAction : null}
+              ) : null}
+              {!inputFocused && !voiceActive ? stopExecutionAction : null}
             </View>
+            {inputFocused ? (
+              <View style={styles.focusedComposerActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={voiceMode ? '切换为键盘输入' : '切换为语音输入'}
+                  disabled={!voiceHydrated || !voiceSettings.enabled || voicePreparing || voiceListening || voiceStopping || systemVoiceClosing}
+                  onPress={() => setVoiceMode((current) => !current)}
+                  style={({ pressed }) => [styles.focusedIconButton, pressed && styles.pressed]}
+                >
+                  <ChatIcon name={voiceMode ? 'keyboard' : 'voice'} color={theme.text} size={20} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`切换模型，当前 ${modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '跟随桌面默认'}`}
+                  onPress={openModelSheet}
+                  style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.modelPickerMark, { color: theme.text }]}>◈</Text>
+                  <Text numberOfLines={1} style={[styles.modelPickerText, { color: theme.text }]}>
+                    {modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '选择模型'}
+                  </Text>
+                  <Text style={[styles.modelPickerChevron, { color: theme.textSecondary }]}>⌄</Text>
+                </Pressable>
+                <View style={styles.composerActionSpacer} />
+                {!voiceActive ? stopExecutionAction : null}
+                <Pressable accessibilityRole="button" accessibilityLabel="更多输入选项" onPress={openMoreOptions} style={({ pressed }) => [styles.focusedIconButton, pressed && styles.pressed]}>
+                  <Text style={[styles.focusedPlus, { color: theme.text }]}>＋</Text>
+                </Pressable>
+                {showSend ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="发送"
+                    disabled={sendDisabled}
+                    onPress={() => void send()}
+                    style={({ pressed }) => [styles.send, { backgroundColor: theme.accent, opacity: sendDisabled ? 0.4 : pressed ? 0.75 : 1 }]}
+                  >
+                    {sending || uploadingAttachments ? <ActivityIndicator color={theme.onAccent} size="small" /> : <Text style={[styles.sendText, { color: theme.onAccent }]}>↑</Text>}
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
           </View>
           {!voiceMode && awaitingReply && !running ? (
             <View style={styles.composeFoot}>
@@ -2183,6 +2229,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 6,
   },
+  composeBoxFocused: {
+    borderRadius: 24,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: 8,
+  },
   composeBoxHidden: {
     opacity: 0,
   },
@@ -2222,6 +2274,53 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-end',
     gap: 8,
+  },
+  focusedComposerActions: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 6,
+  },
+  focusedIconButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  focusedPlus: {
+    fontSize: 28,
+    lineHeight: 30,
+    fontWeight: '400',
+  },
+  modelPicker: {
+    flexShrink: 1,
+    minWidth: 0,
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
+  },
+  modelPickerMark: {
+    fontSize: 21,
+    lineHeight: 24,
+  },
+  modelPickerText: {
+    flexShrink: 1,
+    fontSize: Typography.control,
+    lineHeight: 21,
+    fontWeight: '500',
+  },
+  modelPickerChevron: {
+    fontSize: 18,
+    lineHeight: 20,
+    marginTop: -5,
+  },
+  composerActionSpacer: {
+    flex: 1,
+    minWidth: 2,
   },
   voiceSwitch: {
     width: 38,
