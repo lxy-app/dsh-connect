@@ -94,6 +94,7 @@ jobs:
               - 'Dockerfile'
               - '.dockerignore'
               - 'docker-compose.server.yml'
+              - 'docker-compose.server-rs.yml'
               - 'server/**'
               - 'server-rs/**'
               - 'apps/admin/**'
@@ -470,8 +471,7 @@ jobs:
       - name: Build and smoke test the isolated preview worker
         run: |
           image=lxyapp/dsh-connect-preview-worker:ci
-          docker build --target preview-worker --platform "$PLATFORM" \
-            --build-arg BUILDPLATFORM="$BUILDPLATFORM" -t "$image" .
+          docker build --target preview-worker --platform "$PLATFORM" -t "$image" .
           IMAGE="$image" PREVIEW_SMOKE_CONTAINER=dsh-connect-preview-worker-ci \
             bash scripts/ci/preview-worker-smoke.sh
         env:

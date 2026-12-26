@@ -36,7 +36,7 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 | Mobile JS | ESLint、TypeScript、单元测试、iOS/Android JS bundle | Mobile、Mobile Shared、`protocol/` |
 | HarmonyOS Static Checks | ESLint、TypeScript、单元测试 | Harmony、Mobile Shared、`protocol/` |
 | Website | 类型检查、组件测试、静态导出及资源校验 | `website/` |
-| Docker Smoke | Server 镜像构建、SQLite 启动、健康检查、SPA 深路由、未授权 401、非 root 与卷可写；独立 Rust preview-worker 镜像构建、健康检查及真实 LibreOffice DOC→PDF 转换 | Server、Rust workspace、Admin、Docker 配置、`protocol/` |
+| Docker Smoke | Rust Server 主镜像构建、临时 PostgreSQL 18 + TOML API/migration 启动、健康检查、未授权 401 与 Owner 登录、非 root 和附件卷可写；独立 Rust preview-worker 镜像构建、健康检查及真实 LibreOffice DOC→PDF 转换 | Rust workspace、Docker 配置、`protocol/` |
 
 `apps/mobile-shared/` 同时触发主线 Mobile 和 HarmonyOS。`Makefile`、任一 GitHub Actions 工作流、Actions Dependabot 配置或 `scripts/ci/` 变化会运行完整矩阵和 actionlint。文档和原型等无关变更只运行变更检测与最终 Gate。ent 一致性检查同时拒绝已跟踪差异和新生成但未提交的文件。
 
@@ -46,9 +46,9 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 
 仓库设置中应把 **`CI Gate`** 配置为 `main` 的必需状态检查，而不是分别要求所有可能按路径跳过的组件任务。
 
-## 3. Server + Admin 镜像发布
+## 3. Rust Server + Worker 镜像发布
 
-当前发布流程的主 Server 镜像仍只构建和发布 Go Server；独立 `preview-worker` 镜像已改用 `server-rs/crates/preview-worker` 的 Rust 二进制。Rust Server 骨架本身仍不进入主 Server 镜像，也不因此获得完整业务兼容或生产替换资格。
+根 Dockerfile 的主 Server 镜像与独立 `preview-worker` 镜像均使用 Rust 构建，不再包含 Go Server 工具链或发布物。Admin 不内嵌于 Server 镜像，继续使用独立 Nginx 容器；Rust Server 的完整业务兼容与生产替换资格仍以专项验收为准。
 
 工作流：`.github/workflows/release-server.yml`。
 
@@ -58,7 +58,7 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存，但不发布业�
 
 1. 确认当前 commit 的 `CI Gate` 已成功。
 2. 构建 `linux/amd64` Server 与独立 preview-worker 候选镜像。
-3. 使用临时 SQLite 数据运行 Server 容器 Smoke Test，并通过 Worker `/healthz` 与真实 DOC→PDF 转换验证预览镜像。
+3. 使用临时 PostgreSQL 18、TOML API 配置和 migration 运行 Rust Server 容器 Smoke Test，并通过 Worker `/healthz` 与真实 DOC→PDF 转换验证预览镜像。
 4. 不登录 Docker Hub、不推送镜像、不创建 GitHub Release。
 
 ### 正式发布
@@ -174,5 +174,5 @@ GitHub Actions 固定到完整 commit SHA；`.github/dependabot.yml` 每周分�
 - Mobile JS bundle 不等于 Xcode/Gradle 原生构建或真机验收。
 - HarmonyOS 静态检查不等于 HAP 构建、安装或真机验收。
 - Connector 的可控 Host E2E 不等于真实 DSH 安装、启停、升级、卸载和 Agent 执行。
-- Docker Smoke 使用临时 SQLite，不替代生产 PostgreSQL 备份、迁移和回退演练。
+- Docker Smoke 使用临时 PostgreSQL 18、TOML migration 和 Owner 登录，不替代完整业务验收、生产数据库备份或回退演练。
 - Website dry-run 不证明 SSH 凭据或线上部署已验收；只有明确关闭 dry-run 并完成审批后才会连接生产主机。

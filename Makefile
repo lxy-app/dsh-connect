@@ -1,5 +1,6 @@
 ROOT := $(CURDIR)
 DSH_CONNECT_RUST_CONFIG ?= $(ROOT)/server-rs/config.toml
+PREVIEW_WORKER_IMAGE ?= lxyapp/dsh-connect-preview-worker:latest
 # Website deployment secrets and private paths are loaded from .env below.
 WEBSITE_SSH_OPTIONS = -o BatchMode=yes $(if $(WEBSITE_SSH_KEY),-i "$(WEBSITE_SSH_KEY)" -o IdentitiesOnly=yes)
 WEBSITE_PACKAGE_TIMESTAMP := $(shell date +%Y%m%d-%H%M%S)
@@ -37,7 +38,7 @@ endif
 .PHONY: help db-up db-down db-reset test test-server test-connector test-e2e \
 	test-admin test-admin-e2e test-mobile test-mobile-harmony vet check run-server run-admin run-mobile run-mobile-harmony admin-install \
 	admin-build website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build ent-gen \
-	ent-upgrade-check run-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs
+	ent-upgrade-check run-preview-worker build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs
 
 help:
 	@echo "db-up          启动 PostgreSQL 18（docker compose）"
@@ -45,6 +46,7 @@ help:
 	@echo "db-reset       停止数据库并删除数据卷（破坏性）"
 	@echo "run-server     启动 Go Server（自动执行 ent 迁移与 Owner 引导）"
 	@echo "run-preview-worker 启动独立 Office 转 PDF Worker（需 LibreOffice）"
+	@echo "build-preview-worker 构建 Rust Office 预览 Worker 镜像"
 	@echo "run-server-rs  启动 Rust Server（TOML 配置，默认健康模式）"
 	@echo "run-admin      启动管理后台开发服务器（Vite）"
 	@echo "run-mobile     启动 Expo Metro（需先安装 Development Build）"
@@ -130,6 +132,9 @@ run-server-rs:
 
 run-preview-worker:
 	cd server-rs && cargo run --locked -p dsh-connect-preview-worker
+
+build-preview-worker:
+	docker build --target preview-worker --tag "$(PREVIEW_WORKER_IMAGE)" .
 
 admin-install:
 	npm --prefix apps/admin install

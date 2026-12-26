@@ -95,27 +95,28 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 ### 使用 Docker Compose 部署
 
-按镜像来源选择一种方式。两种方式都使用同一个 Compose 文件、配置项和持久卷。
+发布镜像 `lxyapp/dsh-connect` 现在包含 **Rust Server**，仅支持 PostgreSQL 18，并通过 TOML 配置启动；不再包含 Go Server、SQLite 或内嵌 Admin 静态页面。Admin 使用独立 Nginx 容器，完整开发部署示例见 [Rust Server 说明](server-rs/README.md#docker-镜像)。
 
 #### 方式一 · 从 Docker Hub 拉取镜像部署
 
-在安装了 Docker、Compose 和 curl 的主机上新建目录，下载部署文件：
+在安装了 Docker、Compose 和 curl 的主机上准备部署文件：
 
 ```sh
-mkdir dsh-connect-deploy
+mkdir -p dsh-connect-deploy/server-rs
 cd dsh-connect-deploy
 curl -fLO https://raw.githubusercontent.com/lxy-app/dsh-connect/main/docker-compose.server.yml
+curl -fL https://raw.githubusercontent.com/lxy-app/dsh-connect/main/server-rs/config.example.toml -o server-rs/config.toml
 curl -fL https://raw.githubusercontent.com/lxy-app/dsh-connect/main/.env.example -o .env
 ```
 
-填写下方[公共配置](#部署公共配置)，然后拉取并启动发布镜像 `lxyapp/dsh-connect:latest`。[Docker Hub 镜像仓库](https://hub.docker.com/r/lxyapp/dsh-connect)
+按下文填写 TOML，然后拉取并启动：
 
 ```sh
 docker compose -f docker-compose.server.yml pull server
 docker compose -f docker-compose.server.yml up -d --pull never
 ```
 
-如需 Word、PowerPoint、Excel 的应用内预览，在 `.env` 另设 `DSH_CONNECT_PREVIEW_WORKER_URL=http://preview-worker:8788` 和独立随机 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，再启用可选 Worker：
+如需 Office 预览，在 TOML 设置 `preview_worker_url = "http://preview-worker:8788"` 和独立 `preview_worker_token`，并在 `.env` 为 Worker 设置相同的 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，再启用可选 Worker：
 
 ```sh
 docker compose -f docker-compose.server.yml --profile office-preview pull
@@ -126,41 +127,42 @@ Worker 不发布宿主机端口；MD/TXT 和 PDF 预览不依赖该 Worker。
 
 #### 方式二 · 从源码构建镜像部署
 
-在部署主机准备 Git、Docker、Buildx 和 Compose。从要部署的源码版本构建；首次获取仓库可执行：
+在部署主机准备 Git、Docker、Buildx 和 Compose。从要部署的源码版本构建：
 
 ```sh
 git clone https://github.com/lxy-app/dsh-connect.git
 cd dsh-connect
 cp .env.example .env
+cp server-rs/config.example.toml server-rs/config.toml
 ```
 
-已有仓库和配置时直接在仓库根目录操作。填写下方[公共配置](#部署公共配置)，然后构建与 Compose 文件同名的本地镜像并启动：
+填写 TOML 后构建 Rust Server 与可选 Worker：
 
 ```sh
 docker buildx build --load -t lxyapp/dsh-connect:latest .
 docker compose -f docker-compose.server.yml up -d --pull never
 ```
 
-需要 Office 预览时，额外构建 Worker 并按上节启用 `office-preview` profile：
+需要 Office 预览时，额外执行 `make build-preview-worker`。
 
-```sh
-docker buildx build --load --target preview-worker -t lxyapp/dsh-connect-preview-worker:latest .
-```
+`make build-preview-worker` 默认生成 `lxyapp/dsh-connect-preview-worker:latest`，可通过 `PREVIEW_WORKER_IMAGE` 覆盖镜像名；该目标只执行 Rust Worker 构建，不编译 Go Server。
 
 #### 部署公共配置
 
-编辑 `.env`，至少完成以下设置：
+编辑 `server-rs/config.toml`，至少完成以下设置：
 
-| 配置项 | 填写内容 |
+| TOML 配置项 | 填写内容 |
 |---|---|
-| `DSH_CONNECT_BOOTSTRAP_TOKEN` | 使用 `openssl rand -hex 32` 生成随机值，仅管理员保管 |
-| `DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL`、`DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD` | 首次登录邮箱和强密码（至少 8 位）。仅空用户表首次启动时创建 Owner |
-| `DSH_CONNECT_DATABASE_URL` | 默认连接预先准备的 PostgreSQL 18，例如 `postgres://USER:PASSWORD@DB_HOST:5432/dsh_connect?sslmode=verify-full`，替换占位符并配置相应证书。容器访问宿主机数据库可使用 `host.docker.internal`，数据库须允许该连接。单实例可直接填写 `sqlite:///data/sqlite/dsh-connect.db` |
-| `DSH_CONNECT_SERVER_URL` | 填写桌面和手机都能访问的外部地址，如 `https://connect.example.com`；它将出现在配对信息中 |
-| `DSH_CONNECT_ATTACHMENTS` | 需要手机上传图片或文件时填写 `readwrite`。缺省为 `read`。修改后用 Compose 重建 server 容器，在管理后台「设置」确认附件模式 |
-| `DSH_CONNECT_PREVIEW_WORKER_URL`、`DSH_CONNECT_PREVIEW_WORKER_TOKEN` | 可选 Office 预览。Compose 同时启用 `office-preview` profile，URL 填 `http://preview-worker:8788`；Token 使用独立随机值，主 Server 与 Worker 共用 |
-| `DSH_CONNECT_ADMIN_ORIGIN` | Admin 独立域名部署时填写其完整 origin，如 `https://admin.example.com`；同源部署可留空 |
-| `DSH_CONNECT_INVITATION_EMAIL_MODE` 与 `DSH_CONNECT_INVITATION_*` | 邀请激活邮件默认 `disabled`；此模式下可管理邀请和校验邀请码，但发送邮箱验证码会返回 `invitation_email_unavailable`，无法继续公开激活。启用 SMTP 及 TLS、发件人和超时配置见 [Server 邀请配置](server/README.md#邀请制账号激活-api) |
+| `bootstrap_token` | 使用 `openssl rand -hex 32` 生成随机值，仅管理员保管 |
+| `owner_email`、`owner_password`、`owner_name` | 首次 Owner 登录邮箱、强密码和显示名称；已有用户时不会覆盖凭据 |
+| `database_url` | 预先准备的 PostgreSQL 18 连接串；容器访问宿主机数据库可使用 `host.docker.internal`，不支持 SQLite |
+| `listen_addr` | 容器内设为 `0.0.0.0:8787`，不要使用手机访问地址 |
+| `server_url` | 填写桌面和手机都能访问的外部 HTTPS 地址，用于配对信息 |
+| `api_enabled`、`run_migrations` | 业务部署设置 `api_enabled = true`；仅专用实例在初始化/升级时设置 `run_migrations = true`，完成后改回 `false` |
+| `attachments_mode`、`attachment_dir` | 上传需要 `readwrite`；Compose 中设置 `attachment_dir = "/data/attachments"` |
+| `preview_worker_url`、`preview_worker_token` | 可选 Office 预览，URL 为 `http://preview-worker:8788`；Token 与 `.env` 中 Worker Token 相同 |
+
+`.env` 在此部署形态中只提供 Compose 端口变量和 Worker 环境变量，例如 `DSH_CONNECT_HTTP_PORT`、`DSH_CONNECT_PREVIEW_WORKER_TOKEN`；Rust Server 不读取后端 `.env`。邀请、SMTP 等尚未进入 Rust TOML 的配置不能沿用 Go Server 环境变量假定可用。
 
 #### 部署验证
 
@@ -169,13 +171,14 @@ docker buildx build --load --target preview-worker -t lxyapp/dsh-connect-preview
 ```sh
 docker compose -f docker-compose.server.yml ps
 docker compose -f docker-compose.server.yml logs --tail=50 server
+curl --fail http://127.0.0.1:8787/healthz
 ```
 
-Compose 默认发布宿主机 8787 端口，可用 `DSH_CONNECT_HTTP_PORT` 修改。对外使用 HTTPS 反向代理，并支持 WebSocket 的 Upgrade 转发；将后端端口限制在代理可达范围。Compose 持久化附件目录 `/data/attachments` 和 SQLite 目录 `/data/sqlite`。重建容器时保留命名卷；SQLite 使用单副本与本机卷，PostgreSQL 数据由数据库所在主机持久化。
+Compose 默认发布宿主机 8787 端口，可用 `DSH_CONNECT_HTTP_PORT` 修改。对外使用 HTTPS 反向代理，并支持 WebSocket Upgrade。Compose 只持久化附件目录 `/data/attachments`；PostgreSQL 数据由数据库所在主机持久化，不再创建 SQLite 卷。
 
-**部署验收**：浏览器访问外部地址，用 Owner 邮箱和密码登录；手机浏览器也应能打开同一地址。按上节配对桌面，确认后台显示在线，然后在手机查看已授权会话。若手机二维码中的地址仍为 `127.0.0.1`，修正外部地址，再次运行上面的 `up -d` 并生成新码。
+主 Server 镜像不托管 Admin SPA。需要 Web 管理台时，按 [Rust Server Docker 说明](server-rs/README.md#docker-镜像) 启动独立 Admin Nginx，并使其代理到 Rust Server；当前 Rust Admin API 尚未覆盖全部旧管理页，不能把健康检查或镜像发布视为完整业务验收。
 
-**附件上传排障。** 使用 Nginx 且遇到 HTTP 413 时，检查反向代理请求体上限。Server 默认允许单文件 20 MiB，可在 Nginx 对应的 `server` 块设置 `client_max_body_size 25m;` 后重载。若将附件命名卷改为宿主机目录，确保容器用户（UID/GID 10001）对该目录有写权限。
+**附件上传排障。** 使用 Nginx 且遇到 HTTP 413 时，检查反向代理请求体上限。Rust Server 当前单文件默认上限为 20 MiB，可在 Nginx 对应的 `server` 块设置 `client_max_body_size 25m;` 后重载。若将附件命名卷改为宿主机目录，确保容器用户（UID/GID 10001）对该目录有写权限。
 
 ### 编译并安装手机端
 
@@ -261,7 +264,7 @@ make run-admin        # http://127.0.0.1:5173
 
 ### Rust Server 与 AI 管理 CLI（v0.4 初始化）
 
-`server-rs/` 是并行开发的 Rust workspace，采用融合 COLA 职责边界的 crate 结构。当前包含健康检查、配置与运行时骨架、独立 PostgreSQL 18 连接/migration/幂等 Store/设备认证、应用层 durable command flight、Connector WSS CommandTransport 与认证 Hub adapter，以及可组合的 Mobile 登录/token、Bootstrap/Mobile prompt 垂直切片和 HTTP adapter；不实现完整业务 API，也不替换 Go Server。Rust 版不提供 SQLite/MySQL 兼容。主二进制默认仅健康模式，只有 TOML 配置 `api_enabled=true` 才连接数据库并挂接 Router，`run_migrations=true` 才允许显式迁移。
+`server-rs/` 是 Rust workspace，采用融合 COLA 职责边界的 crate 结构，包含 PostgreSQL 18 migration、设备认证、Connector/Mobile HTTP 与 WS、管理接口和独立 preview-worker 等能力。**根 Dockerfile 的默认主镜像和 Worker 镜像均已切换为 Rust，不再构建 Go Server**；Go 源码暂保留用于本地对照、差分和回滚。Rust 版仍不承诺完整 v1 业务兼容，不提供 SQLite/MySQL。主二进制默认仅健康模式，只有 TOML 配置 `api_enabled=true` 才连接数据库并挂接 Router，`run_migrations=true` 才允许显式迁移。
 
 ```sh
 make check-server-rs
@@ -302,7 +305,7 @@ Server 测试由 `internal/dbtest` 选择数据库，同一套用例分别运行
 
 真实 DSH 插件生命周期与真实 Agent 闭环需要按 [实施路线](docs/04-implementation-roadmap.md) 单独验收；在未执行该验收前，不宣称 P0 通过门槛已达成。
 
-GitHub Actions 会按变更范围运行上述检查、生产构建和容器 Smoke Test，并通过 `CI Gate` 提供统一必需状态检查。Server/Admin 镜像与 Connector npm 包使用独立组件标签发布，Website 仅支持审批后的手动部署；详细流程、Secrets 和回退边界见 [CI/CD 与发布运维](docs/11-ci-cd.md)。
+GitHub Actions 会按变更范围运行上述检查、生产构建和容器 Smoke Test，并通过 `CI Gate` 提供统一必需状态检查。Rust Server/Worker 镜像与 Connector npm 包使用独立组件标签发布，Website 仅支持审批后的手动部署；详细流程、Secrets 和回退边界见 [CI/CD 与发布运维](docs/11-ci-cd.md)。
 
 ## 核心架构
 
