@@ -12,6 +12,7 @@ import type {
   SessionFollowFrame,
   WebRoute,
 } from '../src/host-api.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 type PluginService = ConnectorApi | WebRoute['handler'];
 type EffectRegister = () => void | (() => void);
@@ -51,9 +52,9 @@ test('Host plugin loads without a Server and exposes only non-secret status', as
     sessionController: fakeSessionController(),
     modelController: fakeModelController(),
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
-    workspaceRegistry: {
-      list: () => [{ id: 'ws-1', path: '/work/a', title: 'A', sessionIds: [], createdAt: 'now', updatedAt: 'now' }],
-    },
+    workspaceRegistry: fixtureWorkspaceRegistry([
+      fixtureWorkspace({ id: 'ws-1', path: '/work/a', title: 'A' }),
+    ]),
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: {
       match: () => ({}),
@@ -81,6 +82,7 @@ test('Host plugin loads without a Server and exposes only non-secret status', as
   const workspace = api.listWorkspaces()[0];
   assert.ok(workspace);
   assert.equal(workspace.id, 'ws-1');
+  assert.equal(workspace.path, '/work/a');
   assert.equal(typeof services.get('rpc:/dsh-connect'), 'function');
   api.disconnect();
   disposers.forEach((dispose) => dispose());
@@ -97,7 +99,7 @@ test('corrupt persisted state fails closed without blocking recovery APIs', asyn
     sessionController: fakeSessionController(),
     modelController: fakeModelController(),
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
-    workspaceRegistry: { list: () => [] },
+    workspaceRegistry: fixtureWorkspaceRegistry(),
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: {
       match: () => ({}),

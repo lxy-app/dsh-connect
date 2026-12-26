@@ -602,8 +602,10 @@ window.__ModuleLoader__.load({
             insertion.current = null; setOpen(false); setSelected('');
             if (focusComposerOnClose.current) {
               focusComposerOnClose.current = false;
-              const scope = ctx.sessions.scope(sessionId);
-              if (scope && ctx.sessions.sessionOf(scope)?.sessionId === sessionId) ctx.conversation.input.for(scope).focus();
+              try {
+                const scope = ctx.sessions.scope(sessionId);
+                if (scope && ctx.sessions.sessionOf(scope)?.sessionId === sessionId) ctx.conversation.input.for(scope).focus();
+              } catch { /* The borrowed Session scope may be released while this dialog closes. */ }
             } else triggerRef.current?.focus();
           },
           onCancel: () => { insertion.current = null; },

@@ -19,6 +19,7 @@ import { ExpertConnectorCommands } from './experts/connector.js';
 import type { GeneratedExpertPresentation } from './generated-expert-presentation.js';
 import { NativeSpeechBridge } from './native-speech.js';
 import type { HostReadAloud, HostSpeechController } from '../host-api.js';
+import { workspaceMainDirectory } from './workspace-directory.js';
 
 export interface ConnectorRuntimeOptions {
   readonly ctx: RuntimeHostContext;
@@ -146,7 +147,7 @@ export class ConnectorRuntime extends EventEmitter {
   listWorkspaces(): WorkspaceInfo[] {
     return this.#ctx.workspaceRegistry.list().map((workspace) => ({
       id: workspace.id,
-      path: workspace.path,
+      path: workspaceMainDirectory(this.#ctx.workspaceRegistry, workspace),
       title: workspace.title,
       sessionIds: workspace.sessionIds,
       createdAt: workspace.createdAt,

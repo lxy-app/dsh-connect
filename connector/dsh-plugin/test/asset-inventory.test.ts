@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { listLocalAssets } from '../src/lib/asset-inventory.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 function context(services: Record<string, unknown> = {}) {
   return {
-    workspaceRegistry: { list: () => [{ id: 'ws-1', title: 'One', path: '/test/workspace',
-      sessionIds: [], createdAt: 'now', updatedAt: 'now' }] },
+    workspaceRegistry: fixtureWorkspaceRegistry([
+      fixtureWorkspace({ id: 'ws-1', title: 'One', path: '/test/workspace' }),
+    ]),
     get: (name: string): unknown => services[name],
   };
 }

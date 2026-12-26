@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test';
 import { apply } from '../src/index.js';
 import type { ConnectorApi } from '../src/index.js';
 import type { HostContext, HostModelController, SessionController, SessionFollowFrame } from '../src/host-api.js';
+import { fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 type EffectRegister = () => void | (() => void);
 
@@ -55,7 +56,7 @@ async function setup(t: TestContext, initialState?: Record<string, unknown>, env
     sessionController: fakeSessionController(),
     modelController,
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
-    workspaceRegistry: { list: () => [] },
+    workspaceRegistry: fixtureWorkspaceRegistry(),
     connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
     webServer: { register: () => () => {} },
     provide(name, service) { if (name === 'dshConnectConnector') api = service as ConnectorApi; },

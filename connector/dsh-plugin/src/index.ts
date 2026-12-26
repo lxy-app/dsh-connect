@@ -30,6 +30,7 @@ import { GeneratedExpertPresentation } from './lib/generated-expert-presentation
 import { GeneratedExpertTitleFallback } from './lib/generated-expert-title-fallback.js';
 import { BuiltinExpertAvatars } from './lib/builtin-expert-avatars.js';
 import type { GeneratedExpertService } from './lib/host-session-adapter.js';
+import { workspaceMainDirectory } from './lib/workspace-directory.js';
 
 export const name = 'dsh-connect-connector';
 export const inject = [
@@ -37,7 +38,7 @@ export const inject = [
   'modelController', 'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
 ];
 
-const VERSION = '0.3.3';
+const VERSION = '0.4.0';
 
 export interface StartPairingRequest extends StartPairingInput {
   readonly serverUrl: string;
@@ -182,7 +183,7 @@ export function apply(ctx: HostContext): void {
   const builtinAvatars = new BuiltinExpertAvatars(process.env.DSH_CONNECT_EXPERT_AVATAR_ROOT
     ?? fileURLToPath(new URL('../assets/expert-avatars/v1/', import.meta.url)));
   const expertPresentation = new GeneratedExpertPresentation(creationFiles);
-  ctx.effect(() => expertPresentation.dispose(), 'dsh-connect: release generated expert presentation cache');
+  ctx.effect(() => () => expertPresentation.dispose(), 'dsh-connect: release generated expert presentation cache');
   // Latest model-boundary refusal per Session; the browser dock reads it to explain a blocked expert message.
   const invocationRejections = new Map<string, { readonly reason: GeneratedExpertRejection; readonly at: number }>();
   const rememberRejection = (sessionId: string, reason: GeneratedExpertRejection): void => {
@@ -376,7 +377,7 @@ export function apply(ctx: HostContext): void {
     listWorkspaces() {
       return ctx.workspaceRegistry.list().map((workspace) => ({
         id: workspace.id,
-        path: workspace.path,
+        path: workspaceMainDirectory(ctx.workspaceRegistry, workspace),
         title: workspace.title,
         sessionIds: [...workspace.sessionIds],
         createdAt: workspace.createdAt,

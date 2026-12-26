@@ -4,6 +4,7 @@ import { CommandHandler } from '../src/lib/command-handler.js';
 import { InteractionBridge } from '../src/lib/interaction-bridge.js';
 import { WorkspacePolicy } from '../src/lib/workspace-policy.js';
 import type { MessageTransport, TransportEnvelope } from '../src/types.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 type Listener = (...args: never[]) => unknown;
 
@@ -32,16 +33,9 @@ function fakeCordis() {
   };
 }
 
-const registry = {
-  list: () => [{
-    id: 'ws-1',
-    path: '/work/a',
-    title: 'Project A',
-    sessionIds: ['sess-1'],
-    createdAt: 'now',
-    updatedAt: 'now',
-  }],
-};
+const registry = fixtureWorkspaceRegistry([
+  fixtureWorkspace({ id: 'ws-1', path: '/work/a', title: 'Project A', sessionIds: ['sess-1'] }),
+]);
 
 function policy(scopes: readonly string[] = ['read', 'approve']): WorkspacePolicy {
   return new WorkspacePolicy({ workspaces: [{ id: 'ws-1', name: 'Project A' }], scopes: scopes as never });
@@ -388,16 +382,9 @@ test('a workspace the desktop has not granted reports the declined relay', async
   const logs: string[] = [];
   const bridge = new InteractionBridge({
     ctx: cordis.ctx,
-    workspaceRegistry: {
-      list: () => [{
-        id: 'ws-2',
-        path: '/work/b',
-        title: 'Project B',
-        sessionIds: ['sess-2'],
-        createdAt: 'now',
-        updatedAt: 'now',
-      }],
-    },
+    workspaceRegistry: fixtureWorkspaceRegistry([
+      fixtureWorkspace({ id: 'ws-2', path: '/work/b', title: 'Project B', sessionIds: ['sess-2'] }),
+    ]),
     policy: policy(['read', 'approve']),
     deviceId: 'dev-1',
     emit: () => undefined,
@@ -484,4 +471,186 @@ test('a relayed prompt logs nothing because the phone owns it', async () => {
   await tick();
   assert.equal(logs.length, 0);
   assert.ok(transport.sent.some((message) => message.kind === 'interaction.request'));
+});
+
+test('dispose hands pending approvals back to desktop once and invalidates phone answers', async () => {
+  const { bridge, cordis, transport } = build();
+  let nextCalls = 0;
+  let releaseNext!: (value: string) => void;
+  const nextPromise = new Promise<string>((resolve) => { releaseNext = resolve; });
+  const result = cordis.fire('approval/request', approvalRequest(), () => {
+    nextCalls += 1;
+    assert.equal(transport.sent.at(-1)?.data?.resolution, 'desktop');
+    return nextPromise;
+  }) as Promise<string>;
+  await tick();
+  const interactionId = String(bridge.pendingForDesktop()[0]?.interactionId);
+  assert.ok(interactionId);
+
+  bridge.dispose();
+  bridge.dispose();
+  bridge.handoffAllToDesktop();
+  assert.equal(bridge.takeover(interactionId), false);
+  assert.equal(cordis.registered('approval/request'), 0);
+  assert.deepEqual(bridge.pendingForDesktop(), []);
+  assert.throws(() => bridge.respond({ interactionId, kind: 'approval', decision: 'allow-once' }), /no longer pending/);
+
+  await tick();
+  assert.equal(nextCalls, 1);
+  releaseNext('rejected');
+  assert.equal(await result, 'rejected');
+  const resolutions = transport.sent.filter((message) => message.kind === 'interaction.resolved')
+    .map((message) => message.data?.resolution);
+  assert.deepEqual(resolutions, ['desktop']);
+});
+
+test('dispose hands pending questions back to desktop without cancelling or double next', async () => {
+  const { bridge, cordis, transport } = build();
+  let nextCalls = 0;
+  let releaseNext!: (value: { answers: { id: string; selected: string[] }[] }) => void;
+  const nextPromise = new Promise<{ answers: { id: string; selected: string[] }[] }>((resolve) => {
+    releaseNext = resolve;
+  });
+  const result = cordis.fire('user-questions/request', {
+    agent: { id: 'sess-1' },
+    questions: [{ id: 'q1', question: 'Pick?', options: [{ label: 'A' }, { label: 'B' }] }],
+  }, () => {
+    nextCalls += 1;
+    assert.equal(transport.sent.at(-1)?.data?.resolution, 'desktop');
+    return nextPromise;
+  }) as Promise<{ answers: { id: string; selected: string[] }[] }>;
+  await tick();
+  const interactionId = String(bridge.pendingForDesktop()[0]?.interactionId);
+  assert.ok(interactionId);
+
+  bridge.dispose();
+  bridge.dispose();
+  assert.equal(cordis.registered('user-questions/request'), 0);
+  assert.deepEqual(bridge.pendingForDesktop(), []);
+  assert.throws(() => bridge.respond({
+    interactionId, kind: 'question', answers: [{ id: 'q1', selected: ['B'] }],
+  }), /no longer pending/);
+
+  await tick();
+  assert.equal(nextCalls, 1);
+  const desktopAnswer = { answers: [{ id: 'q1', selected: ['A'] }] };
+  releaseNext(desktopAnswer);
+  assert.deepEqual(await result, desktopAnswer);
+  const resolutions = transport.sent.filter((message) => message.kind === 'interaction.resolved')
+    .map((message) => message.data?.resolution);
+  assert.deepEqual(resolutions, ['desktop']);
+});
+
+test('dispose leaves already-settled phone decisions untouched', async () => {
+  const { bridge, cordis, transport } = build();
+  let nextCalls = 0;
+  const result = cordis.fire('approval/request', approvalRequest(), () => {
+    nextCalls += 1;
+    return Promise.resolve('rejected');
+  }) as Promise<string>;
+  await tick();
+  const interactionId = String(bridge.pendingForDesktop()[0]?.interactionId);
+  bridge.respond({ interactionId, kind: 'approval', decision: 'allow-once' });
+  bridge.dispose();
+  assert.equal(await result, 'allowed-once');
+  assert.equal(nextCalls, 0);
+  assert.deepEqual(transport.sent.filter((message) => message.kind === 'interaction.resolved')
+    .map((message) => message.data?.resolution), ['remote']);
+});
+
+function questionRequest(questions: unknown[]) {
+  return { agent: { id: 'sess-1' }, questions };
+}
+
+async function expectQuestionOnDesktop(label: string, questions: unknown[]) {
+  await test(label, async () => {
+    const { bridge, cordis, transport, state } = build();
+    let nextCalls = 0;
+    const desktopAnswer = { answers: questions.map((q, index) => ({
+      id: String((q as { id?: unknown })?.id ?? index), selected: [],
+    })) };
+    const result = await cordis.fire('user-questions/request', questionRequest(questions), () => {
+      nextCalls += 1;
+      return Promise.resolve(desktopAnswer);
+    });
+    assert.deepEqual(result, desktopAnswer);
+    assert.equal(nextCalls, 1);
+    assert.equal(state.audienceCalls, 0);
+    assert.deepEqual(bridge.pendingForDesktop(), []);
+    assert.equal(transport.sent.some((message) => message.kind === 'interaction.request'), false);
+  });
+}
+
+test('question batches that exceed relay bounds or alter ids/labels stay on the desktop', async () => {
+  const manyQuestions = Array.from({ length: 9 }, (_, index) => ({ id: `q${index}`, question: 'Pick?' }));
+  await expectQuestionOnDesktop('more than 8 questions', manyQuestions);
+  await expectQuestionOnDesktop('more than 16 options', [{
+    id: 'q1', question: 'Pick?', options: Array.from({ length: 17 }, (_, index) => ({ label: `opt-${index}` })),
+  }]);
+  await expectQuestionOnDesktop('newline id', [{ id: 'q\n1', question: 'Pick?' }]);
+  await expectQuestionOnDesktop('padded id', [{ id: ' q1 ', question: 'Pick?' }]);
+  await expectQuestionOnDesktop('overlong id', [{ id: 'x'.repeat(257), question: 'Pick?' }]);
+  await expectQuestionOnDesktop('duplicate question ids', [
+    { id: 'q1', question: 'First?' }, { id: 'q1', question: 'Second?' },
+  ]);
+  await expectQuestionOnDesktop('newline option label', [{
+    id: 'q1', question: 'Pick?', options: [{ label: 'Allow\nalways' }, { label: 'Deny' }],
+  }]);
+  await expectQuestionOnDesktop('overlong option label', [{
+    id: 'q1', question: 'Pick?', options: [{ label: 'a'.repeat(513) }, { label: 'Deny' }],
+  }]);
+  await expectQuestionOnDesktop('overlong question', [{ id: 'q1', question: 'q'.repeat(4097) }]);
+  await expectQuestionOnDesktop('overlong detail', [{ id: 'q1', question: 'Pick?', detail: 'd'.repeat(4097) }]);
+});
+
+test('long plan-review detail is never truncated on the phone and stays on the desktop', async () => {
+  const longPlan = `# Plan\n\n${'- step with details\n'.repeat(400)}`;
+  assert.ok(longPlan.length > 4096);
+  await expectQuestionOnDesktop('long plan-review detail', [{
+    id: 'plan-review',
+    header: 'Plan review',
+    question: 'Approve this plan and leave plan mode?',
+    detail: longPlan,
+    options: [{ label: 'Approve' }, { label: 'Keep planning' }],
+    intent: { kind: 'plan-review', approve: 'Approve', callId: 'call-1' },
+  }]);
+  await expectQuestionOnDesktop('approval intent with persistent choices', [{
+    id: 'cua-app-access',
+    question: 'Allow computer use to control Chrome?',
+    detail: 'Scope detail',
+    options: [{ label: 'Allow for this session' }, { label: 'Deny' }, { label: 'Always allow' }, { label: 'Always deny' }],
+    intent: {
+      kind: 'approval', approve: 'Allow for this session', reject: 'Deny',
+      remember: { approve: 'Always allow', reject: 'Always deny' },
+    },
+  }]);
+});
+
+test('bounded questions with multiline detail relay verbatim and round-trip exact id and labels', async () => {
+  const { bridge, cordis, transport } = build();
+  const detail = '# Plan\n\n1. Keep newline\n2. Do not truncate';
+  const question = 'Approve this plan\nand continue?';
+  const result = cordis.fire('user-questions/request', questionRequest([{
+    id: 'plan-review',
+    header: 'Plan review',
+    question,
+    detail,
+    options: [{ label: 'Approve', description: 'Leave plan mode' }, { label: 'Keep planning' }],
+    intent: { kind: 'plan-review', approve: 'Approve' },
+  }]), () => Promise.resolve({ answers: [] })) as Promise<{ answers: { id: string; selected: string[] }[] }>;
+  await tick();
+  const request = transport.sent.find((message) => message.kind === 'interaction.request');
+  assert.ok(request?.data);
+  const wireQuestions = request.data.questions as Record<string, unknown>[];
+  assert.equal(wireQuestions.length, 1);
+  assert.equal(wireQuestions[0]?.id, 'plan-review');
+  assert.equal(wireQuestions[0]?.question, question);
+  assert.equal(wireQuestions[0]?.detail, detail);
+  assert.equal('intent' in (wireQuestions[0] ?? {}), false);
+
+  const interactionId = String(request.data.interactionId);
+  bridge.respond({
+    interactionId, kind: 'question', answers: [{ id: 'plan-review', selected: ['Approve'] }],
+  });
+  assert.deepEqual(await result, { answers: [{ id: 'plan-review', selected: ['Approve'] }] });
 });

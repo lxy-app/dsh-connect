@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Logger, UnknownRecord } from './types.js';
 
-/** The DSH 0.3.0-rc.1 Host surface consumed by this connector. */
+/** The DSH 0.4.0-alpha.1 Host surface consumed by this connector. */
 export interface SessionAddress {
   readonly kind: 'session';
   readonly sessionId: string;
@@ -288,7 +288,7 @@ export interface HostModelController {
 
 export interface HostWorkspace {
   readonly id: string;
-  readonly path: string;
+  readonly defaultEnvironmentId: string;
   readonly title: string;
   readonly sessionIds: readonly string[];
   readonly createdAt: string;
@@ -296,6 +296,9 @@ export interface HostWorkspace {
 }
 
 export interface WorkspaceRegistry {
+  readonly environments: {
+    mainDirectory(environmentId: string): string;
+  };
   list(): HostWorkspace[];
 }
 
@@ -500,7 +503,12 @@ export interface HostExpertPrompt {
     readonly name: string;
     readonly order: number;
     readonly interpolate: false;
-    readonly text: (context: { readonly agent?: ExpertHostAgent }) => string;
+    readonly text: (context: {
+      readonly agent?: ExpertHostAgent;
+      readonly session?: ExpertHostSession;
+      readonly scope?: object;
+      readonly signal?: AbortSignal;
+    }) => string;
   }): () => void;
 }
 
@@ -621,6 +629,32 @@ export interface AskUserQuestionOption {
   readonly description?: string;
 }
 
+/** DSH 0.4 presentation intent; changes presentation only, never the answer protocol. */
+export type AskUserQuestionIntent =
+  | {
+      readonly kind: 'plan-review';
+      readonly approve: string;
+      readonly callId?: string;
+    }
+  | {
+      readonly kind: 'approval';
+      readonly approve: string;
+      readonly reject: string;
+      readonly remember?: {
+        readonly approve: string;
+        readonly reject: string;
+      };
+      readonly subject?: {
+        readonly name: string;
+        readonly icon?: string;
+      };
+      readonly display?: {
+        readonly question: LocalizedText;
+        readonly detail?: LocalizedText;
+        readonly approve?: LocalizedText;
+      };
+    };
+
 export interface AskUserQuestionItem {
   readonly id: string;
   readonly question: string;
@@ -628,6 +662,7 @@ export interface AskUserQuestionItem {
   readonly header?: string;
   readonly options?: readonly AskUserQuestionOption[];
   readonly multiSelect?: boolean;
+  readonly intent?: AskUserQuestionIntent;
 }
 
 export interface AskUserQuestionRequest {

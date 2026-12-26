@@ -16,7 +16,11 @@ import type {
   ModelCatalog as TargetModelCatalog,
   ModelController as TargetModelController,
 } from '@deepseek-ai/dsh-api-settings-controller';
+import type { Workspace as TargetWorkspace } from '@deepseek-ai/dsh-workspace';
+import type { PromptSection as TargetPromptSection } from '@deepseek-ai/dsh-system-prompt';
 import type {
+  ExpertHostSession,
+  HostWorkspace,
   HostModelController,
   ModelCatalog,
   SessionController,
@@ -26,10 +30,21 @@ import type {
   SessionSummary,
 } from '../src/host-api.js';
 import { pageInput } from '../src/lib/input-validation.js';
+import { workspaceMainDirectory } from '../src/lib/workspace-directory.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 type Assert<Value extends true> = Value;
+type TargetPromptAssembleContext = Parameters<Exclude<TargetPromptSection['text'], string>>[0];
 
-/** Compile-time guards against the exact DSH 0.3.0-rc.1 development contracts. */
+/** Compile-time guards against the exact DSH 0.4.0-alpha.1 development contracts. */
+export type WorkspaceRemainsReadable = Assert<TargetWorkspace extends HostWorkspace ? true : false>;
+export type RemovedWorkspacePathStaysRemoved = Assert<'path' extends keyof TargetWorkspace ? false : true>;
+export type PromptAssembleContextMatches = Assert<TargetPromptAssembleContext extends {
+  readonly session?: ExpertHostSession;
+  readonly scope?: object;
+  readonly signal?: AbortSignal;
+} ? true : false>;
+export type PromptAgentRemainsAvailable = Assert<'agent' extends keyof TargetPromptAssembleContext ? true : false>;
 export type SessionListMatches = Assert<TargetListRequest extends SessionListRequest ? true : false>;
 export type RemovedWorkspaceHintStaysRemoved = Assert<'workspaceIds' extends keyof TargetListRequest ? false : true>;
 export type RemovedSessionCatalogStaysRemoved = Assert<'modelCatalog' extends keyof TargetSessionController ? false : true>;
@@ -55,7 +70,7 @@ export type SessionQueueOutputMatches = Assert<TargetQueueValue extends Awaited<
 export type ModelCatalogMovedToModelController = Assert<TargetModelController['catalog'] extends HostModelController['catalog'] ? true : false>;
 export type ModelCatalogRemainsReadable = Assert<TargetModelCatalog extends ModelCatalog ? true : false>;
 
-test('DSH 0.3 list has no workspace filter; Connector filters the full result locally', () => {
+test('DSH 0.4 list has no workspace filter; Connector filters the full result locally', () => {
   const request: SessionListRequest = {};
   // @ts-expect-error The unsupported Host hint would make the call less restrictive, not more.
   const invalid: SessionListRequest = { workspaceIds: ['workspace-1'] };
@@ -63,11 +78,19 @@ test('DSH 0.3 list has no workspace filter; Connector filters the full result lo
   assert.ok(invalid);
 });
 
-test('DSH 0.3 history keeps an optional request cut and required response cursor', () => {
+test('DSH 0.4 history keeps an optional request cut and required response cursor', () => {
   const request = pageInput({ sessionId: 'session-1' });
   assert.equal(request.throughSeq, undefined);
 
   const targetPage: TargetEventsPage = { cursor: 0, records: [], hasMore: false };
   const page: SessionPage = targetPage;
   assert.equal(page.cursor, 0);
+});
+
+test('DSH 0.4 workspace paths resolve through the default Environment only', () => {
+  const workspace = fixtureWorkspace({ id: 'ws-1', path: '/work/from-environment', title: 'One' });
+  const registry = fixtureWorkspaceRegistry([workspace]);
+  assert.equal(workspaceMainDirectory(registry, workspace), '/work/from-environment');
+  assert.throws(() => workspaceMainDirectory(registry, { ...workspace, defaultEnvironmentId: 'missing' }),
+    /Unknown test environment/);
 });

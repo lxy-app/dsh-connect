@@ -1,5 +1,6 @@
 import type { HostContext } from '../host-api.js';
 import { protocolError } from './request-cache.js';
+import { workspaceMainDirectory } from './workspace-directory.js';
 
 export interface AssetInventoryItem {
   readonly kind: 'skill' | 'mcp';
@@ -51,7 +52,8 @@ export async function listLocalAssets(
   const skillService: unknown = ctx.get?.('skills');
   if (skillCatalog(skillService)) {
     try {
-      const snapshot = await skillService.snapshot({ cwd: workspace.path, signal });
+      const cwd = workspaceMainDirectory(ctx.workspaceRegistry, workspace);
+      const snapshot = await skillService.snapshot({ cwd, signal });
       skills = snapshot.complete ? 'complete-global-only' : 'incomplete-global-only';
       for (const skill of snapshot.skills) {
         items.push({ kind: 'skill', name: safe(skill.name), source: safe(skill.source),

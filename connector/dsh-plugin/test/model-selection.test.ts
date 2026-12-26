@@ -11,6 +11,7 @@ import type {
 import type { ConnectorScope } from '../src/types.js';
 import { HostSessionAdapter } from '../src/lib/host-session-adapter.js';
 import { WorkspacePolicy } from '../src/lib/workspace-policy.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const defaultSelection: ModelSelection = { provider: 'deepseek', model: 'deepseek-chat' };
 const reasonerSelection: ModelSelection = {
@@ -117,11 +118,9 @@ function setup(options: SetupOptions = {}) {
     },
     ...options.llm,
   };
-  const workspaceRegistry: WorkspaceRegistry = {
-    list: () => [{
-      id: 'ws-1', path: '/work/one', title: 'One', sessionIds: ['s1'], createdAt: 'now', updatedAt: 'now',
-    }],
-  };
+  const workspaceRegistry: WorkspaceRegistry = fixtureWorkspaceRegistry([
+    fixtureWorkspace({ id: 'ws-1', path: '/work/one', title: 'One', sessionIds: ['s1'] }),
+  ]);
   const adapter = new HostSessionAdapter({
     controller,
     modelController: {

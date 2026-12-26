@@ -80,6 +80,7 @@ import { generatedExpertSkillName } from './generated-expert-skill-provider.js';
 import { SessionListPager } from './session-list-pager.js';
 import type { SessionListPage } from './session-list-pager.js';
 import type { WorkspacePolicy } from './workspace-policy.js';
+import { workspaceMainDirectory } from './workspace-directory.js';
 
 export interface SessionListParams {
   readonly cursor?: string;
@@ -303,7 +304,7 @@ interface ExternalSessionEvent {
   readonly data: TransportEnvelope;
 }
 
-/** DSH 0.3 Host adapter. All version-specific Session calls stay in this file. */
+/** DSH 0.4 Host adapter. All version-specific Session calls stay in this file. */
 export class HostSessionAdapter {
   readonly #controller: SessionController;
   readonly #modelController: HostModelController;
@@ -404,7 +405,7 @@ export class HostSessionAdapter {
           && this.#sessions.get(summary.sessionId) === summary.workspaceId, params.pageBytes);
     }
     if (allowed.size === 0) return { sessions: [] };
-    // DSH 0.3's SessionListRequest only accepts cursor. Filter the complete
+    // DSH 0.4's SessionListRequest only accepts cursor. Filter the complete
     // Host result here so an unsupported hint never broadens the query.
     const page = await this.#controller.list({ cursor: params.cursor }, signal);
     signal.throwIfAborted();
@@ -928,7 +929,7 @@ export class HostSessionAdapter {
     }
     const sessionId = sessionAddress(params.sessionId).sessionId;
     await this.#authorizeSession(sessionId, 'cancel', params.workspaceId);
-    // Host cancel is intentionally synchronous in DSH 0.3 and has no signal.
+    // Host cancel is intentionally synchronous in DSH 0.4 and has no signal.
     return this.#controller.cancel({ sessionId });
   }
 
@@ -1403,7 +1404,16 @@ export class HostSessionAdapter {
 
   #workspaceRoot(workspaceId: string): string {
     const workspace = this.#workspaceRegistry.list().find((entry) => entry.id === workspaceId);
-    return workspace?.path ?? '';
+    if (!workspace) throw protocolError('workspace_forbidden', 'Session has no current workspace');
+    let root: string;
+    try {
+      root = workspaceMainDirectory(this.#workspaceRegistry, workspace);
+    } catch {
+      throw protocolError('workspace_forbidden', 'Workspace default environment is unavailable');
+    }
+    // Never let an absent root resolve through process.cwd() in attachment/path helpers.
+    if (!root) throw protocolError('workspace_forbidden', 'Workspace default environment is unavailable');
+    return root;
   }
 
   #refreshWorkspaces(): void {
@@ -1551,7 +1561,7 @@ function throwMessageFeedbackResult(result: unknown): never {
   invalidMessageFeedbackResponse();
 }
 
-/** DSH 0.3 rejects Session-resolution failures instead of returning a feedback business result. */
+/** DSH 0.4 rejects Session-resolution failures instead of returning a feedback business result. */
 async function invokeMessageFeedback(operation: () => Promise<unknown>): Promise<unknown> {
   try {
     return await operation();

@@ -2,11 +2,13 @@
 
 这是实际的 DeepSeek Harness 桌面 Connector，不是根目录的交互原型。
 
-当前兼容 **DSH `^0.3.0-rc.1`**（对应插件 `0.3.3`），不再支持 0.2.x；Node 要求 `^24.22.3 || >=26.13.1`。DSH `0.3.0-rc.1` 及以上请安装 `@lxyapp/dsh-connect@0.3.3`；DSH `0.2.x` 请安装 `@lxyapp/dsh-connect@0.2.x`。DSH 按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围外会在启动时直接禁用 bundle，侧边栏不会出现 Connector 面板，不能使用“版本豁免”代替适配。
+当前兼容 **DSH `^0.4.0-alpha.1`**（对应插件 `0.4.0`），不再支持 0.3.x 或 0.2.x；Node 要求 `^24.22.3 || >=26.13.1`。DSH 0.4.x（含 `0.4.0-alpha.1`）请安装 `@lxyapp/dsh-connect@0.4.0`；DSH 0.3.x 请安装 `@lxyapp/dsh-connect@0.3.3`；DSH 0.2.x 请安装 `@lxyapp/dsh-connect@0.2.x`。DSH 按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围外会在启动时直接禁用 bundle，侧边栏不会出现 Connector 面板，不能使用“版本豁免”代替适配。
 
-0.3 适配核对了 `v0.2.3-alpha.1` 至 `v0.2.3-alpha.4` 以及 `v0.3.0-alpha.1` 的相关升级指南和实际运行接口：模型目录改用 `modelController.catalog()`，Session list 只发送 `cursor` 并继续在 Connector 内做工作区归属与授权过滤；`agents.create()`、Session projection、反馈、附件、上传和交互事件的现有调用保持兼容。历史读取仍使用 `SessionController.events()`，省略 `throughSeq` 时采用 Host 返回的精确 `cursor`；模型选择仍使用公开的 `resolveAgent + llm + agent.model.select`，不调用会保存桌面默认值的 `selectModel`。旧专家 guard API 缺席不会跳过历史预选事实检查，含退役历史的 Session 继续失败关闭。Web Client 改用 Slot 标准 `useTheme` 读取活动明暗配色，并使用插件自有控件，不再导入私有 Client 包。
+0.4 适配核对了 `v0.3.0-rc.1` 至 `v0.4.0-alpha.1` 的相关升级指南和实际运行接口。Workspace 不再暴露 `Workspace.path`，Connector 统一通过 `workspace.defaultEnvironmentId` 与 `workspaceRegistry.environments.mainDirectory()` 读取默认 Environment 的主目录；线上 `WorkspaceInfo.path` 的名称与含义保持不变，授权仍按稳定 workspace id 和真实 `sessionIds` 归属执行，附件根目录无法解析时失败关闭。Session list 仍只发送 `cursor`，历史仍使用 `SessionController.events()`；`agents.create()`、prompt/follow/projection、反馈、附件、上传、模型选择与交互事件的现有公开调用保持兼容，未把 AgentFactory 的内部迁移误套到 `agents.create()` 调用方。Web Client 的 inputTriggers、`sessions.sessionOf`、conversation input、userText、现有 Slot 与 `useTheme` 均已对照 0.4 源码及实时 Slot 目录核对，manifest 也补齐了直接使用的 Client 包。旧专家 guard API 缺席不会跳过历史预选事实检查，含退役历史的 Session 继续失败关闭。
 
-`@deepseek-ai/dsh-*` Host 包由 DSH 运行时提供，不写入运行时 `peerDependencies`。`@deepseek-ai/dsh-api-session-controller@0.3.0-rc.1` 与 `@deepseek-ai/dsh-api-settings-controller@0.3.0-rc.1` 只作为 `devDependencies`，供编译期 Host DTO 合约测试使用。升入未验证的 DSH 版本后仍须重新核对 Host 方法签名、事件 DTO、插件生命周期和真实 Agent 闭环，不能只放宽版本范围。
+DSH 0.4 自身会把 Workspace/Schedule 持久数据升级到新版本，并可能在新会话轮次写入旧版无法读取的事件；本 Connector 不执行也不回退这项 Host 数据迁移。若需要保留回退 DSH 0.3 的能力，必须在首次启动 0.4 之前停止 DSH 并备份 `<DSH_HOME>/storages/workspace.json`、`schedule.json`（或对应 SQLite 数据库）；已经运行 0.4 后，不要仅靠降级 Connector 或 DSH 试图回滚。上游模型目录也可能删除旧模型或推理档位，升级后出现 `model_unavailable` 时应先在 DSH 中重新选择有效模型。
+
+`@deepseek-ai/dsh-*` Host 包由 DSH 运行时提供，不写入运行时 `peerDependencies`。`@deepseek-ai/dsh-api-session-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-api-settings-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-system-prompt@0.4.0-alpha.1` 与 `@deepseek-ai/dsh-workspace@0.4.0-alpha.1` 只作为 `devDependencies`，供编译期 Host DTO 合约测试使用。升入未验证的 DSH 版本后仍须重新核对 Host 方法签名、事件 DTO、插件生命周期和真实 Agent 闭环，不能只放宽版本范围。
 
 从 `0.2.3` 起，Host 先按路由的 `auth: 'required'` 完成准入，再把已认证 Peer 传给路由 handler。Connector 的 `/dsh-connect` RPC 因此直接使用该 Peer；若在插件作用域内再次调用 `connection.admit()`，Cordis 会因该作用域未注入 `connection.authentication` 而抛错，Host 只回空体 HTTP 400（面板显示 `transport failure for /dsh-connect/status.get: HTTP 400`）。旧版 0.2.x 不向 handler 传 Peer，仍走本地准入回退，两代 Host 共用同一路由实现。
 
@@ -45,7 +47,9 @@
 - 创建会话也要求 `prompt` scope。
 - 原生语音识别与朗读使用独立 `speech` scope，默认关闭。Connector 动态探测可选 `speechController` / `readAloud` Host 服务；录音分片只在内存中组装为一次完整 WAV 转写，朗读按持久 `sessionId + messageId` 逐帧拉取。Server 与 Connector 均校验用户/工作区归属，撤销、登出或断线会取消相应 Host 工作，音频不进入 Session、附件或审计正文。ASR 完成调用与 TTS 拉取受当前 120 秒命令上限约束，不能在超时后换 requestId 盲目重试。
 - 不支持任意 `cwd`、任意 Shell 或远程关闭审批。附件只接受会话中明确声明的交付文件：手机仅持有不透明 id，Connector 校验工作区边界、敏感名单、符号链接与声明基线后通过 Host `workspaceFiles` 读取，不提供任意路径读盘。正文 Markdown 图片只在目标路径与同轮声明精确匹配时改写为 `dsh-attachment://<id>`；普通链接、同名文件和歧义重复声明不做猜测，也不修改 DSH Session Log。
+- DSH 0.4 的多目录 Environment 当前仅以默认主目录作为 Connector 附件与相对链接根目录；其他资源目录中的路径会失败关闭，不会退回进程 cwd 或自动扩大授权边界。
 - 远程审批/提问使用 `prepend` 注册 `approval/request` 与 `user-questions/request` answerer，先查询 Server `interaction.audience`：新版 Server 在有获授权 active 手机时转发请求，不以 App 是否保持前台/最近轮询为准；旧 Server 的 `watching` 查询沿用旧行为，因而未升级 Server 时仍可能无法跨端展示。
+- DSH 0.4 带固定/持久权限动作的 `approval` intent 始终留在桌面，不把“始终允许/拒绝”等选项平铺成手机通用回答。超过移动端上限、id/选项标签需改写、重复或长 `plan-review` 正文等无法无损表达的提问也整批交回桌面，不截断后作答；Connector 停止或重配时，未答请求先撤回手机副本，再交回桌面原生 answerer。
 - 同一条 pending 请求可在手机会话页、桌面 DSH 对应会话的 `conversation.input.dock` 和桌面 Connector 面板同时展示。桌面会话内卡严格按 Slot 提供的 `sessionId` 筛选：切换会话会重挂载，不闪现其他会话的卡，按 2 秒轮询更新；新卡到达时仅播报一次读屏提示，倒计时不持续播报。它是 composer 上方可滚动的**内嵌共享卡，不是原生模态弹窗**，复用宿主 `--dsh-chat-content-width` 与正文同宽居中，窄列和嵌入会话按正文两侧留白同步收缩；加载失败暂停本页决定，Owner-only RPC 拒绝则隐藏卡，结果不确定时持续标为待确认且不盲目重试。该 Slot 注册独立 id `dsh-connect-approval`（order 5），不覆盖 DSH 自身答复器。Owner 可在任一桌面入口直接“允许一次”“拒绝”或回答问题（多选/自定义按 DSH 校验），通过 owner-only `interaction.decide` RPC 与手机 `interaction.respond` 争夺 Connector 同一待处理状态，只有第一个有效决定生效；迟到的一端被拒绝。桌面“转到 DSH 会话处理”仍先撤销手机副本，再启动 Host 原生答复链，按钮本身不批准。
 - 新版 Server 的 `interaction.audience.ttlMs` 是窗口权威值，Connector 减去 1 秒传输裕量后作为 `interaction.request.expiresAt`，**不再被默认 60 秒 grace 截短**。Admin 的 Server TTL 默认 600 秒、可设 30–86400 秒；已存在的卡片不因配置变化延长。仅在 Server 不提供 TTL 时，`DSH_CONNECT_INTERACTION_GRACE_MS` 作为旧版回退窗口（默认 60 秒，可设 1000–86400000 毫秒，旧版无 TTL hint 时最多 6 秒）。窗口结束或断线时撤回手机副本，再调用 `next()` 交给桌面原生答复链；中途收紧 Server TTL 可提前使手机副本失效。
 - 没有符合授权条件的手机时直接走桌面原生链，手机不会收到无法处理的副本。
@@ -93,7 +97,7 @@ APP='/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
 CLI='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
 
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop add \
-  '/absolute/path/to/lxyapp-dsh-connect-0.3.3.tgz'
+  '/absolute/path/to/lxyapp-dsh-connect-0.4.0.tgz'
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop why \
   '@lxyapp/dsh-connect'
 ```
@@ -162,7 +166,7 @@ npm test
 npm run test:e2e
 ```
 
-- `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试；其中 Host DTO 合约测试按 `devDependencies` 里的 `@deepseek-ai/dsh-api-session-controller@0.3.0-rc.1` 与 `@deepseek-ai/dsh-api-settings-controller@0.3.0-rc.1` 类型编译。
+- `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试；其中 Host DTO 合约测试按 `devDependencies` 里的 `@deepseek-ai/dsh-api-session-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-api-settings-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-system-prompt@0.4.0-alpha.1` 与 `@deepseek-ai/dsh-workspace@0.4.0-alpha.1` 类型编译。
 - `npm run test:e2e`：执行类型检查后，构建并启动真实 Go Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server 和状态。
 
 默认仍构建 Go Server。需要验证其他预编译实现时，设置 `DSH_CONNECT_E2E_SERVER_BINARY` 为绝对路径（或相对仓库根目录的路径）；测试会跳过 `go build`，但以相同环境变量启动该二进制，并保留全部 HTTP/WSS/Connector 断言。Rust Server 另设 `DSH_CONNECT_E2E_SERVER_TOML=1`，测试会生成临时 TOML 并通过 `--config` 启动，业务配置不再使用环境变量。该入口只负责可替换启动，不代表实现自动兼容：当前 `server-rs` 健康检查骨架尚未实现业务协议，不能通过此 E2E。Rust 后续只运行 PostgreSQL 18 路径，Go 默认路径仍同时覆盖 PostgreSQL/SQLite。

@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { apply } from '../src/index.js';
 import type { HostContext, SessionController, SessionFollowFrame, WebRoute } from '../src/host-api.js';
+import { fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const metadata = JSON.stringify({ name: 'quality-mentor', expertType: 'agent', displayName: '质量导师',
   description: '审阅方案', profession: '质量顾问' });
@@ -81,7 +82,7 @@ async function host(t: TestContext, options: { skills: boolean; listen: boolean 
       },
     },
     llm: { listProviders: () => [], async listModels() { return []; }, async resolveCallConfig() { return {}; } },
-    workspaceRegistry: { list: () => [] },
+    workspaceRegistry: fixtureWorkspaceRegistry(),
     connection: { admit(req) { return { peer: { principal: { kind: (req as unknown as { principal: string }).principal } } }; } },
     webServer: { register(value) { route = value; return () => {}; } },
     get(name) {

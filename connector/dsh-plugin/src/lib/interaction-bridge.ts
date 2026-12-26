@@ -205,7 +205,12 @@ export class InteractionBridge {
       }
     }
     for (const pending of [...this.#pending.values()]) {
-      this.#settle(pending, 'cancelled', undefined, undefined);
+      if (pending.settled || pending.delegated) continue;
+      if (pending.handOff) {
+        void pending.handOff();
+      } else {
+        this.#settle(pending, 'cancelled', undefined, undefined);
+      }
     }
   }
 
@@ -235,7 +240,15 @@ export class InteractionBridge {
     const target = this.#relayTarget('question', sessionOf(request.agent), undefined);
     if (!target) return next() as Promise<AskUserQuestionAnswer>;
     const questions = this.#questionsOf(request.questions);
-    if (questions.length === 0) return next() as Promise<AskUserQuestionAnswer>;
+    if (!questions || questions.length === 0) {
+      if (Array.isArray(request.questions) && request.questions.length > 0) {
+        this.#skip('question', 'unsafe-question-shape', {
+          sessionId: target.sessionId,
+          workspaceId: target.workspaceId,
+        });
+      }
+      return next() as Promise<AskUserQuestionAnswer>;
+    }
     return this.#relay(
       'question',
       {
@@ -281,7 +294,7 @@ export class InteractionBridge {
       ? (audience.legacy ? Math.min(this.#graceMs, 6_000) : this.#graceMs)
       : Math.max(200, audience.ttlMs - SERVER_TTL_MARGIN_MS);
     const pending = this.#open(kind, interactionId, view.sessionId, view.title, view.toolName,
-      view.reason, this.#questionsOf(view.questions ?? []), graceMs);
+      view.reason, view.questions ?? [], graceMs);
     pending.handOff = () => this.#handOff(pending, next);
     const settled = new Promise<unknown>((resolve, reject) => {
       pending.resolve = resolve;
@@ -517,23 +530,71 @@ export class InteractionBridge {
     return undefined;
   }
 
-  #questionsOf(questions: readonly AskUserQuestionItem[]): AskUserQuestionItem[] {
+  /**
+   * Strict precheck before relay: every string placed on the wire is verbatim.
+   * Anything that cannot be expressed losslessly and safely for the phone
+   * protocol returns undefined so the whole batch stays on the desktop.
+   */
+  #questionsOf(questions: readonly AskUserQuestionItem[]): AskUserQuestionItem[] | undefined {
+    if (!Array.isArray(questions) || questions.length === 0 || questions.length > MAX_QUESTIONS) {
+      return undefined;
+    }
     const result: AskUserQuestionItem[] = [];
-    for (const item of questions.slice(0, MAX_QUESTIONS)) {
-      const id = bounded(item.id, 256);
-      const question = bounded(item.question, MAX_DETAIL);
-      if (!id || !question) continue;
-      const options = (item.options ?? []).slice(0, MAX_OPTIONS).flatMap((option) => {
-        const label = bounded(option.label, MAX_LABEL);
-        if (!label) return [];
-        const description = bounded(option.description, MAX_DETAIL);
-        return [{ label, ...(description ? { description } : {}) }];
-      });
+    const seenIds = new Set<string>();
+    for (const item of questions) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) return undefined;
+      // ids and option labels are echoed back to DSH in answers, so newlines,
+      // padding, or truncation must never alter them.
+      if (bounded(item.id, 256) !== item.id || seenIds.has(item.id)) return undefined;
+      seenIds.add(item.id);
+      if (bounded(item.question, MAX_DETAIL) === undefined || item.question.length > MAX_DETAIL) {
+        return undefined;
+      }
+      if (item.detail !== undefined && (typeof item.detail !== 'string' || item.detail.length > MAX_DETAIL)) {
+        return undefined;
+      }
+      if (item.header !== undefined
+        && (bounded(item.header, MAX_LABEL) !== item.header || item.header.includes('\0'))) {
+        return undefined;
+      }
+      const rawOptions = item.options ?? [];
+      if (!Array.isArray(rawOptions) || rawOptions.length > MAX_OPTIONS) return undefined;
+      const options: { label: string; description?: string }[] = [];
+      const seenLabels = new Set<string>();
+      for (const option of rawOptions) {
+        if (typeof option !== 'object' || option === null || Array.isArray(option)) return undefined;
+        if (bounded(option.label, MAX_LABEL) !== option.label || seenLabels.has(option.label)) {
+          return undefined;
+        }
+        seenLabels.add(option.label);
+        if (option.description !== undefined
+          && (typeof option.description !== 'string' || option.description.length > MAX_DETAIL)) {
+          return undefined;
+        }
+        options.push({
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+        });
+      }
+
+      const intent = item.intent;
+      if (intent !== undefined) {
+        // Mobile v1 renders a generic option list with free-text input. Only a
+        // plan review whose complete markdown detail fits untruncated and names
+        // an offered approve label is safe there; approval intents carry fixed
+        // and persistent permission actions and stay on the desktop.
+        if (typeof intent !== 'object' || intent.kind !== 'plan-review'
+          || item.multiSelect === true || !item.detail || item.detail.trim() === ''
+          || !options.some((option) => option.label === intent.approve)) {
+          return undefined;
+        }
+      }
+
       result.push({
-        id,
-        question,
-        ...(bounded(item.detail, MAX_DETAIL) ? { detail: bounded(item.detail, MAX_DETAIL) } : {}),
-        ...(bounded(item.header, MAX_LABEL) ? { header: bounded(item.header, MAX_LABEL) } : {}),
+        id: item.id,
+        question: item.question,
+        ...(item.detail ? { detail: item.detail } : {}),
+        ...(item.header !== undefined ? { header: item.header } : {}),
         ...(options.length > 0 ? { options } : {}),
         ...(item.multiSelect === true ? { multiSelect: true } : {}),
       });

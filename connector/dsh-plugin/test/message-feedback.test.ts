@@ -9,6 +9,7 @@ import type {
 import type { ConnectorScope } from '../src/types.js';
 import { HostSessionAdapter } from '../src/lib/host-session-adapter.js';
 import { WorkspacePolicy } from '../src/lib/workspace-policy.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const item: HostMessageFeedbackItem = {
   messageId: 'assistant-1',
@@ -40,12 +41,10 @@ function setup(options: SetupOptions = {}) {
     cancel() { return { accepted: true }; },
     async *follow() {},
   };
-  const workspaceRegistry: WorkspaceRegistry = {
-    list: () => [
-      { id: 'ws-1', path: '/work/1', title: 'One', sessionIds: ['s1'], createdAt: 'now', updatedAt: 'now' },
-      { id: 'ws-2', path: '/work/2', title: 'Two', sessionIds: ['s2'], createdAt: 'now', updatedAt: 'now' },
-    ],
-  };
+  const workspaceRegistry: WorkspaceRegistry = fixtureWorkspaceRegistry([
+    fixtureWorkspace({ id: 'ws-1', path: '/work/1', title: 'One', sessionIds: ['s1'] }),
+    fixtureWorkspace({ id: 'ws-2', path: '/work/2', title: 'Two', sessionIds: ['s2'] }),
+  ]);
   const adapter = new HostSessionAdapter({
     controller,
     modelController: {

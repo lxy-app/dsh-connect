@@ -15,7 +15,6 @@ import type {
   HostMessageFeedbackItem,
   HostMessageFeedbackService,
   HostQueueItem,
-  HostWorkspace,
   ModelSelection,
   RuntimeHostContext,
   SessionCreateRequest,
@@ -30,6 +29,7 @@ import { FileStateStore } from '../src/lib/file-state-store.js';
 import { ConnectorRuntime } from '../src/lib/runtime.js';
 import { GeneratedExpertPresentation } from '../src/lib/generated-expert-presentation.js';
 import type { GeneratedExpertService, GeneratedExpertSummary } from '../src/lib/host-session-adapter.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const root = resolve(pluginDir, '../..');
@@ -1170,10 +1170,10 @@ interface HostFixture {
 }
 
 function createHost(workspaceRoot: string, attachmentPath: string, attachmentBytes: Uint8Array): HostFixture {
-  const workspaces: HostWorkspace[] = [{
+  const workspaces = [fixtureWorkspace({
     id: 'ws-1', path: workspaceRoot, title: 'E2E Workspace', sessionIds: [existingSessionId],
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
-  }];
+  })];
   const follows = new Map<string, FollowQueue>();
   const defaultModel: ModelSelection = { provider: 'deepseek', model: 'deepseek-chat' };
   const interactionListeners = new Map<string, (...args: never[]) => unknown>();
@@ -1309,7 +1309,7 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
           return selection;
         },
       },
-      workspaceRegistry: { list: () => workspaces },
+      workspaceRegistry: fixtureWorkspaceRegistry(workspaces),
       workspaceFiles: {
         async readBytes(scope, path, options, signal) {
           host.attachmentReads += 1;

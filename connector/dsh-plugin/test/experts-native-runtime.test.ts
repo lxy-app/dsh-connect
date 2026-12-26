@@ -6,6 +6,7 @@ import type { ExpertHostContext } from '../src/lib/experts/runtime.js';
 import { EXPERT_GUARD_ID, foldPreselect, emptyPreselectState } from '../src/lib/experts/preselect.js';
 import type { PreselectState } from '../src/lib/experts/preselect.js';
 import { foldLog } from '../src/lib/experts/projection.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const expert = { expertId: 'legacy', version: '1', sha256: 'a'.repeat(64) };
 const intent = { v: 1, sessionId: 's1', workspaceId: 'ws1', requestId: 'req-1', expert };
@@ -36,7 +37,9 @@ function fixture({ native = true, workspaceSessionIds = ['s1'], ancestors = [] }
         setRequiredPromptGuards: () => {},
       } : {},
     },
-    workspaceRegistry: { list: () => [{ id: 'ws1', path: '/work', title: 'work', sessionIds: workspaceSessionIds, createdAt: '', updatedAt: '' }] },
+    workspaceRegistry: fixtureWorkspaceRegistry([
+      fixtureWorkspace({ id: 'ws1', path: '/work', title: 'work', sessionIds: workspaceSessionIds, createdAt: '', updatedAt: '' }),
+    ]),
     sessionQuery: { traceSession: async (sessionId: string, signal?: AbortSignal) => {
       traceCalls += 1;
       signal?.throwIfAborted();

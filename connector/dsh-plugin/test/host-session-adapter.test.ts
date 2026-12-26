@@ -15,6 +15,8 @@ import type {
   SessionSummary,
   WorkspaceRegistry,
 } from '../src/host-api.js';
+import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.js';
+import type { FixtureWorkspace } from './workspace-fixture.js';
 
 const summaries: SessionSummary[] = [
   {
@@ -23,15 +25,6 @@ const summaries: SessionSummary[] = [
   },
   { sessionId: 's2', updatedAt: 2_000, running: false, blank: false, agentAvailable: true },
 ];
-
-interface FakeWorkspace {
-  id: string;
-  path: string;
-  title: string;
-  sessionIds: string[];
-  createdAt: string;
-  updatedAt: string;
-}
 
 type PromptCall = ['prompt', SessionPromptRequest, AbortSignal];
 type ControllerCall =
@@ -94,13 +87,11 @@ function setup(overrides: SetupOverrides = {}) {
     },
     ...overrides.controller,
   };
-  const workspaces: [FakeWorkspace, FakeWorkspace] = [
-    { id: 'ws-a', path: '/work/a', title: 'A', sessionIds: ['s1'], createdAt: 'now', updatedAt: 'now' },
-    { id: 'ws-b', path: '/work/b', title: 'B', sessionIds: ['s2'], createdAt: 'now', updatedAt: 'now' },
+  const workspaces: [FixtureWorkspace, FixtureWorkspace] = [
+    fixtureWorkspace({ id: 'ws-a', path: '/work/a', title: 'A', sessionIds: ['s1'] }),
+    fixtureWorkspace({ id: 'ws-b', path: '/work/b', title: 'B', sessionIds: ['s2'] }),
   ];
-  const workspaceRegistry: WorkspaceRegistry = {
-    list: () => workspaces,
-  };
+  const workspaceRegistry: WorkspaceRegistry = fixtureWorkspaceRegistry(workspaces);
   const policy = new WorkspacePolicy({
     workspaces: [{ id: 'ws-a', name: 'A', path: '/work/a' }],
     scopes: ['read', 'prompt', 'cancel'],
@@ -768,6 +759,15 @@ test('transcript rejects a workspace claim that does not own the session', async
   await assert.rejects(
     adapter.transcript({ sessionId: 's1', workspaceId: 'ws-b' }, { signal: new AbortController().signal }),
     { code: 'workspace_mismatch' },
+  );
+});
+
+test('transcript fails closed instead of using process cwd when the default Environment is missing', async () => {
+  const { adapter, workspaces } = setup();
+  workspaces[0].defaultEnvironmentId = 'missing';
+  await assert.rejects(
+    adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal: new AbortController().signal }),
+    { code: 'workspace_forbidden' },
   );
 });
 
