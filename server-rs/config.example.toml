@@ -26,3 +26,10 @@ attachment_dir = "./dsh-connect-attachments"
 # owner_email = "owner@example.com"
 # owner_password = "replace-with-a-strong-password"
 # owner_name = "Owner"
+
+# Optional isolated Office-to-PDF preview Worker. PDF preview works without it;
+# Office preview returns preview_unavailable when preview_worker_url is absent.
+# preview_worker_url = "http://127.0.0.1:8790"
+# preview_worker_token = "replace-with-a-long-random-token"
+# preview_timeout_ms = 90000
+# max_preview_bytes = 52428800

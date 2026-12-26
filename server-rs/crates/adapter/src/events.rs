@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     Router,
     extract::{
-        Query, State, WebSocketUpgrade,
+        FromRequestParts, Query, RawQuery, State, WebSocketUpgrade,
         ws::{CloseFrame, Message, WebSocket, close_code},
     },
     http::{HeaderMap, StatusCode},
@@ -12,20 +12,26 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
-    CommandActor, CommandEnvelope, CommandTransport, EventAuthorizer, MobileAuthService,
-    RevocationRegistry, StoredCommandError, mobile_wire_request_id,
+    CommandActor, CommandEnvelope, CommandTransport, DeviceStore, EventAuthorizer,
+    MobileAuthService, RevocationRegistry, RevocationSubscription, StoredCommandError,
+    mobile_wire_request_id,
 };
-use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, SessionId, WorkspaceId};
+use dsh_connect_domain::{
+    CommandMethod, DeviceId, MobileDeviceId, RequestId, SessionId, UserId, WorkspaceId,
+};
 use dsh_connect_protocol::{
     ApiError, EventErrorFrame, EventFrame, FollowResultFrame, SessionFollowParams,
     SessionUnfollowParams,
 };
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio_util::task::TaskTracker;
 
 use crate::{
+    admin::error_response,
+    bootstrap_auth::authorize_device,
     connector::{ConnectorHub, ConnectorTransport},
     event_hub::{EventCloseReason, EventHub, EventSignal},
 };
@@ -71,6 +77,16 @@ impl FollowService {
         Router::new()
             .route("/v1/mobile/events/ws", get(events_ws))
             .with_state((self.clone(), auth))
+    }
+
+    pub fn bootstrap_router(&self, catalog: Arc<dyn DeviceStore>, token: SecretString) -> Router {
+        Router::new()
+            .route("/v1/events/ws", get(bootstrap_events_ws))
+            .with_state(BootstrapEventState {
+                service: self.clone(),
+                catalog,
+                token,
+            })
     }
 
     pub async fn shutdown(&self) {
@@ -165,12 +181,14 @@ async fn events_ws(
                     .run_stream(
                         socket,
                         StreamContext {
-                            auth: auth.clone(),
-                            access_token: token,
-                            actor: actor_command,
-                            mobile_device_id: actor.device.id,
+                            access: StreamAccess::Mobile {
+                                auth: auth.clone(),
+                                access_token: token,
+                                user_id: actor.user.id.clone(),
+                                mobile_device_id: actor.device.id,
+                                workspace_id,
+                            },
                             device_id,
-                            workspace_id,
                             session_id,
                             cursor: query.cursor,
                         },
@@ -180,15 +198,140 @@ async fn events_ws(
         })
 }
 
+#[derive(Clone)]
+struct BootstrapEventState {
+    service: FollowService,
+    catalog: Arc<dyn DeviceStore>,
+    token: SecretString,
+}
+
+struct BootstrapEventQuery {
+    device_id: String,
+    session_id: String,
+    cursor: Option<String>,
+    timeout_ms: Option<String>,
+}
+
+impl BootstrapEventQuery {
+    fn parse(raw: Option<&str>) -> Self {
+        Self {
+            device_id: query_value(raw, "deviceId").unwrap_or_default(),
+            session_id: query_value(raw, "sessionId").unwrap_or_default(),
+            cursor: query_value(raw, "cursor"),
+            timeout_ms: query_value(raw, "timeoutMs"),
+        }
+    }
+}
+
+fn query_value(raw: Option<&str>, key: &str) -> Option<String> {
+    url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+}
+
+async fn bootstrap_events_ws(
+    State(state): State<BootstrapEventState>,
+    headers: HeaderMap,
+    RawQuery(raw_query): RawQuery,
+    websocket: Result<WebSocketUpgrade, <WebSocketUpgrade as FromRequestParts<()>>::Rejection>,
+) -> Response {
+    if bearer_token(&headers) != Some(state.token.expose_secret()) {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "valid bootstrap bearer token required",
+            false,
+        );
+    }
+    let query = BootstrapEventQuery::parse(raw_query.as_deref());
+    if query
+        .cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.len() > 4096)
+    {
+        return invalid_event_query();
+    }
+    let (Ok(device_id), Ok(session_id)) = (
+        DeviceId::new(query.device_id),
+        SessionId::new(query.session_id),
+    ) else {
+        return invalid_event_query();
+    };
+    let timeout = match bootstrap_timeout(query.timeout_ms.as_deref()) {
+        Ok(timeout) => timeout,
+        Err(response) => return response,
+    };
+    let Ok(websocket) = websocket else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "WebSocket upgrade is required",
+            false,
+        );
+    };
+    websocket
+        .max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| async move {
+            let streams = state.service.inner.streams.clone();
+            streams.spawn(async move {
+                state
+                    .service
+                    .run_stream(
+                        socket,
+                        StreamContext {
+                            access: StreamAccess::Bootstrap {
+                                timeout,
+                                catalog: state.catalog.clone(),
+                            },
+                            device_id,
+                            session_id,
+                            cursor: query.cursor,
+                        },
+                    )
+                    .await;
+            });
+        })
+}
+
+fn invalid_event_query() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "deviceId and sessionId are required; cursor must be at most 4096 bytes",
+        false,
+    )
+}
+
+fn bootstrap_timeout(raw: Option<&str>) -> Result<Duration, Response> {
+    let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
+        return Ok(Duration::from_secs(15));
+    };
+    let millis = if raw.len() <= 6 && raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        raw.parse::<u32>()
+            .ok()
+            .filter(|value| (1..=120_000).contains(value))
+    } else {
+        None
+    };
+    millis
+        .map(u64::from)
+        .map(Duration::from_millis)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "timeoutMs must be between 1 and 120000",
+                false,
+            )
+        })
+}
+
 impl FollowService {
     async fn run_stream(self, socket: WebSocket, context: StreamContext) {
         let StreamContext {
-            auth,
-            access_token,
-            actor,
-            mobile_device_id,
+            access,
             device_id,
-            workspace_id,
             session_id,
             cursor,
         } = context;
@@ -199,37 +342,79 @@ impl FollowService {
         else {
             return;
         };
-        let Some(mut revocation) =
-            self.inner
-                .revocations
-                .subscribe(dsh_connect_app::MobileEventIdentity {
-                    user_id: match &actor {
-                        CommandActor::Mobile(user_id) => user_id.clone(),
-                        CommandActor::Bootstrap => return,
-                    },
-                    mobile_device_id,
-                    device_id: device_id.clone(),
-                })
-        else {
-            return;
+        let mut revocation = match &access {
+            StreamAccess::Mobile {
+                auth,
+                access_token,
+                user_id,
+                mobile_device_id,
+                workspace_id,
+            } => {
+                let Some(revocation) =
+                    self.inner
+                        .revocations
+                        .subscribe(dsh_connect_app::MobileEventIdentity {
+                            user_id: user_id.clone(),
+                            mobile_device_id: mobile_device_id.clone(),
+                            device_id: device_id.clone(),
+                        })
+                else {
+                    return;
+                };
+                if auth.authenticate(access_token).await.is_err() {
+                    return;
+                }
+                if !matches!(
+                    self.inner
+                        .authorizer
+                        .allow_read(
+                            &CommandActor::Mobile(user_id.clone()),
+                            &device_id,
+                            workspace_id,
+                        )
+                        .await,
+                    Ok(true)
+                ) {
+                    return;
+                }
+                Some(revocation)
+            }
+            StreamAccess::Bootstrap { catalog, .. } => {
+                if let Err(error) = authorize_device(catalog, &device_id, None, "read").await {
+                    let (mut sender, _) = socket.split();
+                    send_error(
+                        &mut sender,
+                        &random_token("req_").unwrap_or_default(),
+                        &error,
+                    )
+                    .await;
+                    return;
+                }
+                None
+            }
         };
-        if auth.authenticate(&access_token).await.is_err() {
-            return;
-        }
-        if !matches!(
-            self.inner
-                .authorizer
-                .allow_read(&actor, &device_id, &workspace_id)
-                .await,
-            Ok(true)
-        ) {
-            return;
-        }
         let transition = self.inner.hub.lock_transition().await;
         if subscription.close_reason().is_some() {
             return;
         }
         let Some(transport) = self.inner.hub.get(&device_id) else {
+            drop(transition);
+            if matches!(access, StreamAccess::Bootstrap { .. }) {
+                let (mut sender, _) = socket.split();
+                if let Some(request_id) = random_token("req_") {
+                    send_error(
+                        &mut sender,
+                        &request_id,
+                        &StoredCommandError {
+                            code: "device_offline".to_owned(),
+                            message: "desktop Connector is offline".to_owned(),
+                            retryable: true,
+                            details: None,
+                        },
+                    )
+                    .await;
+                }
+            }
             return;
         };
         drop(transition);
@@ -246,16 +431,16 @@ impl FollowService {
             session_id: session_id.as_str().to_owned(),
             follow_id: follow_id.clone(),
             stream: true,
-            compact: true,
+            compact: matches!(access, StreamAccess::Mobile { .. }),
             cursor: cursor.filter(|cursor| !cursor.is_empty()),
         };
         let params = match serde_json::to_vec(&params) {
             Ok(params) => params,
             Err(_) => return,
         };
-        let user_id = match &actor {
-            CommandActor::Mobile(user_id) => Some(user_id),
-            CommandActor::Bootstrap => None,
+        let user_id = match &access {
+            StreamAccess::Mobile { user_id, .. } => Some(user_id),
+            StreamAccess::Bootstrap { .. } => None,
         };
         let _cleanup = FollowCleanup {
             service: self.clone(),
@@ -264,6 +449,10 @@ impl FollowService {
             session_id: session_id.clone(),
             follow_id: follow_id.clone(),
             user_id: user_id.cloned(),
+        };
+        let follow_timeout = match &access {
+            StreamAccess::Mobile { .. } => Duration::from_secs(30),
+            StreamAccess::Bootstrap { timeout, .. } => *timeout,
         };
         let wire_request_id = mobile_wire_request_id(
             user_id,
@@ -274,14 +463,14 @@ impl FollowService {
             method: CommandMethod::SessionFollow,
             device_id: device_id.clone(),
             params,
-            timeout: Duration::from_secs(30),
+            timeout: follow_timeout,
             submission_fence: None,
         });
         tokio::pin!(follow);
         let result = loop {
             tokio::select! {
                 biased;
-                _ = revocation.wait_closed() => {
+                _ = wait_revocation_closed(&mut revocation) => {
                     send_error(
                         &mut sender,
                         &request_id,
@@ -319,10 +508,12 @@ impl FollowService {
                 return;
             }
         };
-        if matches!(
-            revocation.state(),
-            dsh_connect_app::RevocationState::Closed(_)
-        ) {
+        if revocation.as_ref().is_some_and(|revocation| {
+            matches!(
+                revocation.state(),
+                dsh_connect_app::RevocationState::Closed(_)
+            )
+        }) {
             return;
         }
         let result = match String::from_utf8(result)
@@ -345,10 +536,11 @@ impl FollowService {
             tokio::time::Instant::now() + Duration::from_secs(20),
             Duration::from_secs(20),
         );
+        let forward_all = matches!(access, StreamAccess::Bootstrap { .. });
         loop {
             let action = tokio::select! {
                 biased;
-                _ = revocation.wait_closed() => StreamAction::Revoked,
+                _ = wait_revocation_closed(&mut revocation) => StreamAction::Revoked,
                 signal = subscription.next() => {
                     match signal {
                         EventSignal::Event(event) => StreamAction::Event(event),
@@ -359,7 +551,7 @@ impl FollowService {
                 _ = heartbeat.tick() => StreamAction::Heartbeat,
             };
             match action {
-                StreamAction::Event(event) if mobile_event_allowed(&event) => {
+                StreamAction::Event(event) if forward_all || mobile_event_allowed(&event) => {
                     if send_json(&mut sender, &event).await.is_err() {
                         break;
                     }
@@ -450,14 +642,33 @@ impl Drop for FollowCleanup {
 }
 
 struct StreamContext {
-    auth: MobileAuthService,
-    access_token: String,
-    actor: CommandActor,
-    mobile_device_id: dsh_connect_domain::MobileDeviceId,
+    access: StreamAccess,
     device_id: DeviceId,
-    workspace_id: WorkspaceId,
     session_id: SessionId,
     cursor: Option<String>,
+}
+
+enum StreamAccess {
+    Mobile {
+        auth: MobileAuthService,
+        access_token: String,
+        user_id: UserId,
+        mobile_device_id: MobileDeviceId,
+        workspace_id: WorkspaceId,
+    },
+    Bootstrap {
+        timeout: Duration,
+        catalog: Arc<dyn DeviceStore>,
+    },
+}
+
+async fn wait_revocation_closed(revocation: &mut Option<RevocationSubscription>) {
+    match revocation {
+        Some(subscription) => {
+            subscription.wait_closed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
 }
 
 enum StreamAction {

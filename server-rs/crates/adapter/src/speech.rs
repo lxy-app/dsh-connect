@@ -165,6 +165,14 @@ impl SpeechService {
         }
     }
 
+    pub async fn revoke_user(&self, user_id: &UserId) {
+        self.inner.revoke_user(user_id).await;
+    }
+
+    pub async fn revoke_device(&self, device_id: &DeviceId) {
+        self.inner.revoke_device(device_id).await;
+    }
+
     pub fn router(&self, auth: MobileAuthService) -> Router {
         Router::new()
             .route(
@@ -1068,6 +1076,35 @@ impl Inner {
         }
         self.abort_operation(&removed.operation);
         Some(removed.operation)
+    }
+
+    /// Removes matching operations and waits for their owner-bound cleanup before
+    /// the caller is allowed to close the Connector transport.
+    pub async fn revoke_user(&self, user_id: &UserId) {
+        self.revoke_matching(|operation| &operation.user_id == user_id)
+            .await;
+    }
+
+    pub async fn revoke_device(&self, device_id: &DeviceId) {
+        self.revoke_matching(|operation| &operation.device_id == device_id)
+            .await;
+    }
+
+    async fn revoke_matching(&self, matches: impl Fn(&Operation) -> bool) {
+        let keys = lock(&self.operations)
+            .iter()
+            .filter(|(_, entry)| matches(&entry.operation))
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        let mut cleanups = Vec::new();
+        for key in keys {
+            if let Some(operation) = self.remove_operation(&key, None, true) {
+                cleanups.push(self.cleanup(operation));
+            }
+        }
+        for result in futures_util::future::join_all(cleanups).await {
+            let _ = result;
+        }
     }
 
     fn remove_operation(

@@ -13,9 +13,12 @@ bcrypt.workspace = true
 config.workspace = true
 dsh-connect-app.workspace = true
 dsh-connect-domain.workspace = true
+hex.workspace = true
+reqwest.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
@@ -24,6 +27,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 dsh-connect-protocol.workspace = true
@@ -35,7 +39,6 @@ reqwest.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tokio-tungstenite.workspace = true
-url.workspace = true
 
 [lints]
 workspace = true

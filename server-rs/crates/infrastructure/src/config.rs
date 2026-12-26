@@ -17,6 +17,10 @@ pub struct AppConfig {
     owner_email: Option<String>,
     owner_password: Option<SecretString>,
     owner_name: Option<String>,
+    preview_worker_url: Option<String>,
+    preview_worker_token: Option<SecretString>,
+    preview_timeout_ms: u64,
+    max_preview_bytes: usize,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +41,12 @@ struct RawAppConfig {
     owner_email: Option<String>,
     owner_password: Option<String>,
     owner_name: Option<String>,
+    preview_worker_url: Option<String>,
+    preview_worker_token: Option<String>,
+    #[serde(default = "default_preview_timeout_ms")]
+    preview_timeout_ms: u64,
+    #[serde(default = "default_max_preview_bytes")]
+    max_preview_bytes: usize,
 }
 
 impl AppConfig {
@@ -93,6 +103,29 @@ impl AppConfig {
         if raw.run_migrations && !raw.api_enabled {
             return Err(ConfigError::MigrationRequiresApi);
         }
+        if let Some(worker_url) = &raw.preview_worker_url {
+            let parsed =
+                url::Url::parse(worker_url).map_err(|_| ConfigError::InvalidPreviewWorker)?;
+            if !matches!(parsed.scheme(), "http" | "https")
+                || parsed.host_str().is_none()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(ConfigError::InvalidPreviewWorker);
+            }
+            if raw
+                .preview_worker_token
+                .as_deref()
+                .is_none_or(str::is_empty)
+            {
+                return Err(ConfigError::InvalidPreviewWorker);
+            }
+        }
+        if raw.preview_timeout_ms == 0 || raw.max_preview_bytes == 0 {
+            return Err(ConfigError::InvalidPreviewWorker);
+        }
 
         Ok(Self {
             listen_addr,
@@ -106,6 +139,10 @@ impl AppConfig {
             owner_email,
             owner_password: owner_password.map(SecretString::from),
             owner_name: Some(owner_name),
+            preview_worker_url: raw.preview_worker_url,
+            preview_worker_token: raw.preview_worker_token.map(SecretString::from),
+            preview_timeout_ms: raw.preview_timeout_ms,
+            max_preview_bytes: raw.max_preview_bytes,
         })
     }
 
@@ -153,6 +190,22 @@ impl AppConfig {
         self.run_migrations
     }
 
+    pub fn preview_worker_url(&self) -> Option<&str> {
+        self.preview_worker_url.as_deref()
+    }
+
+    pub fn preview_worker_token(&self) -> Option<&SecretString> {
+        self.preview_worker_token.as_ref()
+    }
+
+    pub const fn preview_timeout_ms(&self) -> u64 {
+        self.preview_timeout_ms
+    }
+
+    pub const fn max_preview_bytes(&self) -> usize {
+        self.max_preview_bytes
+    }
+
     #[cfg(test)]
     fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
         let path = Path::new("<inline>");
@@ -185,6 +238,14 @@ fn default_listen_addr() -> String {
 
 fn default_attachments_mode() -> String {
     "read".to_owned()
+}
+
+fn default_preview_timeout_ms() -> u64 {
+    90_000
+}
+
+fn default_max_preview_bytes() -> usize {
+    50 * 1024 * 1024
 }
 
 fn strict_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -235,6 +296,10 @@ pub enum ConfigError {
     },
     #[error("run_migrations = true requires api_enabled = true")]
     MigrationRequiresApi,
+    #[error(
+        "preview Worker requires an absolute HTTP(S) URL without credentials/query/fragment, a non-empty token, and positive timeout/size limits"
+    )]
+    InvalidPreviewWorker,
     #[error("failed to load TOML configuration from {path}")]
     Load {
         path: std::path::PathBuf,
@@ -366,6 +431,43 @@ database_url = "sqlite://./data/server.db"
         assert!(matches!(
             AppConfig::from_toml_str(&invalid_attachments),
             Err(ConfigError::InvalidAttachmentsMode)
+        ));
+    }
+
+    #[test]
+    fn validates_preview_worker_configuration() {
+        let valid = format!(
+            "{}\npreview_worker_url = \"http://127.0.0.1:8790\"\npreview_worker_token = \"preview-secret\"",
+            base_config()
+        );
+        let config = AppConfig::from_toml_str(&valid).expect("preview config");
+        assert_eq!(config.preview_worker_url(), Some("http://127.0.0.1:8790"));
+        assert_eq!(config.preview_timeout_ms(), 90_000);
+        assert_eq!(config.max_preview_bytes(), 50 * 1024 * 1024);
+
+        let missing_token = format!(
+            "{}\npreview_worker_url = \"http://127.0.0.1:8790\"",
+            base_config()
+        );
+        assert!(matches!(
+            AppConfig::from_toml_str(&missing_token),
+            Err(ConfigError::InvalidPreviewWorker)
+        ));
+        let credentials = format!(
+            "{}\npreview_worker_url = \"http://user:pass@127.0.0.1:8790\"\npreview_worker_token = \"preview-secret\"",
+            base_config()
+        );
+        assert!(matches!(
+            AppConfig::from_toml_str(&credentials),
+            Err(ConfigError::InvalidPreviewWorker)
+        ));
+        let zero_timeout = format!(
+            "{}\npreview_worker_url = \"http://127.0.0.1:8790\"\npreview_worker_token = \"preview-secret\"\npreview_timeout_ms = 0",
+            base_config()
+        );
+        assert!(matches!(
+            AppConfig::from_toml_str(&zero_timeout),
+            Err(ConfigError::InvalidPreviewWorker)
         ));
     }
 }

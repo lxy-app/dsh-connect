@@ -39,3 +39,13 @@ pub trait SpeechAuthorizer: Send + Sync {
         workspace_id: &WorkspaceId,
     ) -> Result<bool, PromptAccessError>;
 }
+
+#[async_trait]
+pub trait CancelAuthorizer: Send + Sync {
+    async fn allow_cancel(
+        &self,
+        actor: &CommandActor,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+    ) -> Result<bool, PromptAccessError>;
+}

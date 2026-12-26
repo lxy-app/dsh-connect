@@ -9,8 +9,11 @@ mod expert;
 mod go_json;
 mod interaction;
 mod mobile;
+mod mobile_controls;
+mod mobile_feedback;
 mod model;
 mod pairing;
+mod rest;
 mod speech;
 mod transcript;
 
@@ -40,6 +43,16 @@ pub use mobile::{
     MobileRefreshRequest, MobileSessionCreateRequest, MobileSessionResponse, MobileUserResponse,
     SessionCreateResult, SessionQueueListParams,
 };
+pub use mobile_controls::{
+    MobileCancelRequest, MobileSessionPresetResponse, MobileWorkspaceListResponse,
+    MobileWorkspaceSummary, MobileWorkspaceView, SessionPresetGetParams,
+};
+pub use mobile_feedback::{
+    MOBILE_FEEDBACK_CATEGORIES, MobileMessageFeedback, MobileMessageFeedbackDeleteRequest,
+    MobileMessageFeedbackDeleteResponse, MobileMessageFeedbackListResponse,
+    MobileMessageFeedbackPutRequest, SessionFeedbackDeleteParams, SessionFeedbackListParams,
+    SessionFeedbackPutParams, is_mobile_feedback_category,
+};
 pub use model::{
     MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
     ModelSelection, SessionModelCatalogParams, SessionModelSelectParams,
@@ -48,6 +61,7 @@ pub use pairing::{
     DesktopCodeResponse, PairAuthorize, PairChallenge, PairComplete, PairStart,
     PairUpdateGrantsParams, PairWorkspace,
 };
+pub use rest::{ContentPart, SessionCancelRequest, SessionCreateRequest, SessionPromptRequest};
 pub use speech::{
     MobileSpeechAsrCancelRequest, MobileSpeechAsrCancelResponse, MobileSpeechAsrCatalog,
     MobileSpeechAsrChunkRequest, MobileSpeechAsrChunkResponse, MobileSpeechAsrFinishRequest,

@@ -6,14 +6,22 @@ use dsh_connect_adapter::{
     access_policy::admin_access_policy_router,
     admin::{admin_device_router, admin_mobile_device_router, admin_router, audit_requests},
     admin_sessions::admin_session_router,
+    admin_users::admin_user_router,
+    attachment_preview::{
+        OfficePreviewError as AdapterPreviewError, OfficePreviewOutcome as AdapterPreviewOutcome,
+        OfficePreviewPort, PreviewService as AttachmentPreviewService,
+    },
     attachments::AttachmentService,
     bootstrap::{bootstrap_device_router, bootstrap_pairing_router},
+    bootstrap_sessions::bootstrap_rest_router,
     connector::{ConnectorDeviceRevoker, ConnectorHub, connector_router_with_interactions},
     event_hub::EventHub,
     events::FollowService,
     http,
     interactions::InteractionService,
     mobile::mobile_router_with_attachments,
+    mobile_feedback::MobileFeedbackService,
+    mobile_session_controls::MobileSessionControlsService,
     sessions::{MobileSessionService, bootstrap_session_router},
     speech::SpeechService,
 };
@@ -32,6 +40,10 @@ use dsh_connect_infrastructure::{
     mobile_auth::{PgMobileAuthStore, PgMobileSessionRevoker},
     pairing::PgPairingStore,
     postgres::PgDatabase,
+    preview::{
+        OfficePreview as CoreOfficePreview, PreviewConfig as CorePreviewConfig,
+        PreviewError as CorePreviewError, PreviewService as CorePreviewService,
+    },
     prompt::{PgPromptAuthorizer, PgPromptRevoker},
     runtime::TaskSupervisor,
     telemetry::init_tracing,
@@ -118,6 +130,7 @@ struct ApiRuntime {
     database: PgDatabase,
     hub: ConnectorHub,
     attachments: AttachmentService,
+    preview: CorePreviewService,
     prompts: PromptService,
     follow: FollowService,
     interactions: InteractionService,
@@ -126,6 +139,12 @@ struct ApiRuntime {
 }
 
 async fn shutdown_components(runtime: &ApiRuntime) {
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.preview.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("preview conversion shutdown exceeded 10 seconds");
+    }
     if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.attachments.shutdown())
         .await
         .is_err()
@@ -197,7 +216,8 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             .await?;
     }
     admin_store.ensure_approval_policy().await?;
-    let admin = AdminService::new(Arc::new(admin_store));
+    let admin =
+        AdminService::new_with_bootstrap(Arc::new(admin_store), config.bootstrap_token().clone());
     let device_store = Arc::new(PgDeviceStore::new(database.clone()));
     device_store
         .reset_all_offline(time::OffsetDateTime::now_utc())
@@ -211,7 +231,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
     let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
     let auth = MobileAuthService::new(mobile_store.clone());
     let interactions = InteractionService::new(
-        commands,
+        commands.clone(),
         access.clone(),
         device_store.clone(),
         mobile_store.clone(),
@@ -259,14 +279,56 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         config.attachments_mode(),
     );
     attachments.recover_fetches().await?;
+    let preview_core = CorePreviewService::new(CorePreviewConfig::new(
+        config.preview_worker_url().map(str::to_owned),
+        config.preview_worker_token().cloned(),
+        Duration::from_millis(config.preview_timeout_ms()),
+        config.max_preview_bytes(),
+        config.attachment_dir().to_path_buf(),
+    ))?;
+    let office_port = OfficePreviewPort::new(
+        preview_core.is_worker_configured(),
+        config.max_preview_bytes(),
+        {
+            let core = preview_core.clone();
+            move |original_sha256, extension| {
+                let core = core.clone();
+                async move {
+                    match core.office_preview(&original_sha256, &extension).await {
+                        Ok(CoreOfficePreview::Converting) => Ok(AdapterPreviewOutcome::Converting),
+                        Ok(CoreOfficePreview::Ready { bytes, key }) => {
+                            Ok(AdapterPreviewOutcome::Ready { bytes, key })
+                        }
+                        Err(CorePreviewError::WorkerNotConfigured) => {
+                            Err(AdapterPreviewError::WorkerNotConfigured)
+                        }
+                        Err(CorePreviewError::Unavailable) => Err(AdapterPreviewError::Unavailable),
+                        Err(CorePreviewError::TooLarge) => Err(AdapterPreviewError::TooLarge),
+                        Err(CorePreviewError::Failed) => Err(AdapterPreviewError::Failed),
+                        Err(CorePreviewError::Internal) => Err(AdapterPreviewError::Internal),
+                    }
+                }
+            }
+        },
+    );
+    let attachment_preview = AttachmentPreviewService::new(attachments.clone(), Some(office_port));
+    let feedback =
+        MobileFeedbackService::new(hub.clone(), access.clone(), prompts.revocation_gate());
     let sessions = MobileSessionService::new(
         hub.clone(),
         device_store.clone(),
-        access,
+        access.clone(),
         prompts.clone(),
         attachments.clone(),
         idempotency,
     );
+    let session_controls = MobileSessionControlsService::new(
+        hub.clone(),
+        device_store.clone(),
+        access.clone(),
+        access.clone(),
+    )
+    .with_revocation_gate(prompts.revocation_gate());
     let pairing = PairingService::new(Arc::new(PgPairingStore::new(database.clone())));
     let revoker = Arc::new(PgMobileSessionRevoker::new(
         mobile_store.as_ref().clone(),
@@ -287,6 +349,13 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             hub.clone(),
             config.bootstrap_token().clone(),
         ))
+        .merge(bootstrap_rest_router(
+            hub.clone(),
+            commands.clone(),
+            device_store.clone(),
+            prompts.revocation_gate(),
+            config.bootstrap_token().clone(),
+        ))
         .merge(connector_router_with_interactions(
             device_store.clone(),
             hub.clone(),
@@ -296,9 +365,18 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             grants,
         ))
         .merge(follow.router(auth.clone()))
+        .merge(follow.bootstrap_router(device_store.clone(), config.bootstrap_token().clone()))
         .merge(interactions.router(auth.clone()))
         .merge(speech.router(auth.clone()))
         .merge(admin_router(admin.clone(), interactions.clone()))
+        .merge(admin_user_router(
+            admin.clone(),
+            events.clone(),
+            speech.clone(),
+            follow.event_hub(),
+            hub.clone(),
+            prompts.revocation_gate(),
+        ))
         .merge(admin_access_policy_router(access_policies, admin.clone()))
         .merge(admin_mobile_device_router(
             admin.clone(),
@@ -319,7 +397,10 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             config.server_url().to_owned(),
         ))
         .merge(sessions.router(auth.clone()))
+        .merge(session_controls.router(auth.clone()))
+        .merge(feedback.router(auth.clone()))
         .merge(attachments.router(auth.clone()))
+        .merge(attachment_preview.router(auth.clone()))
         .merge(mobile_router_with_attachments(
             auth,
             prompts.clone(),
@@ -336,6 +417,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             database,
             hub,
             attachments,
+            preview: preview_core,
             prompts,
             follow,
             interactions,

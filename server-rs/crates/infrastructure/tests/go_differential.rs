@@ -22,6 +22,7 @@ use support::{TestDatabase, configured_postgres};
 
 type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 const PNG_BYTES: &[u8] = b"\x89PNG\r\n\x1a\n";
+const PDF_BYTES: &[u8] = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n";
 
 #[tokio::test]
 async fn go_rust_black_box_differential_and_go_rollback() {
@@ -171,6 +172,277 @@ async fn go_rust_black_box_differential_and_go_rollback() {
     );
     assert_eq!(go_grants, rust_grants);
     assert!(go_grants["result"].get("hasToken").is_none());
+
+    let new_member = json!({
+        "email": "web-member@example.test",
+        "displayName": "Web Member",
+        "password": "web-member-password",
+        "role": "member"
+    });
+    let mut created_members = Vec::new();
+    for base in [&go.url, &rust.url] {
+        let response = http
+            .post(format!("{base}/v1/admin/users"))
+            .bearer_auth("differential-only")
+            .json(&new_member)
+            .send()
+            .await
+            .expect("create member");
+        assert_eq!(response.status(), 201);
+        let mut body = response.json::<Value>().await.expect("created member JSON");
+        assert_eq!(body["email"], "web-member@example.test");
+        assert_eq!(body["role"], "member");
+        assert!(body.get("passwordHash").is_none());
+        for key in ["id", "createdAt", "updatedAt"] {
+            assert!(body[key].is_string());
+            body[key] = Value::String("<normalized>".to_owned());
+        }
+        created_members.push(body);
+    }
+    assert_eq!(created_members[0], created_members[1]);
+
+    let mut member_logins = Vec::new();
+    for base in [&go.url, &rust.url] {
+        let response = http
+            .post(format!("{base}/v1/admin/auth/login"))
+            .json(&json!({"email": "web-member@example.test", "password": "web-member-password"}))
+            .send()
+            .await
+            .expect("member admin login");
+        assert_eq!(response.status(), 200);
+        let mut body = response_json(response).await;
+        assert_eq!(body["user"]["role"], "member");
+        assert_eq!(body["user"]["status"], "active");
+        body["token"] = Value::String("<token>".to_owned());
+        body["expiresAt"] = Value::String("<expiresAt>".to_owned());
+        for key in ["id", "createdAt", "updatedAt", "lastLoginAt"] {
+            if body["user"].get(key).is_some() {
+                body["user"][key] = Value::String("<normalized>".to_owned());
+            }
+        }
+        member_logins.push(body);
+    }
+    assert_eq!(member_logins[0], member_logins[1]);
+
+    let bootstrap_list_path = "/v1/sessions?deviceId=dev-diff&workspaceId=ws-1&timeoutMs=2000";
+    let go_list = spawn_get(&http, &go.url, bootstrap_list_path, "differential-only");
+    let rust_list = spawn_get(&http, &rust.url, bootstrap_list_path, "differential-only");
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.list");
+    respond_result(&mut go_connector, &go_command, json!({"sessions": []})).await;
+    respond_result(&mut rust_connector, &rust_command, json!({"sessions": []})).await;
+    let go_response = response_json(
+        go_list
+            .await
+            .expect("Go bootstrap list task")
+            .expect("Go bootstrap list"),
+    )
+    .await;
+    let rust_response = response_json(
+        rust_list
+            .await
+            .expect("Rust bootstrap list task")
+            .expect("Rust bootstrap list"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    let bootstrap_create = json!({
+        "requestId": "req-bootstrap-diff-create",
+        "deviceId": "dev-diff",
+        "workspaceId": "ws-1",
+        "timeoutMs": 2000
+    });
+    let go_create = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/sessions",
+        "differential-only",
+        &bootstrap_create,
+    );
+    let rust_create = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/sessions",
+        "differential-only",
+        &bootstrap_create,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "bootstrap create commands differ");
+    assert_eq!(go_command["method"], "session.create");
+    let create_result = json!({"sessionId": "ses-bootstrap-diff", "workspaceId": "ws-1"});
+    respond_result(&mut go_connector, &go_command, create_result.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, create_result.clone()).await;
+    let go_response = response_json(
+        go_create
+            .await
+            .expect("Go bootstrap create task")
+            .expect("Go bootstrap create"),
+    )
+    .await;
+    let rust_response = response_json(
+        rust_create
+            .await
+            .expect("Rust bootstrap create task")
+            .expect("Rust bootstrap create"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    for (base, connector) in [
+        (&go.url, &mut go_connector),
+        (&rust.url, &mut rust_connector),
+    ] {
+        let replay = http
+            .post(format!("{base}/v1/sessions"))
+            .bearer_auth("differential-only")
+            .json(&bootstrap_create)
+            .send()
+            .await
+            .expect("bootstrap create replay");
+        assert_eq!(response_json(replay).await, create_result);
+        assert_no_frame(connector).await;
+    }
+
+    let bootstrap_page_path =
+        "/v1/sessions/ses-bootstrap-diff/page?deviceId=dev-diff&cursor=42&limit=50&timeoutMs=2000";
+    let go_page = spawn_get(&http, &go.url, bootstrap_page_path, "differential-only");
+    let rust_page = spawn_get(&http, &rust.url, bootstrap_page_path, "differential-only");
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.page");
+    let page_result = json!({"items": [], "nextCursor": "41"});
+    respond_result(&mut go_connector, &go_command, page_result.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, page_result.clone()).await;
+    let go_response = response_json(
+        go_page
+            .await
+            .expect("Go bootstrap page task")
+            .expect("Go bootstrap page"),
+    )
+    .await;
+    let rust_response = response_json(
+        rust_page
+            .await
+            .expect("Rust bootstrap page task")
+            .expect("Rust bootstrap page"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    let bootstrap_prompt = json!({
+        "requestId": "req-bootstrap-diff-prompt",
+        "deviceId": "dev-diff",
+        "mode": "queue",
+        "content": [{"type": "text", "text": "<hello>"}],
+        "clientTimeZone": "UTC",
+        "timeoutMs": 2000
+    });
+    let go_prompt = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/sessions/ses-bootstrap-diff/prompt",
+        "differential-only",
+        &bootstrap_prompt,
+    );
+    let rust_prompt = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/sessions/ses-bootstrap-diff/prompt",
+        "differential-only",
+        &bootstrap_prompt,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "bootstrap prompt commands differ");
+    assert_eq!(go_command["method"], "session.prompt");
+    let prompt_result = json!({
+        "sessionId": "ses-bootstrap-diff",
+        "requestId": "req-bootstrap-diff-prompt",
+        "status": "accepted"
+    });
+    respond_result(&mut go_connector, &go_command, prompt_result.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, prompt_result.clone()).await;
+    let go_response = go_prompt
+        .await
+        .expect("Go bootstrap prompt task")
+        .expect("Go bootstrap prompt");
+    let rust_response = rust_prompt
+        .await
+        .expect("Rust bootstrap prompt task")
+        .expect("Rust bootstrap prompt");
+    assert_eq!(go_response.status(), rust_response.status());
+    assert_eq!(
+        normalized_body(go_response.bytes().await.expect("Go bootstrap prompt body")),
+        normalized_body(
+            rust_response
+                .bytes()
+                .await
+                .expect("Rust bootstrap prompt body")
+        )
+    );
+    for (base, connector) in [
+        (&go.url, &mut go_connector),
+        (&rust.url, &mut rust_connector),
+    ] {
+        let replay = http
+            .post(format!("{base}/v1/sessions/ses-bootstrap-diff/prompt"))
+            .bearer_auth("differential-only")
+            .json(&bootstrap_prompt)
+            .send()
+            .await
+            .expect("bootstrap prompt replay");
+        assert_eq!(response_json(replay).await, prompt_result);
+        assert_no_frame(connector).await;
+    }
+
+    let bootstrap_cancel = json!({
+        "requestId": "req-bootstrap-diff-cancel",
+        "deviceId": "dev-diff",
+        "timeoutMs": 2000
+    });
+    let go_cancel = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/sessions/ses-bootstrap-diff/cancel",
+        "differential-only",
+        &bootstrap_cancel,
+    );
+    let rust_cancel = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/sessions/ses-bootstrap-diff/cancel",
+        "differential-only",
+        &bootstrap_cancel,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "bootstrap cancel commands differ");
+    assert_eq!(go_command["method"], "session.cancel");
+    respond_result(&mut go_connector, &go_command, json!({"accepted": true})).await;
+    respond_result(
+        &mut rust_connector,
+        &rust_command,
+        json!({"accepted": true}),
+    )
+    .await;
+    let go_response = response_json(
+        go_cancel
+            .await
+            .expect("Go bootstrap cancel task")
+            .expect("Go bootstrap cancel"),
+    )
+    .await;
+    let rust_response = response_json(
+        rust_cancel
+            .await
+            .expect("Rust bootstrap cancel task")
+            .expect("Rust bootstrap cancel"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
 
     for (name, preset, reported) in [
         ("omitted", None, "host-default"),
@@ -1571,6 +1843,305 @@ async fn go_rust_black_box_differential_and_go_rollback() {
         1
     );
 
+    for (base, access) in [(&go.url, &go_access), (&rust.url, &rust_access)] {
+        let response = http
+            .get(format!("{base}/v1/mobile/workspaces"))
+            .bearer_auth(access)
+            .send()
+            .await
+            .expect("mobile workspaces");
+        assert_eq!(response.status(), 200);
+        let body = response_json(response).await;
+        assert_eq!(body["workspaces"].as_array().expect("workspaces").len(), 1);
+        assert_eq!(body["workspaces"][0]["deviceId"], "dev-diff");
+        assert_eq!(body["workspaces"][0]["online"], true);
+        assert!(body["workspaces"][0]["scopes"].is_array());
+        assert!(!body.to_string().contains("/workspace"));
+        if base == &go.url {
+            let other = http
+                .get(format!("{}/v1/mobile/workspaces", rust.url))
+                .bearer_auth(&rust_access)
+                .send()
+                .await
+                .expect("Rust workspaces");
+            assert_eq!(body, response_json(other).await);
+        }
+    }
+
+    let cancel_body = json!({
+        "requestId": "req-mobile-cancel-diff",
+        "deviceId": "dev-diff",
+        "workspaceId": "ws-1",
+        "timeoutMs": 2000
+    });
+    let go_cancel = spawn_json_post(
+        &http,
+        &go.url,
+        "/v1/mobile/sessions/ses-1/cancel",
+        &go_access,
+        &cancel_body,
+    );
+    let rust_cancel = spawn_json_post(
+        &http,
+        &rust.url,
+        "/v1/mobile/sessions/ses-1/cancel",
+        &rust_access,
+        &cancel_body,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "mobile cancel commands differ");
+    assert_eq!(go_command["method"], "session.cancel");
+    respond_result(&mut go_connector, &go_command, json!({"accepted": true})).await;
+    respond_result(
+        &mut rust_connector,
+        &rust_command,
+        json!({"accepted": true}),
+    )
+    .await;
+    let go_response =
+        response_json(go_cancel.await.expect("Go cancel task").expect("Go cancel")).await;
+    let rust_response = response_json(
+        rust_cancel
+            .await
+            .expect("Rust cancel task")
+            .expect("Rust cancel"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    let preset_path = "/v1/mobile/sessions/ses-1/preset?deviceId=dev-diff&workspaceId=ws-1";
+    let go_preset = spawn_get(&http, &go.url, preset_path, &go_access);
+    let rust_preset = spawn_get(&http, &rust.url, preset_path, &rust_access);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.preset.get");
+    let preset = json!({
+        "sessionId": "ses-1", "workspaceId": "ws-1",
+        "agentPreset": "standard", "status": "ready"
+    });
+    respond_result(&mut go_connector, &go_command, preset.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, preset.clone()).await;
+    let go_response =
+        response_json(go_preset.await.expect("Go preset task").expect("Go preset")).await;
+    let rust_response = response_json(
+        rust_preset
+            .await
+            .expect("Rust preset task")
+            .expect("Rust preset"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    let feedback_path = "/v1/mobile/sessions/ses-1/feedback?deviceId=dev-diff&workspaceId=ws-1";
+    let go_feedback = spawn_get(&http, &go.url, feedback_path, &go_access);
+    let rust_feedback = spawn_get(&http, &rust.url, feedback_path, &rust_access);
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_read_commands(&go_command, &rust_command, "session.feedback.list");
+    respond_result(&mut go_connector, &go_command, json!({"items": []})).await;
+    respond_result(&mut rust_connector, &rust_command, json!({"items": []})).await;
+    let go_response = response_json(
+        go_feedback
+            .await
+            .expect("Go feedback task")
+            .expect("Go feedback"),
+    )
+    .await;
+    let rust_response = response_json(
+        rust_feedback
+            .await
+            .expect("Rust feedback task")
+            .expect("Rust feedback"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    let put_path =
+        "/v1/mobile/sessions/ses-1/messages/msg-1/feedback?deviceId=dev-diff&workspaceId=ws-1";
+    let put_body = json!({
+        "requestId": "req-feedback-put-diff",
+        "rating": "positive",
+        "category": "task-result",
+        "note": "helpful",
+        "ifVersion": null
+    });
+    let go_put = spawn_json_method(
+        &http,
+        reqwest::Method::PUT,
+        &go.url,
+        put_path,
+        &go_access,
+        &put_body,
+    );
+    let rust_put = spawn_json_method(
+        &http,
+        reqwest::Method::PUT,
+        &rust.url,
+        put_path,
+        &rust_access,
+        &put_body,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "feedback put commands differ");
+    assert_eq!(go_command["method"], "session.feedback.put");
+    let feedback_item = json!({
+        "messageId": "msg-1", "rating": "positive", "category": "task-result",
+        "note": "helpful", "version": "v1", "createdAt": 1, "updatedAt": 1
+    });
+    respond_result(&mut go_connector, &go_command, feedback_item.clone()).await;
+    respond_result(&mut rust_connector, &rust_command, feedback_item.clone()).await;
+    let go_response = response_json(
+        go_put
+            .await
+            .expect("Go feedback put task")
+            .expect("Go feedback put"),
+    )
+    .await;
+    let rust_response = response_json(
+        rust_put
+            .await
+            .expect("Rust feedback put task")
+            .expect("Rust feedback put"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    let delete_body = json!({"requestId": "req-feedback-delete-diff", "ifVersion": "v1"});
+    let go_delete = spawn_json_method(
+        &http,
+        reqwest::Method::DELETE,
+        &go.url,
+        put_path,
+        &go_access,
+        &delete_body,
+    );
+    let rust_delete = spawn_json_method(
+        &http,
+        reqwest::Method::DELETE,
+        &rust.url,
+        put_path,
+        &rust_access,
+        &delete_body,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    assert_eq!(go_command, rust_command, "feedback delete commands differ");
+    assert_eq!(go_command["method"], "session.feedback.delete");
+    respond_result(&mut go_connector, &go_command, json!({"absent": true})).await;
+    respond_result(&mut rust_connector, &rust_command, json!({"absent": true})).await;
+    let go_response = response_json(
+        go_delete
+            .await
+            .expect("Go feedback delete task")
+            .expect("Go feedback delete"),
+    )
+    .await;
+    let rust_response = response_json(
+        rust_delete
+            .await
+            .expect("Rust feedback delete task")
+            .expect("Rust feedback delete"),
+    )
+    .await;
+    assert_eq!(go_response, rust_response);
+
+    let feedback_conflict_body = json!({
+        "requestId": "req-feedback-conflict-diff",
+        "rating": "negative",
+        "ifVersion": "stale"
+    });
+    let go_conflict = spawn_json_method(
+        &http,
+        reqwest::Method::PUT,
+        &go.url,
+        put_path,
+        &go_access,
+        &feedback_conflict_body,
+    );
+    let rust_conflict = spawn_json_method(
+        &http,
+        reqwest::Method::PUT,
+        &rust.url,
+        put_path,
+        &rust_access,
+        &feedback_conflict_body,
+    );
+    let go_command = next_json(&mut go_connector).await;
+    let rust_command = next_json(&mut rust_connector).await;
+    respond_error(
+        &mut go_connector,
+        &go_command,
+        "version-conflict",
+        "version changed",
+        Value::Null,
+    )
+    .await;
+    respond_error(
+        &mut rust_connector,
+        &rust_command,
+        "version-conflict",
+        "version changed",
+        Value::Null,
+    )
+    .await;
+    let go_response = go_conflict
+        .await
+        .expect("Go feedback conflict task")
+        .expect("Go feedback conflict");
+    let rust_response = rust_conflict
+        .await
+        .expect("Rust feedback conflict task")
+        .expect("Rust feedback conflict");
+    assert_eq!(go_response.status(), 409);
+    assert_eq!(rust_response.status(), 409);
+    assert_eq!(
+        go_response.json::<Value>().await.expect("Go conflict JSON"),
+        rust_response
+            .json::<Value>()
+            .await
+            .expect("Rust conflict JSON")
+    );
+
+    let go_attachment = upload_pdf(&http, &go.url, &go_access).await;
+    let rust_attachment = upload_pdf(&http, &rust.url, &rust_access).await;
+    for (base, access, attachment) in [
+        (&go.url, &go_access, &go_attachment),
+        (&rust.url, &rust_access, &rust_attachment),
+    ] {
+        let id = attachment["attachmentId"].as_str().expect("attachment id");
+        let response = http
+            .get(format!("{base}/v1/mobile/attachments/{id}/preview"))
+            .bearer_auth(access)
+            .send()
+            .await
+            .expect("PDF preview");
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers().get("Content-Type").expect("PDF type"),
+            "application/pdf"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("Content-Disposition")
+                .expect("inline"),
+            "inline"
+        );
+        let etag = response.headers().get("ETag").expect("ETag").clone();
+        let bytes = response.bytes().await.expect("PDF bytes");
+        assert_eq!(bytes, PDF_BYTES);
+        let cached = http
+            .get(format!("{base}/v1/mobile/attachments/{id}/preview"))
+            .bearer_auth(access)
+            .header("If-None-Match", etag)
+            .send()
+            .await
+            .expect("PDF preview 304");
+        assert_eq!(cached.status(), 304);
+    }
+
     send_interaction(&mut go_connector, "int-offline").await;
     send_interaction(&mut rust_connector, "int-offline").await;
     let _ = wait_interactions(&http, &go.url, &go_access, 1).await;
@@ -1809,6 +2380,21 @@ async fn upload_png(http: &reqwest::Client, base: &str, access: &str) -> Value {
     response.json().await.expect("upload JSON")
 }
 
+async fn upload_pdf(http: &reqwest::Client, base: &str, access: &str) -> Value {
+    let response = http
+        .post(format!(
+            "{base}/v1/mobile/sessions/ses-1/attachments?deviceId=dev-diff&workspaceId=ws-1"
+        ))
+        .bearer_auth(access)
+        .header("X-DSH-Attachment-Name", "document.pdf")
+        .body(PDF_BYTES)
+        .send()
+        .await
+        .expect("PDF attachment upload");
+    assert_eq!(response.status(), 201);
+    response.json().await.expect("PDF upload JSON")
+}
+
 async fn connector(base: &str) -> Client {
     let address = base.strip_prefix("http://").expect("HTTP URL");
     let mut request = format!("ws://{address}/v1/connector/ws")
@@ -1958,6 +2544,28 @@ fn spawn_json_post(
     let access = access.to_owned();
     let body = body.clone();
     tokio::spawn(async move { http.post(url).bearer_auth(access).json(&body).send().await })
+}
+
+fn spawn_json_method(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    base: &str,
+    path: &str,
+    access: &str,
+    body: &Value,
+) -> tokio::task::JoinHandle<Result<reqwest::Response, reqwest::Error>> {
+    let client = http.clone();
+    let url = format!("{base}{path}");
+    let access = access.to_owned();
+    let body = body.clone();
+    tokio::spawn(async move {
+        client
+            .request(method, url)
+            .bearer_auth(access)
+            .json(&body)
+            .send()
+            .await
+    })
 }
 
 async fn assert_no_frame(client: &mut Client) {

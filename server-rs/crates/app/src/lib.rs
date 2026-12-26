@@ -21,7 +21,7 @@ pub use access_policy::{
 };
 pub use admin::{
     AdminError, AdminService, AdminSession, AdminStore, AdminUser, ApprovalPolicy, AuditEntry,
-    AuditOverview, AuditPage, AuditQuery,
+    AuditOverview, AuditPage, AuditQuery, CreateUserInput, UpdateUserInput, UserUpdateOutcome,
 };
 pub use attachment::{
     AttachmentBlob, AttachmentDeclaration, AttachmentError, AttachmentPart, AttachmentRecord,
@@ -30,11 +30,11 @@ pub use attachment::{
 pub use desktop_grants::{DesktopGrantError, DesktopGrantService, DesktopGrantStore};
 pub use device::{AdminDevice, DeviceIdentity, DeviceStore, DeviceStoreError, device_token_hash};
 pub use durable_command::{
-    CommandEnvelope, CommandFailure, CommandIdentity, CommandRequest, CommandResult,
-    CommandServiceError, CommandTransport, CommandTransportProvider, DurableCommandService,
-    Submission, SubmissionFence, SubmissionPermit,
+    CommandAuthorization, CommandEnvelope, CommandFailure, CommandIdentity, CommandRequest,
+    CommandResult, CommandServiceError, CommandTransport, CommandTransportProvider,
+    DurableCommandService, Submission, SubmissionFence, SubmissionPermit,
 };
-pub use event::{EventAuthorizer, SpeechAuthorizer};
+pub use event::{CancelAuthorizer, EventAuthorizer, SpeechAuthorizer};
 pub use health::{HealthReport, HealthService, HealthStatus};
 pub use idempotency::{mobile_wire_request_id, request_hash, restore_mobile_request_id};
 pub use idempotency_store::{

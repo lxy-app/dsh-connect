@@ -89,6 +89,19 @@ impl EventAuthorizer for PgPromptAuthorizer {
     }
 }
 
+#[async_trait]
+impl dsh_connect_app::CancelAuthorizer for PgPromptAuthorizer {
+    async fn allow_cancel(
+        &self,
+        actor: &CommandActor,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+    ) -> Result<bool, PromptAccessError> {
+        self.allow_scope(actor, device_id, workspace_id, "cancel")
+            .await
+    }
+}
+
 impl PgPromptAuthorizer {
     async fn scopes_for(
         &self,

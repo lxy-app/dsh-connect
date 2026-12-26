@@ -271,6 +271,7 @@ fn request(request_id: &str, hash: &str) -> CommandRequest {
         },
         params: br#"{"sessionId":"ses-1"}"#.to_vec(),
         timeout: Duration::from_secs(30),
+        authorization: None,
         submission_fence: None,
     }
 }

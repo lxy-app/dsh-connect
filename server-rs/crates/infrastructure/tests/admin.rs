@@ -36,7 +36,10 @@ async fn owner_admin_settings_and_audit_form_a_closed_loop() {
         .ensure_owner("owner@example.test", "Changed", "different-password")
         .await
         .expect("idempotent owner");
-    let admin = AdminService::new(Arc::new(store));
+    let admin = AdminService::new_with_bootstrap(
+        Arc::new(store),
+        secrecy::SecretString::from("bootstrap-admin"),
+    );
     let device_store = Arc::new(PgDeviceStore::new(database.clone()));
     let hub = dsh_connect_adapter::connector::ConnectorHub::new();
     let transports: Arc<dyn CommandTransportProvider> = Arc::new(hub.clone());
@@ -88,6 +91,32 @@ async fn owner_admin_settings_and_audit_form_a_closed_loop() {
         .expect("admin me");
     assert_eq!(me.status(), 200);
     assert_eq!(me.json::<Value>().await.expect("me JSON")["role"], "owner");
+    let bootstrap = http
+        .get(format!("http://{address}/v1/admin/auth/me"))
+        .bearer_auth("bootstrap-admin")
+        .send()
+        .await
+        .expect("bootstrap admin me");
+    assert_eq!(bootstrap.status(), 200);
+    let bootstrap = bootstrap.json::<Value>().await.expect("bootstrap JSON");
+    assert_eq!(bootstrap["id"], "bootstrap");
+    assert_eq!(bootstrap["email"], "bootstrap@local");
+    assert_eq!(bootstrap["displayName"], "Bootstrap Token");
+    assert_eq!(bootstrap["role"], "owner");
+    let bootstrap_users = http
+        .get(format!("http://{address}/v1/admin/users"))
+        .bearer_auth("bootstrap-admin")
+        .send()
+        .await
+        .expect("bootstrap users");
+    assert_eq!(bootstrap_users.status(), 200);
+    let wrong_bootstrap = http
+        .get(format!("http://{address}/v1/admin/auth/me"))
+        .bearer_auth("not-the-bootstrap-token")
+        .send()
+        .await
+        .expect("wrong bootstrap");
+    assert_eq!(wrong_bootstrap.status(), 401);
     let wrong = http
         .post(format!("http://{address}/v1/admin/auth/login"))
         .json(&json!({"email":"owner@example.test","password":"different-password"}))

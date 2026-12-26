@@ -350,6 +350,7 @@ impl PromptService {
                 identity,
                 params,
                 timeout: request.timeout,
+                authorization: None,
                 submission_fence: Some(submission_fence),
             })
             .await

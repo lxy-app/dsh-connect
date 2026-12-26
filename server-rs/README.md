@@ -291,7 +291,7 @@ CLI 的目标是让 DeepSeek Harness 等 AI Agent 能安全地管理 DSH Connect
 - 所有退出路径通过 RAII 使用原连接、原 followId 调度受跟踪 `session.unfollow`。
 - Connector 替换在注册新代前关闭旧订阅，普通断连只由当前代际 unregister 关闭，避免静默死流和旧代误伤。
 
-真实 PG + Connector WS + Mobile WS 集成测试覆盖 opening 顺序、cursor、assistant.stream、tool 事件过滤、user/message、Connector 替换后旧流 device_offline 与新代重新 follow、visibility 吊销错误和精确 unfollow。主进程关停先关闭 follow/event，再结算 prompt 和 Hub。尚未提供 bootstrap debug event WS 或独立 Server 事件存储。
+真实 PG + Connector WS + Mobile WS 集成测试覆盖 opening 顺序、cursor、assistant.stream、tool 事件过滤、user/message、Connector 替换后旧流 device_offline 与新代重新 follow、visibility 吊销错误和精确 unfollow。主进程关停先关闭 follow/event，再结算 prompt 和 Hub。另有 `GET /v1/events/ws` 提供 bootstrap debug 流：仅 Authorization Bearer、桌面设备状态与 `read` scope 校验、`compact=false`、原始 debug 事件转发、可选 cursor/timeoutMs 和精确 unfollow；仍不提供独立 Server 事件存储。
 
 ## Go/Rust 黑盒差分与 Go 回滚
 
@@ -337,12 +337,25 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 - session list 按 Go 语义聚合最多 128 页、20000 行和 8MiB，每页执行前及最后一页后复核 read；后续页失败、非法/重复游标或重复条目会丢弃该桌面全部页面并转为 warning，不发布部分结果。`updatedAt` 按真实时间全局排序，序列化保留 RFC3339 offset 并压缩无效小数尾零。
 - session list、transcript 和旧专家投影都在 RPC 前后校验 active user、owner/enabled policy、当前 grants 和 visibility；RPC 期间撤权不得返回数据。
 - transcript 拒绝将合成 message-id 错标为 persistent；Server 不读取 DSH 文件。
-- bootstrap token 可使用 `/v1/debug/sessions` 与 `/v1/debug/sessions/{sessionId}/messages` 原始只读中继。
+- bootstrap token 可使用契约 `GET/POST /v1/sessions`、`GET /v1/sessions/{sessionId}/page`、`POST /v1/sessions/{sessionId}/prompt` 和 `POST /v1/sessions/{sessionId}/cancel`。所有命令先校验桌面状态与 read/prompt/cancel scope，create 还校验 workspace grant；create/prompt 复用 PostgreSQL 持久幂等和提交 fence，授权拒绝作为可回放失败结果持久化。page/list/cancel 使用独立命令；同时保留 `/v1/debug/sessions` 与 `/v1/debug/sessions/{sessionId}/messages` 私有原始只读中继，后者不替代契约接口。
 - 单桌面 list 的 Connector RPC 失败返回 Go 兼容的 `200 + warnings`；transcript/命令错误保留 Go 的 HTTP 状态和 details，query 解析错误也使用 v1 JSON。
 
-Go/Rust 差分覆盖 access 与 owned-device 投影、省略/标准/创作 preset 创建、持久重放、异参冲突、非法 preset、桌面 preset 不匹配、新 sessionId 首条 prompt、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、旧专家只读投影、离线 warnings、timeout details、隐藏 workspace 和非法 limit。尚未实现 Expert 管理。
+Go/Rust 差分覆盖 access 与 owned-device 投影、省略/标准/创作 preset 创建、持久重放、异参冲突、非法 preset、桌面 preset 不匹配、新 sessionId 首条 prompt、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、旧专家只读投影、离线 warnings、timeout details、隐藏 workspace 和非法 limit；另覆盖 Bootstrap session list/create/page/prompt/cancel 及 create/prompt 无重复帧重放。尚未实现 Expert 管理。
 
 同一 Session Router 还提供 `GET/POST /v1/mobile/sessions/{sessionId}/queue`：GET 支持完整游标分页、RPC 前后 read 复核和 Mobile 原始 requestId 还原；POST 仅接受 remove/steer，复用 prompt scope、提交 fence 与 PostgreSQL 持久幂等，并校验桌面 `{accepted:true}` 确认。真实 PostgreSQL 18 + Mobile HTTP + Connector WS 闭环覆盖路由、游标、requestId 还原、严格输入、更新回放与异参冲突。
+
+## Mobile 工作区、取消、Preset 与反馈
+
+- `GET /v1/mobile/workspaces` 按当前用户 owner/enabled policy、桌面 grants 和 visibility 展平有效工作区，返回在线状态与实际 scopes，不包含文件系统路径。
+- `POST /v1/mobile/sessions/{sessionId}/cancel` 使用独立 `cancel` scope，HTTP 准入后在共享撤权 fence 内再次校验，直接发送 `session.cancel`，不写 PG 幂等表。
+- `GET /v1/mobile/sessions/{sessionId}/preset` 通过只读 `session.preset.get` 返回 `standard|cordis` 或 `unknown`，RPC 前后复核 read，不创建 Session 或激活 Agent。
+- 消息反馈提供 `GET /v1/mobile/sessions/{sessionId}/feedback` 与 `PUT/DELETE /v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback`。反馈只经 Host Session Log 和 Connector 进程缓存/Host CAS 去重，Server 不写幂等副本；支持严格 ifVersion、版本冲突、目标不存在、旧 Connector 不支持映射和响应一致性校验。
+
+## 附件 Preview
+
+- `GET /v1/mobile/attachments/{attachmentId}/preview` 复用原附件归属、read 授权与 fetching 生命周期。PDF 直接返回并支持 ETag/304；DOC/DOCX/PPT/PPTX/XLS/XLSX 通过独立 preview Worker 转换，Server 进程不执行 Office。
+- Worker 地址、token、超时和大小限制使用严格 TOML 配置。缓存 key 为 `sha256(originalSHA + "\\x00libreoffice-pdf-v1")`，派生 PDF 与原 blob 分离并原子发布；同 key 转换合并 flight，并发、失败回放、损坏缓存和关停均有界。未配置 Worker 时 PDF 仍可用，Office 返回 `preview_unavailable`。
+- 真实 HTTP mock Worker 测试覆盖 PDF/Office、缓存与 304、fetching/converting、并发上限、超时取消、错误映射和原下载回归；未宣称真实 LibreOffice 版式或视觉验收。
 
 ## 模型目录与选择
 
@@ -402,31 +415,32 @@ Go/Rust 差分覆盖 approval pending、allow-once respond、并发决定仅一�
 
 TOML `owner_email`/`owner_password` 可幂等创建首个 Owner；email 入库前统一 trim+lowercase，已有任意用户时不会覆盖现有凭据。Owner email/password 必须成对配置，`owner_name` 默认 Owner。
 
-Admin 使用 bearer session：
+Admin 使用 bearer session，也接受配置后的 Bootstrap Bearer 并映射为 synthetic owner（`id=bootstrap`、`role=owner`）；空 token 不启用该通道，普通 Admin session 仍按原凭据表认证：
 
 - `POST /v1/admin/auth/login` 校验 active owner/admin/auditor 与 bcrypt，明文 token 仅返回一次，数据库只存 hash，默认 7 天有效。
-- `POST /v1/admin/auth/logout` 撤销 session；`GET /v1/admin/auth/me` 返回无密码用户。auditor 可登录并只读访问管理页；member 登录与个人 `/v1/me/*` 页面尚未开放。
+- `POST /v1/admin/auth/logout` 撤销 session；`GET /v1/admin/auth/me` 返回无密码用户。auditor 可登录并只读访问管理页；active member 也可登录并仅获得个人资源身份，不获得全局 Admin 权限，个人 `/v1/me/*` 页面仍待实现。
 - `GET /v1/admin/overview` 提供设备/用户计数、pending interactions 与最近审计；`GET /v1/admin/audit` 支持 action/actor/deviceId/result/时间范围过滤和分页。
 - `GET /v1/admin/sessions` 支持 Admin/Bootstrap Bearer，以最多 4 路并发聚合桌面 Connector 的会话元数据，支持分页、权限复核与单设备失败 warning；响应不包含正文、消息或工作区路径。
 - `GET/PATCH /v1/admin/approval-policy` 管理 remoteEnabled 和 30..86400 秒 TTL。启动幂等创建 revision=1 默认策略行，更新使用原子条件 UPDATE；禁用立即清空 pending/decided，TTL 修改将现有项收窄到 createdAt + ttl，提交 fence 同时复查 enabled 与最新 expires_at。
 - `GET /v1/admin/devices` 返回桌面、工作区、授权 scopes 与 `hasToken`；`PATCH /v1/admin/devices/{deviceId}` 改名，`POST .../revoke` 吊销并断开 Connector/事件订阅，`DELETE` 删除记录。读接口允许 owner/admin/auditor，写接口仅 owner/admin。
-- `GET /v1/admin/users` 返回按创建时间排序的无密码用户投影；`GET /v1/admin/mobile-devices` 按最新创建排序返回手机登录设备，`POST /v1/admin/mobile-devices/{mobileDeviceId}/revoke` 清空全部手机凭据并关闭对应事件订阅。读接口允许 owner/admin/auditor，吊销仅 owner/admin。
+- `GET/POST /v1/admin/users` 与 `PATCH/DELETE /v1/admin/users/{userId}` 支持用户列表、创建、部分更新和删除。创建/更新仅 owner/admin，删除仅 owner；Owner target 二次保护、最后活跃 Owner 行锁保护、email 唯一约束和 bcrypt 凭据均生效。active member 可登录但不获得全局 Admin 权限。
+- `GET /v1/admin/mobile-devices` 按最新创建排序返回手机登录设备，`POST /v1/admin/mobile-devices/{mobileDeviceId}/revoke` 清空全部手机凭据并关闭对应事件订阅。读接口允许 owner/admin/auditor，吊销仅 owner/admin。禁用/删除用户会在共享撤权 gate 内提交事务，并在锁外并发完成语音清理后关闭桌面连接、手机事件和相关 follow。
 - `GET/POST /v1/admin/policies` 与 `PATCH/DELETE /v1/admin/policies/{policyId}` 支持访问策略列表、创建、更新和删除。成员必须引用已有用户；每条桌面规则只能引用该桌面已开放的工作区和 scopes，成员与工作区去重后保留首次顺序，scopes 按协议顺序规范化。更新/删除使用 revision 乐观并发控制；权限字段变化或删除在共享提交栅栏内写入，并关闭变更前后成员的事件订阅。
 - `POST /v1/admin/pairing-codes` 由 owner/admin 签发一次性配对码并返回 `pairingId`；`GET /v1/admin/pairing-codes` 返回最近 20 条 active/waiting/used/expired 生命周期记录，不回显明文或 hash。
 
 HTTP 审计中间件与领域审计记录关键写操作的操作者、来源 IP 和结果，不记录正文、token 或会话内容。真实 PG 集成测试覆盖 Owner 幂等、Admin 登录/me/overview、并发 revision 冲突、禁用审批与在途 fence、TTL 更新、审计查询，以及配对码签发/消费、设备列表/改名/吊销/删除的完整闭环。
 
-尚未实现完整 Admin 用户/邀请管理、访问策略 access-preview 或实时交互推送。
+尚未实现 Admin 邀请管理、访问策略 access-preview 或实时交互推送。
 
 ## 验收报告
 
-2026-12-23 的完整结果见 [Rust Server 验收报告](../docs/24-rust-acceptance-report.md)：Go 双数据库 E2E、Connector 422 测试和 Rust 全门禁通过；Rust 完整 E2E 已越过 `/v1/devices`，仍受 `/v1/sessions` 未实现阻断，真实 DSH 只完成隔离安装与 pending 诊断，未完成真实 Agent 验收。生产不切换。
+2026-12-23 的历史结果见 [Rust Server 验收报告](../docs/24-rust-acceptance-report.md)。2026-12-26 已在真实 PostgreSQL 18 下重新通过完整 `make check-server-rs`、Go/Rust 双二进制差分与 Go 回滚；跨组件 E2E 已越过 `/v1/sessions`、Bootstrap create/prompt/page/cancel、`/v1/events/ws`、用户创建和 member 登录，当前停在明确不实现的旧 Expert 接口 `/v1/mobile/devices/{deviceId}/experts`。真实 DSH 仍只完成隔离安装与 pending 诊断，未完成真实 Agent 验收。生产不切换。
 
 ## 后续顺序
 
 已建立 `protocol/fixtures/v1/server_compat.json`，由 Go 和 Rust 共同验证 requestHash、Mobile wire requestId 与 Go JSON 编码。`DurableMethod` 固定当前六类持久幂等方法；新增持久参数形状前先扩展 golden。
 
-跨组件 E2E 已支持通过 `DSH_CONNECT_E2E_SERVER_BINARY` 选择预编译 Server，但 Rust 尚未通过完整业务 E2E；当前首个已知阻断已推进到 bootstrap `/v1/sessions` 未实现。
+跨组件 E2E 已支持通过 `DSH_CONNECT_E2E_SERVER_BINARY` 选择预编译 Server，但 Rust 尚未通过完整业务 E2E；当前停在明确排除实现的退役 Expert 接口。分项实施状态见 [TODO.md](TODO.md)。
 
 下一步：
 

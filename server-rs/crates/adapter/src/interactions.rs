@@ -405,6 +405,7 @@ impl InteractionService {
                 identity,
                 params,
                 timeout,
+                authorization: None,
                 submission_fence: Some(fence),
             })
             .await

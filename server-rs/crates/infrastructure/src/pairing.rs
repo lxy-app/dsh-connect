@@ -94,7 +94,7 @@ impl PairingStore for PgPairingStore {
             .map_err(PairingError::storage)?;
         let code = sqlx::query_as::<_, (Option<String>, OffsetDateTime, Option<OffsetDateTime>)>(
             "SELECT owner_user_id, expires_at, used_at FROM pairing_codes
-             WHERE code_hash = $1 FOR UPDATE",
+             WHERE code_hash = $1",
         )
         .bind(code_hash)
         .fetch_optional(&mut *tx)
@@ -145,13 +145,31 @@ impl PairingStore for PgPairingStore {
         .execute(&mut *tx)
         .await
         .map_err(PairingError::storage)?;
-        sqlx::query("UPDATE pairing_codes SET used_at = $2, device_id = $3 WHERE code_hash = $1")
+        let consumed = sqlx::query(
+            "UPDATE pairing_codes SET used_at = $2, device_id = $3
+             WHERE code_hash = $1 AND used_at IS NULL AND expires_at > $2",
+        )
+        .bind(code_hash)
+        .bind(device.created_at)
+        .bind(device.device_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(PairingError::storage)?;
+        if consumed.rows_affected() != 1 {
+            let state = sqlx::query_as::<_, (bool, bool)>(
+                "SELECT used_at IS NOT NULL, expires_at <= $2 FROM pairing_codes WHERE code_hash = $1",
+            )
             .bind(code_hash)
             .bind(device.created_at)
-            .bind(device.device_id.as_str())
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(PairingError::storage)?;
+            return Err(match state {
+                Some((true, _)) => PairingError::CodeUsed,
+                Some((_, true)) => PairingError::CodeExpired,
+                _ => PairingError::CodeInvalid,
+            });
+        }
         tx.commit().await.map_err(PairingError::storage)?;
         Ok(owner_account)
     }

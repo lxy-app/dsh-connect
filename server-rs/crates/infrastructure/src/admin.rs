@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use dsh_connect_app::{
     AdminError, AdminStore, AdminUser, ApprovalPolicy, AuditEntry, AuditOverview, AuditPage,
-    AuditQuery, normalize_mobile_email,
+    AuditQuery, CreateUserInput, UpdateUserInput, UserUpdateOutcome, normalize_mobile_email,
 };
-use dsh_connect_domain::UserId;
+use dsh_connect_domain::{DeviceId, Role, UserId};
 use sqlx::{Postgres, QueryBuilder, Row};
 use time::OffsetDateTime;
 
@@ -348,6 +348,250 @@ impl AdminStore for PgAdminStore {
             updated_at: policy.get(4),
         })
     }
+
+    async fn create_user(
+        &self,
+        user_id: &UserId,
+        input: CreateUserInput,
+    ) -> Result<AdminUser, AdminError> {
+        let password_hash =
+            bcrypt::hash(&input.password, bcrypt::DEFAULT_COST).map_err(AdminError::storage)?;
+        let row = sqlx::query(
+            "INSERT INTO users
+             (id, email, display_name, password_hash, role, status, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, 'active', now(), now())
+             RETURNING id, email, display_name, role, status, last_login_at, created_at, updated_at",
+        )
+        .bind(user_id.as_str())
+        .bind(normalize_mobile_email(&input.email))
+        .bind(&input.display_name)
+        .bind(password_hash)
+        .bind(input.role.as_str())
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(map_create_user_error)?;
+        admin_user(&row)
+    }
+
+    async fn update_user(
+        &self,
+        user_id: &UserId,
+        input: UpdateUserInput,
+        forbid_owner_target: bool,
+    ) -> Result<UserUpdateOutcome, AdminError> {
+        let password_hash = input
+            .password
+            .as_deref()
+            .map(|password| bcrypt::hash(password, bcrypt::DEFAULT_COST))
+            .transpose()
+            .map_err(AdminError::storage)?;
+
+        let mut tx = self
+            .database
+            .pool()
+            .begin()
+            .await
+            .map_err(AdminError::storage)?;
+        let active_owner_count = if input.role.is_some() || input.status.is_some() {
+            lock_active_owners(&mut tx).await?
+        } else {
+            0
+        };
+        let target = sqlx::query("SELECT role, status FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(AdminError::storage)?;
+        let Some(target) = target else {
+            return Err(AdminError::NotFound);
+        };
+        let target_role: Role = target
+            .get::<String, _>(0)
+            .parse()
+            .map_err(AdminError::storage)?;
+        let target_status: String = target.get(1);
+        if forbid_owner_target && target_role == Role::Owner {
+            return Err(AdminError::OwnerUpdateForbidden);
+        }
+        let removes_active_owner = target_role == Role::Owner
+            && target_status == "active"
+            && (input.role.is_some_and(|role| role != Role::Owner)
+                || input
+                    .status
+                    .as_deref()
+                    .is_some_and(|status| status != "active"));
+        if removes_active_owner && active_owner_count <= 1 {
+            return Err(AdminError::LastActiveOwner);
+        }
+
+        let row = sqlx::query(
+            "UPDATE users
+             SET display_name = COALESCE($2, display_name),
+                 role = COALESCE($3, role),
+                 status = COALESCE($4, status),
+                 password_hash = COALESCE($5, password_hash),
+                 updated_at = now()
+             WHERE id = $1 AND (NOT $6 OR role <> 'owner')
+             RETURNING id, email, display_name, role, status, last_login_at, created_at, updated_at",
+        )
+        .bind(user_id.as_str())
+        .bind(input.display_name.as_deref())
+        .bind(input.role.map(Role::as_str))
+        .bind(input.status.as_deref())
+        .bind(password_hash.as_deref())
+        .bind(forbid_owner_target)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(AdminError::storage)?;
+        let Some(row) = row else {
+            return Err(AdminError::NotFound);
+        };
+        let user = admin_user(&row)?;
+
+        let owned_device_ids = if input.status.as_deref() == Some("disabled") {
+            revoke_user_personal_resources(&mut tx, user_id.as_str()).await?
+        } else {
+            Vec::new()
+        };
+        tx.commit().await.map_err(AdminError::storage)?;
+
+        Ok(UserUpdateOutcome {
+            user,
+            owned_device_ids,
+        })
+    }
+
+    async fn delete_user(&self, user_id: &UserId) -> Result<Vec<DeviceId>, AdminError> {
+        let mut tx = self
+            .database
+            .pool()
+            .begin()
+            .await
+            .map_err(AdminError::storage)?;
+        let active_owner_count = lock_active_owners(&mut tx).await?;
+        let target = sqlx::query("SELECT role, status FROM users WHERE id = $1 FOR UPDATE")
+            .bind(user_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(AdminError::storage)?;
+        let Some(target) = target else {
+            return Err(AdminError::NotFound);
+        };
+        let target_role: Role = target
+            .get::<String, _>(0)
+            .parse()
+            .map_err(AdminError::storage)?;
+        let target_status: String = target.get(1);
+        if target_role == Role::Owner && target_status == "active" && active_owner_count <= 1 {
+            return Err(AdminError::LastActiveOwner);
+        }
+
+        let owned_device_ids = revoke_user_personal_resources(&mut tx, user_id.as_str()).await?;
+        // Remove dependents before their referenced mobile_devices and users rows; owned
+        // desktop rows stay revoked for audit, matching Go's DeleteUser.
+        sqlx::query(
+            "DELETE FROM mobile_access_grants
+             WHERE user_id = $1
+                OR mobile_device_id IN (SELECT id FROM mobile_devices WHERE user_id = $1)",
+        )
+        .bind(user_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(AdminError::storage)?;
+        sqlx::query(
+            "DELETE FROM mobile_pairing_codes
+             WHERE user_id = $1
+                OR mobile_device_id IN (SELECT id FROM mobile_devices WHERE user_id = $1)",
+        )
+        .bind(user_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(AdminError::storage)?;
+        sqlx::query("DELETE FROM mobile_workspace_preferences WHERE user_id = $1")
+            .bind(user_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(AdminError::storage)?;
+        sqlx::query("DELETE FROM mobile_devices WHERE user_id = $1")
+            .bind(user_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(AdminError::storage)?;
+        let deleted = sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(user_id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(AdminError::storage)?;
+        if deleted.rows_affected() != 1 {
+            return Err(AdminError::NotFound);
+        }
+        tx.commit().await.map_err(AdminError::storage)?;
+        Ok(owned_device_ids)
+    }
+}
+
+async fn lock_active_owners(tx: &mut sqlx::Transaction<'_, Postgres>) -> Result<i64, AdminError> {
+    let rows = sqlx::query(
+        "SELECT id FROM users WHERE role = 'owner' AND status = 'active' ORDER BY id ASC FOR UPDATE",
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AdminError::storage)?;
+    i64::try_from(rows.len()).map_err(AdminError::storage)
+}
+
+async fn revoke_user_personal_resources(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    user_id: &str,
+) -> Result<Vec<DeviceId>, AdminError> {
+    let mut owned_ids = sqlx::query_scalar::<_, String>(
+        "UPDATE devices
+         SET device_token_hash = '', pairing_token_hash = '', pairing_expires_at = NULL,
+             status = 'revoked', updated_at = now()
+         WHERE owner_user_id = $1
+         RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AdminError::storage)?;
+    owned_ids.sort();
+    let mut owned_device_ids = Vec::with_capacity(owned_ids.len());
+    for id in owned_ids {
+        owned_device_ids.push(DeviceId::new(id).map_err(AdminError::storage)?);
+    }
+    sqlx::query("DELETE FROM pairing_codes WHERE created_by_user_id = $1 OR owner_user_id = $1")
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(AdminError::storage)?;
+    sqlx::query("DELETE FROM admin_sessions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(AdminError::storage)?;
+    sqlx::query(
+        "UPDATE mobile_devices
+         SET status = 'revoked',
+             access_token_hash = '', refresh_token_hash = '', previous_refresh_token_hash = '',
+             access_expires_at = NULL, refresh_expires_at = NULL,
+             previous_refresh_expires_at = NULL, revoked_at = now(), updated_at = now()
+         WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(AdminError::storage)?;
+    Ok(owned_device_ids)
+}
+
+fn map_create_user_error(error: sqlx::Error) -> AdminError {
+    if let sqlx::Error::Database(database) = &error
+        && database.is_unique_violation()
+    {
+        return AdminError::EmailTaken;
+    }
+    AdminError::storage(error)
 }
 
 fn admin_user(row: &sqlx::postgres::PgRow) -> Result<AdminUser, AdminError> {

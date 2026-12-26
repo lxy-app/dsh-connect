@@ -726,11 +726,20 @@ async fn list_pairing_codes(State(state): State<AdminDeviceState>, headers: Head
     }
 }
 
-async fn audit_management(service: &AdminService, user: &AdminUser, action: &str, source_ip: &str) {
+pub(crate) async fn audit_management(
+    service: &AdminService,
+    user: &AdminUser,
+    action: &str,
+    source_ip: &str,
+) {
     let _ = service
         .audit(
             action,
-            &format!("user:{}", user.id.as_str()),
+            &if user.id.as_str() == "bootstrap" {
+                "bootstrap".to_owned()
+            } else {
+                format!("user:{}", user.id.as_str())
+            },
             "success",
             None,
             source_ip,
@@ -934,6 +943,18 @@ pub(crate) async fn authenticate_write(
     }
 }
 
+pub(crate) async fn authenticate_owner(
+    service: &AdminService,
+    headers: &HeaderMap,
+) -> Result<AdminUser, Response> {
+    let user = authenticate(service, headers).await?;
+    if user.role == Role::Owner {
+        Ok(user)
+    } else {
+        Err(forbidden())
+    }
+}
+
 fn forbidden() -> Response {
     error_response(
         StatusCode::FORBIDDEN,
@@ -943,7 +964,7 @@ fn forbidden() -> Response {
     )
 }
 
-fn user_json(user: &AdminUser) -> Value {
+pub(crate) fn user_json(user: &AdminUser) -> Value {
     let mut value = json!({
         "id": user.id.as_str(),
         "email": user.email,
@@ -984,7 +1005,7 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     Some(token)
 }
 
-fn admin_error(error: AdminError) -> Response {
+pub(crate) fn admin_error(error: AdminError) -> Response {
     let (status, code, message, retryable) = match error {
         AdminError::Unauthorized => (
             StatusCode::UNAUTHORIZED,
@@ -1008,6 +1029,28 @@ fn admin_error(error: AdminError) -> Response {
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "invalid request",
+            false,
+        ),
+        AdminError::InvalidUserInput(message) => {
+            return error_response(StatusCode::BAD_REQUEST, "invalid_request", &message, false);
+        }
+        AdminError::EmailTaken => (
+            StatusCode::CONFLICT,
+            "conflict",
+            "email is already registered",
+            false,
+        ),
+        AdminError::NotFound => (StatusCode::NOT_FOUND, "not_found", "user not found", false),
+        AdminError::LastActiveOwner => (
+            StatusCode::CONFLICT,
+            "conflict",
+            "the last active owner cannot be removed",
+            false,
+        ),
+        AdminError::OwnerUpdateForbidden => (
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only an owner can update an owner",
             false,
         ),
         AdminError::Internal => (

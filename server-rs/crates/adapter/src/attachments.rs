@@ -121,6 +121,190 @@ impl AttachmentService {
         self.inner.store.recover_fetches(now_utc_millis()).await
     }
 
+    /// Shared fail-closed mobile attachment gate used by both byte download and
+    /// PDF/Office preview: enabled flag, mobile bearer auth, opaque id syntax,
+    /// row lookup by id (never phone-supplied ownership), workspace read grant,
+    /// and sticky/oversize attachment error verdicts.
+    pub(crate) async fn authorize_mobile_attachment(
+        &self,
+        auth: &MobileAuthService,
+        headers: &HeaderMap,
+        attachment_id: &str,
+    ) -> Result<AttachmentRecord, Response> {
+        if !self.inner.enabled {
+            return Err(api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "attachments are disabled",
+                false,
+            ));
+        }
+        let Some(actor) = authenticate(auth, headers).await else {
+            return Err(api_error(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "mobile access token is invalid or expired",
+                false,
+            ));
+        };
+        if !valid_attachment_id(attachment_id, true) {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "invalid attachmentId",
+                false,
+            ));
+        }
+        let record = match self.inner.store.get(attachment_id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                return Err(api_error(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "attachment not found",
+                    false,
+                ));
+            }
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "could not load attachment",
+                    true,
+                ));
+            }
+        };
+        let actor = CommandActor::Mobile(actor.user.id);
+        if !matches!(
+            self.inner
+                .reads
+                .allow_read(&actor, &record.device_id, &record.workspace_id)
+                .await,
+            Ok(true)
+        ) {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "attachment read is not authorized",
+                false,
+            ));
+        }
+        if record.error_code.as_deref() == Some("attachment_too_large") {
+            return Err(api_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "attachment exceeds the configured size limit",
+                false,
+            ));
+        }
+        if record
+            .error_code
+            .as_deref()
+            .is_some_and(non_retryable_attachment_error)
+        {
+            return Err(attachment_failure(
+                &record.state,
+                record.error_code.as_deref().unwrap_or_default(),
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Shared `known → fetching → ready` transition. `Ok(record)` only when ready;
+    /// otherwise returns the pending or failure response without exposing blob bytes.
+    pub(crate) async fn ensure_mobile_attachment_ready(
+        &self,
+        record: AttachmentRecord,
+        pending: fn() -> Response,
+    ) -> Result<AttachmentRecord, Response> {
+        match record.state.as_str() {
+            "ready" => return Ok(record),
+            "fetching" => return Err(pending()),
+            "known" | "failed" | "unavailable" => {}
+            _ => {
+                return Err(attachment_failure(
+                    &record.state,
+                    record.error_code.as_deref().unwrap_or_default(),
+                ));
+            }
+        }
+        if record.bytes > MAX_ATTACHMENT_BYTES as i64 {
+            self.inner
+                .store
+                .fail_fetch(&record.id, "attachment_too_large", now_utc_millis())
+                .await
+                .ok();
+            return Err(api_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "attachment exceeds the configured size limit",
+                false,
+            ));
+        }
+        let permit = match self.inner.fetch_permits.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "internal_error",
+                    "attachment fetch capacity is exhausted",
+                    true,
+                ));
+            }
+        };
+        let won = match self
+            .inner
+            .store
+            .begin_fetch(&record.id, now_utc_millis())
+            .await
+        {
+            Ok(won) => won,
+            Err(_) => {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "could not start attachment fetch",
+                    true,
+                ));
+            }
+        };
+        if won {
+            let attachment_id = record.id.clone();
+            if !self.spawn_fetch(record, permit) {
+                self.inner
+                    .store
+                    .fail_fetch_if_fetching(&attachment_id, "attachment_failed", now_utc_millis())
+                    .await
+                    .ok();
+                return Err(api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "internal_error",
+                    "attachment fetch service is shutting down",
+                    true,
+                ));
+            }
+        }
+        Err(pending())
+    }
+
+    pub(crate) async fn read_blob_bytes(&self, sha256: &str) -> std::io::Result<Vec<u8>> {
+        if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid blob digest",
+            ));
+        }
+        tokio::fs::read(self.inner.directory.join(&sha256[..2]).join(sha256)).await
+    }
+
+    pub(crate) async fn mark_blob_expired(&self, attachment_id: &str) {
+        self.inner
+            .store
+            .fail_fetch(attachment_id, "attachment_expired", now_utc_millis())
+            .await
+            .ok();
+    }
+
     pub async fn learn_transcript(
         &self,
         device_id: &DeviceId,
@@ -528,153 +712,20 @@ async fn download(
     Path(attachment_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if !service.inner.enabled {
-        return api_error(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "attachments are disabled",
-            false,
-        );
-    }
-    let Some(actor) = authenticate(&auth, &headers).await else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "mobile access token is invalid or expired",
-            false,
-        );
-    };
-    if !valid_attachment_id(&attachment_id, true) {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "invalid attachmentId",
-            false,
-        );
-    }
-    let record = match service.inner.store.get(&attachment_id).await {
-        Ok(Some(record)) => record,
-        Ok(None) => {
-            return api_error(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "attachment not found",
-                false,
-            );
-        }
-        Err(_) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "could not load attachment",
-                true,
-            );
-        }
-    };
-    let actor = CommandActor::Mobile(actor.user.id);
-    if !matches!(
-        service
-            .inner
-            .reads
-            .allow_read(&actor, &record.device_id, &record.workspace_id)
-            .await,
-        Ok(true)
-    ) {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "attachment read is not authorized",
-            false,
-        );
-    }
-    if record.error_code.as_deref() == Some("attachment_too_large") {
-        return api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            "attachment exceeds the configured size limit",
-            false,
-        );
-    }
-    if record
-        .error_code
-        .as_deref()
-        .is_some_and(non_retryable_attachment_error)
-    {
-        return attachment_failure(
-            &record.state,
-            record.error_code.as_deref().unwrap_or_default(),
-        );
-    }
-    match record.state.as_str() {
-        "ready" => return serve_blob(service, record).await,
-        "fetching" => return attachment_pending(),
-        "known" | "failed" | "unavailable" => {}
-        _ => {
-            return attachment_failure(
-                &record.state,
-                record.error_code.as_deref().unwrap_or_default(),
-            );
-        }
-    }
-    if record.bytes > MAX_ATTACHMENT_BYTES as i64 {
-        service
-            .inner
-            .store
-            .fail_fetch(&record.id, "attachment_too_large", now_utc_millis())
-            .await
-            .ok();
-        return api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            "attachment exceeds the configured size limit",
-            false,
-        );
-    }
-    let permit = match service.inner.fetch_permits.clone().try_acquire_owned() {
-        Ok(permit) => permit,
-        Err(_) => {
-            return api_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "internal_error",
-                "attachment fetch capacity is exhausted",
-                true,
-            );
-        }
-    };
-    let won = match service
-        .inner
-        .store
-        .begin_fetch(&record.id, now_utc_millis())
+    let record = match service
+        .authorize_mobile_attachment(&auth, &headers, &attachment_id)
         .await
     {
-        Ok(won) => won,
-        Err(_) => {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "could not start attachment fetch",
-                true,
-            );
-        }
+        Ok(record) => record,
+        Err(response) => return response,
     };
-    if won {
-        let attachment_id = record.id.clone();
-        if !service.spawn_fetch(record, permit) {
-            service
-                .inner
-                .store
-                .fail_fetch_if_fetching(&attachment_id, "attachment_failed", now_utc_millis())
-                .await
-                .ok();
-            return api_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "internal_error",
-                "attachment fetch service is shutting down",
-                true,
-            );
-        }
+    match service
+        .ensure_mobile_attachment_ready(record, attachment_pending)
+        .await
+    {
+        Ok(record) => serve_blob(service, record).await,
+        Err(response) => response,
     }
-    attachment_pending()
 }
 
 async fn connector_download(
@@ -1198,7 +1249,7 @@ fn attachment_pending() -> Response {
     response
 }
 
-fn attachment_failure(state: &str, error_code: &str) -> Response {
+pub(crate) fn attachment_failure(state: &str, error_code: &str) -> Response {
     let status = if error_code.is_empty() || error_code == "attachment_expired" {
         StatusCode::NOT_FOUND
     } else {
@@ -1257,7 +1308,12 @@ fn attachment_error(code: &str, message: &str, retryable: bool) -> StoredCommand
     }
 }
 
-fn api_error(status: StatusCode, code: &str, message: &str, retryable: bool) -> Response {
+pub(crate) fn api_error(
+    status: StatusCode,
+    code: &str,
+    message: &str,
+    retryable: bool,
+) -> Response {
     let mut response = (
         status,
         axum::Json(ApiErrorResponse::new(code, message, retryable)),
@@ -1269,7 +1325,7 @@ fn api_error(status: StatusCode, code: &str, message: &str, retryable: bool) -> 
     response
 }
 
-fn json_response(status: StatusCode, value: &impl serde::Serialize) -> Response {
+pub(crate) fn json_response(status: StatusCode, value: &impl serde::Serialize) -> Response {
     let body = serde_json::to_vec(value).expect("JSON");
     let mut response = (status, body).into_response();
     response

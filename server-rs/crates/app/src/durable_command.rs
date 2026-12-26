@@ -34,7 +34,15 @@ pub struct CommandRequest {
     pub identity: CommandIdentity,
     pub params: Vec<u8>,
     pub timeout: Duration,
+    pub authorization: Option<Arc<dyn CommandAuthorization>>,
     pub submission_fence: Option<Arc<dyn SubmissionFence>>,
+}
+
+#[async_trait]
+pub trait CommandAuthorization: Send + Sync {
+    /// Runs after any durable replay lookup and before transport selection.
+    /// Failures are persisted as the first terminal outcome, just like Go.
+    async fn authorize(&self) -> Result<(), StoredCommandError>;
 }
 
 impl fmt::Debug for CommandRequest {
@@ -298,6 +306,11 @@ impl Inner {
             CommandActor::Bootstrap => None,
             CommandActor::Mobile(user_id) => Some(user_id),
         };
+        if let Some(authorization) = &request.authorization
+            && let Err(error) = authorization.authorize().await
+        {
+            return self.finish_result(request, Err(error)).await;
+        }
         let envelope = CommandEnvelope {
             wire_request_id: mobile_wire_request_id(actor, &request.key.request_id),
             method: request.identity.method.into(),
@@ -325,6 +338,14 @@ impl Inner {
             }
             Err(failure) => Err(failure.error),
         };
+        self.finish_result(request, result).await
+    }
+
+    async fn finish_result(
+        &self,
+        request: &CommandRequest,
+        result: Result<Vec<u8>, StoredCommandError>,
+    ) -> (Arc<CommandResult>, FlightExit) {
         let now = now_utc_millis();
         let outcome = match &result {
             Ok(result) => StoredOutcome::Success(result.clone()),

@@ -482,8 +482,8 @@ mod tests {
     use dsh_connect_app::{
         AdminDevice, AdminError, AdminService, AdminStore, AdminUser, ApprovalPolicy, AuditEntry,
         AuditOverview, AuditPage, AuditQuery, CommandEnvelope, CommandFailure, CommandTransport,
-        CommandTransportProvider, DeviceIdentity, DeviceStore, DeviceStoreError,
-        StoredCommandError, Submission, Workspace,
+        CommandTransportProvider, CreateUserInput, DeviceIdentity, DeviceStore, DeviceStoreError,
+        StoredCommandError, Submission, UpdateUserInput, UserUpdateOutcome, Workspace,
     };
     use dsh_connect_domain::{DeviceId, Role, UserId, WorkspaceId};
     use http_body_util::BodyExt;
@@ -859,6 +859,27 @@ mod tests {
             _: Option<bool>,
             _: Option<i32>,
         ) -> Result<ApprovalPolicy, AdminError> {
+            unimplemented!()
+        }
+
+        async fn create_user(
+            &self,
+            _: &UserId,
+            _: CreateUserInput,
+        ) -> Result<AdminUser, AdminError> {
+            unimplemented!()
+        }
+
+        async fn update_user(
+            &self,
+            _: &UserId,
+            _: UpdateUserInput,
+            _: bool,
+        ) -> Result<UserUpdateOutcome, AdminError> {
+            unimplemented!()
+        }
+
+        async fn delete_user(&self, _: &UserId) -> Result<Vec<DeviceId>, AdminError> {
             unimplemented!()
         }
     }
