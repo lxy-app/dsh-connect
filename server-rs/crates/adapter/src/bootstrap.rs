@@ -95,7 +95,7 @@ async fn list_devices(State(state): State<BootstrapDeviceState>, headers: Header
     }
 }
 
-fn bootstrap_device_json(device: &AdminDevice) -> Value {
+pub(crate) fn bootstrap_device_json(device: &AdminDevice) -> Value {
     let mut value = json!({
         "deviceId": device.device_id.as_str(),
         "deviceName": device.device_name,

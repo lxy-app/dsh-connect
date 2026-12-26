@@ -17,9 +17,61 @@ use crate::{
 };
 
 use super::{
-    PromptAccessError, PromptAuthorizer, PromptService, SessionModelSelectParams,
-    SessionQueueUpdateParams, encode_params,
+    PromptAccessError, PromptAuthorizer, PromptService, SessionCreateParams,
+    SessionModelSelectParams, SessionQueueUpdateParams, encode_params,
 };
+
+#[test]
+fn session_create_params_match_go_golden_and_preserve_explicit_preset() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../protocol/fixtures/v1/server_compat.json"
+    ))
+    .expect("fixture");
+    let case = fixture["requestHash"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|case| case["name"] == "session create")
+        .expect("session create");
+    let omitted = encode_params(&SessionCreateParams {
+        agent_preset: None,
+        workspace_id: "ws_1".to_owned(),
+    })
+    .expect("omitted params");
+    assert_eq!(
+        String::from_utf8(omitted.clone()).expect("UTF-8"),
+        case["paramsJson"]
+    );
+    assert_eq!(
+        request_hash(
+            DurableMethod::SessionCreate,
+            &DeviceId::new("dev_alice").expect("device"),
+            &omitted,
+        ),
+        case["sha256"]
+    );
+    let explicit = encode_params(&SessionCreateParams {
+        agent_preset: Some("standard".to_owned()),
+        workspace_id: "ws_1".to_owned(),
+    })
+    .expect("explicit params");
+    assert_eq!(
+        String::from_utf8(explicit.clone()).expect("UTF-8"),
+        r#"{"agentPreset":"standard","workspaceId":"ws_1"}"#
+    );
+    assert_ne!(
+        request_hash(
+            DurableMethod::SessionCreate,
+            &DeviceId::new("dev_alice").expect("device"),
+            &explicit,
+        ),
+        request_hash(
+            DurableMethod::SessionCreate,
+            &DeviceId::new("dev_alice").expect("device"),
+            &omitted,
+        )
+    );
+}
 
 #[test]
 fn model_select_params_match_go_golden() {

@@ -1,5 +1,19 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractionAudienceParams {
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InteractionAudienceResponse {
+    pub watching: bool,
+    #[serde(rename = "ttlMs", skip_serializing_if = "Option::is_none")]
+    pub ttl_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct InteractionQuestionOption {
     pub label: String,

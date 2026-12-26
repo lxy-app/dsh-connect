@@ -19,14 +19,16 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
     AdminDevice, CommandActor, CommandEnvelope, CommandServiceError, CommandTransport, DeviceStore,
     EventAuthorizer, MobileAuthService, ModelSelection, PromptError, PromptMode, PromptRequest,
-    PromptRequestIdStore, PromptService, StoredCommandError, Workspace, mobile_wire_request_id,
+    PromptRequestIdStore, PromptService, SessionCreateRequest, StoredCommandError, Workspace,
+    mobile_wire_request_id,
 };
 use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, Scope, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
     ApiError, ApiErrorResponse, ConnectorTranscript, MobileGeneratedExpertListResponse,
     MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
-    MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest, MobileSessionExpertResponse,
-    MobileTranscriptResponse, ModelSelection as ProtocolModelSelection, SessionExpertGetParams,
+    MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest, MobileSessionCreateRequest,
+    MobileSessionExpertResponse, MobileTranscriptResponse,
+    ModelSelection as ProtocolModelSelection, SessionCreateResult, SessionExpertGetParams,
     SessionListParams, SessionModelCatalogParams, SessionQueueListParams, SessionTranscriptParams,
 };
 use futures_util::StreamExt;
@@ -139,7 +141,10 @@ impl MobileSessionService {
         Router::new()
             .route("/v1/mobile/access", get(mobile_access))
             .route("/v1/mobile/devices", get(mobile_devices))
-            .route("/v1/mobile/sessions", get(list_sessions))
+            .route(
+                "/v1/mobile/sessions",
+                get(list_sessions).post(create_session),
+            )
             .route(
                 "/v1/mobile/sessions/{sessionId}/messages",
                 get(read_transcript),
@@ -1094,6 +1099,119 @@ fn transcript_limit(raw: Option<&String>) -> Result<u32, Response> {
         })
 }
 
+async fn create_session(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let request: MobileSessionCreateRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "invalid JSON request body",
+                false,
+            );
+        }
+    };
+    let (Ok(request_id), Ok(device_id), Ok(workspace_id)) = (
+        RequestId::new(request.request_id),
+        DeviceId::new(request.device_id),
+        WorkspaceId::new(request.workspace_id),
+    ) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "requestId, deviceId and workspaceId are required",
+            false,
+        );
+    };
+    let agent_preset = match request.agent_preset {
+        Some(raw) => match serde_json::from_str::<String>(raw.get()) {
+            Ok(preset) if matches!(preset.as_str(), "standard" | "cordis") => Some(preset),
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "agentPreset must be standard or cordis",
+                    false,
+                );
+            }
+        },
+        None => None,
+    };
+    let timeout = Duration::from_millis(
+        request
+            .timeout_ms
+            .filter(|timeout| *timeout > 0)
+            .unwrap_or(15_000),
+    );
+    let outcome = match service
+        .prompts
+        .create_session(SessionCreateRequest {
+            actor,
+            request_id,
+            device_id,
+            workspace_id: workspace_id.clone(),
+            agent_preset: agent_preset.clone(),
+            timeout,
+        })
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(PromptError::Command(CommandServiceError::Overloaded)) => {
+            return error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "too many commands are in flight",
+                true,
+            );
+        }
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "session creation failed",
+                true,
+            );
+        }
+    };
+    let result = match outcome.as_ref() {
+        Ok(result) => result,
+        Err(error) => return command_error_response(error.clone()),
+    };
+    let created: SessionCreateResult = match serde_json::from_slice(result) {
+        Ok(created) => created,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "desktop returned an invalid session creation result",
+                false,
+            );
+        }
+    };
+    if SessionId::new(created.session_id.clone()).is_err()
+        || created.workspace_id != workspace_id.as_str()
+        || agent_preset
+            .as_ref()
+            .is_some_and(|preset| created.agent_preset != *preset)
+    {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "desktop returned an invalid session creation result",
+            false,
+        );
+    }
+    json_response(StatusCode::CREATED, created)
+}
+
 async fn list_sessions(
     State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
     headers: HeaderMap,
@@ -1330,9 +1448,15 @@ async fn read_transcript(
             }
         }
     }
-    for message in &mut transcript.messages {
-        service.attachments.project(&mut message.attachments).await;
-    }
+    service
+        .attachments
+        .learn_transcript(
+            &device_id,
+            &workspace_id,
+            &session_id,
+            &mut transcript.messages,
+        )
+        .await;
     json_response(
         StatusCode::OK,
         MobileTranscriptResponse::new(

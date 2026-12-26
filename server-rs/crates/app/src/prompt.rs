@@ -40,6 +40,25 @@ pub struct PromptRequest {
     pub expert: Option<GeneratedExpertRef>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionCreateRequest {
+    pub actor: CommandActor,
+    pub request_id: RequestId,
+    pub device_id: DeviceId,
+    pub workspace_id: WorkspaceId,
+    pub agent_preset: Option<String>,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone)]
+struct AuthorizedRequest {
+    actor: CommandActor,
+    request_id: RequestId,
+    device_id: DeviceId,
+    workspace_id: WorkspaceId,
+    timeout: Duration,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSelection {
     pub provider: String,
@@ -83,6 +102,47 @@ impl PromptService {
         PromptRevocationGate {
             gate: self.gate.clone(),
         }
+    }
+
+    pub async fn create_session(
+        &self,
+        request: SessionCreateRequest,
+    ) -> Result<Arc<CommandResult>, PromptError> {
+        if request.timeout.is_zero() || request.timeout > Duration::from_secs(120) {
+            return Ok(command_error(
+                "invalid_request",
+                "timeoutMs must be between 1 and 120000",
+                false,
+            ));
+        }
+        if request
+            .agent_preset
+            .as_deref()
+            .is_some_and(|preset| !matches!(preset, "standard" | "cordis"))
+        {
+            return Ok(command_error(
+                "invalid_request",
+                "agentPreset must be standard or cordis",
+                false,
+            ));
+        }
+        let params = SessionCreateParams {
+            agent_preset: request.agent_preset.clone(),
+            workspace_id: request.workspace_id.as_str().to_owned(),
+        };
+        let request = AuthorizedRequest {
+            actor: request.actor,
+            request_id: request.request_id,
+            device_id: request.device_id,
+            workspace_id: request.workspace_id,
+            timeout: request.timeout,
+        };
+        self.execute_authorized(
+            request,
+            DurableMethod::SessionCreate,
+            encode_params(&params)?,
+        )
+        .await
     }
 
     pub async fn execute(&self, request: PromptRequest) -> Result<Arc<CommandResult>, PromptError> {
@@ -234,6 +294,26 @@ impl PromptService {
     async fn execute_durable(
         &self,
         request: PromptRequest,
+        method: DurableMethod,
+        params: Vec<u8>,
+    ) -> Result<Arc<CommandResult>, PromptError> {
+        self.execute_authorized(
+            AuthorizedRequest {
+                actor: request.actor,
+                request_id: request.request_id,
+                device_id: request.device_id,
+                workspace_id: request.workspace_id,
+                timeout: request.timeout,
+            },
+            method,
+            params,
+        )
+        .await
+    }
+
+    async fn execute_authorized(
+        &self,
+        request: AuthorizedRequest,
         method: DurableMethod,
         params: Vec<u8>,
     ) -> Result<Arc<CommandResult>, PromptError> {
@@ -432,6 +512,14 @@ struct ContentPart<'a> {
     name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mime: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct SessionCreateParams {
+    #[serde(rename = "agentPreset", skip_serializing_if = "Option::is_none")]
+    agent_preset: Option<String>,
+    #[serde(rename = "workspaceId")]
+    workspace_id: String,
 }
 
 #[derive(Serialize)]

@@ -59,9 +59,14 @@ async fn admin_mobile_device_page_lists_users_and_revokes_credentials() {
     );
     let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
     let revocation_gate = PromptRevocationGate::new();
-    let interactions =
-        InteractionService::new(commands, access, desktop_devices, revocation_gate.clone());
     let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
+    let interactions = InteractionService::new(
+        commands,
+        access,
+        desktop_devices,
+        mobile_store.clone(),
+        revocation_gate.clone(),
+    );
     let mobile_auth = MobileAuthService::new(mobile_store.clone());
     let events = RevocationRegistry::new();
     let mobile_revoker = Arc::new(PgMobileSessionRevoker::new(

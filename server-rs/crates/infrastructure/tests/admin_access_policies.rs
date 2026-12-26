@@ -14,7 +14,8 @@ use dsh_connect_app::{
 use dsh_connect_domain::{DeviceId, MobileDeviceId, Scope, UserId, WorkspaceId};
 use dsh_connect_infrastructure::{
     access_policy::PgAccessPolicyStore, admin::PgAdminStore, devices::PgDeviceStore,
-    idempotency::PgIdempotencyStore, pairing::PgPairingStore, prompt::PgPromptAuthorizer,
+    idempotency::PgIdempotencyStore, mobile_auth::PgMobileAuthStore, pairing::PgPairingStore,
+    prompt::PgPromptAuthorizer,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -65,8 +66,14 @@ async fn admin_access_policies_support_the_policy_editor_and_revoke_streams() {
     );
     let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
     let revocation_gate = PromptRevocationGate::new();
-    let interactions =
-        InteractionService::new(commands, access, devices.clone(), revocation_gate.clone());
+    let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
+    let interactions = InteractionService::new(
+        commands,
+        access,
+        devices.clone(),
+        mobile_store,
+        revocation_gate.clone(),
+    );
     let events = RevocationRegistry::new();
     let revoker = ConnectorDeviceRevoker::new(
         devices.clone(),

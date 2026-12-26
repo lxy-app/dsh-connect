@@ -54,9 +54,15 @@ async fn admin_device_and_pairing_lifecycle_matches_the_web_contract() {
     );
     let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
     let revocation_gate = PromptRevocationGate::new();
-    let interactions =
-        InteractionService::new(commands, access, devices.clone(), revocation_gate.clone());
-    let mobile_auth = MobileAuthService::new(Arc::new(PgMobileAuthStore::new(database.clone())));
+    let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
+    let interactions = InteractionService::new(
+        commands,
+        access,
+        devices.clone(),
+        mobile_store.clone(),
+        revocation_gate.clone(),
+    );
+    let mobile_auth = MobileAuthService::new(mobile_store);
     let events = RevocationRegistry::new();
     let revoker = ConnectorDeviceRevoker::new(devices.clone(), hub, events, revocation_gate);
     let pairing = PairingService::new(Arc::new(PgPairingStore::new(database.clone())));

@@ -2,11 +2,12 @@ use std::error::Error;
 
 use async_trait::async_trait;
 use dsh_connect_app::{
-    CommandActor, EventAuthorizer, PromptAccessError, PromptAuthorizer, PromptRevocationGate,
-    RevocationRegistry, SpeechAuthorizer,
+    AdminDevice, CommandActor, DesktopGrantError, DesktopGrantStore, EventAuthorizer,
+    PromptAccessError, PromptAuthorizer, PromptRevocationGate, RevocationRegistry,
+    SpeechAuthorizer, Workspace,
 };
 use dsh_connect_domain::{DeviceId, Scope, WorkspaceId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
 
@@ -487,6 +488,78 @@ impl PgPromptRevoker {
             .map_err(PromptRevocationError::storage)?;
         self.events.close_desktop(device_id);
         Ok(true)
+    }
+}
+
+#[async_trait]
+impl DesktopGrantStore for PgPromptRevoker {
+    async fn update_grants(
+        &self,
+        device_id: &DeviceId,
+        workspaces: &[Workspace],
+        scopes: &[Scope],
+        now: OffsetDateTime,
+    ) -> Result<AdminDevice, DesktopGrantError> {
+        let _guard = self.gate.lock_revocation().await;
+        let mut tx = self
+            .database
+            .pool()
+            .begin()
+            .await
+            .map_err(DesktopGrantError::storage)?;
+        let status =
+            sqlx::query_scalar::<_, String>("SELECT status FROM devices WHERE id = $1 FOR UPDATE")
+                .bind(device_id.as_str())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(DesktopGrantError::storage)?;
+        let Some(status) = status else {
+            return Err(DesktopGrantError::NotFound);
+        };
+        if status == "revoked" || status == "waiting_desktop_authorization" {
+            return Err(DesktopGrantError::Forbidden);
+        }
+        let workspaces: Vec<StoredWorkspace> =
+            workspaces.iter().map(StoredWorkspace::from).collect();
+        let scopes: Vec<&str> = scopes.iter().map(|scope| scope.as_str()).collect();
+        let row = sqlx::query(
+            "UPDATE devices SET workspaces = $2::jsonb, scopes = $3::jsonb, updated_at = $4
+             WHERE id = $1
+             RETURNING id, device_name, fingerprint, connector_version, owner_user_id, status,
+                       workspaces::text, scopes::text, device_token_hash, created_at, updated_at,
+                       last_seen_at",
+        )
+        .bind(device_id.as_str())
+        .bind(serde_json::to_string(&workspaces).map_err(DesktopGrantError::storage)?)
+        .bind(serde_json::to_string(&scopes).map_err(DesktopGrantError::storage)?)
+        .bind(now)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(DesktopGrantError::storage)?;
+        let device = crate::devices::admin_device(row).map_err(DesktopGrantError::storage)?;
+        tx.commit().await.map_err(DesktopGrantError::storage)?;
+        self.events.close_desktop(device_id);
+        Ok(device)
+    }
+}
+
+#[derive(Serialize)]
+struct StoredWorkspace<'a> {
+    id: &'a str,
+    name: &'a str,
+    path: &'a str,
+    #[serde(rename = "mobileVisible", skip_serializing_if = "Option::is_none")]
+    mobile_visible: Option<bool>,
+}
+
+impl<'a> From<&'a Workspace> for StoredWorkspace<'a> {
+    fn from(workspace: &'a Workspace) -> Self {
+        Self {
+            id: workspace.id.as_str(),
+            name: &workspace.name,
+            path: &workspace.path,
+            mobile_visible: workspace.mobile_visible,
+        }
     }
 }
 

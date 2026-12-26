@@ -12,6 +12,18 @@ pub struct ConnectorHeader {
     pub request_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorRequestFrame {
+    pub v: u32,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub method: String,
+    pub params: Option<Box<RawValue>>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CommandFrame {
     pub v: u32,
@@ -38,7 +50,7 @@ impl CommandFrame {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConnectorResultFrame {
     pub v: u32,
     #[serde(rename = "type")]
@@ -48,7 +60,18 @@ pub struct ConnectorResultFrame {
     pub result: Box<RawValue>,
 }
 
-#[derive(Debug, Deserialize)]
+impl ConnectorResultFrame {
+    pub fn new(request_id: String, result: Box<RawValue>) -> Self {
+        Self {
+            v: VERSION_V1,
+            kind: "result".to_owned(),
+            request_id,
+            result,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConnectorErrorFrame {
     pub v: u32,
     #[serde(rename = "type")]
@@ -58,10 +81,11 @@ pub struct ConnectorErrorFrame {
     pub error: ConnectorError,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ConnectorError {
     pub code: String,
     pub message: String,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Box<RawValue>>,
 }

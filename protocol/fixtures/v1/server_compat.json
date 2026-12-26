@@ -189,6 +189,14 @@
         "ownerId": "0123456789abcdef"
       },
       "json": "{\"maxFrames\":1,\"ownerId\":\"0123456789abcdef\",\"playbackId\":\"tts_1\",\"workspaceId\":\"ws_1\"}"
+    },
+    {
+      "name": "interaction audience preserves numeric ttlMs",
+      "value": {
+        "watching": true,
+        "ttlMs": 600000
+      },
+      "json": "{\"ttlMs\":600000,\"watching\":true}"
     }
   ]
 }

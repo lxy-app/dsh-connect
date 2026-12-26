@@ -209,7 +209,7 @@ struct DeviceWorkspace {
     name: String,
 }
 
-fn admin_device(row: sqlx::postgres::PgRow) -> Result<AdminDevice, DeviceStoreError> {
+pub(crate) fn admin_device(row: sqlx::postgres::PgRow) -> Result<AdminDevice, DeviceStoreError> {
     use sqlx::Row;
 
     let workspaces = serde_json::from_str::<Vec<StoredWorkspace>>(&row.get::<String, _>(6))

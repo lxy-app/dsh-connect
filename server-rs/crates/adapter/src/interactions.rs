@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicI64, Ordering},
@@ -19,14 +19,16 @@ use axum::{
 use dsh_connect_app::{
     CommandActor, CommandIdentity, CommandRequest, CommandResult, DeviceStore,
     DurableCommandService, EventAuthorizer, IdempotencyKey, MobileActor, MobileAuthService,
-    PromptRevocationGate, StoredCommandError, SubmissionFence, SubmissionPermit, request_hash,
+    MobileAuthStore, PromptRevocationGate, StoredCommandError, SubmissionFence, SubmissionPermit,
+    request_hash,
 };
 use dsh_connect_domain::{
     DeviceId, DurableMethod, MobileDeviceId, RequestId, SessionId, WorkspaceId,
 };
 use dsh_connect_protocol::{
-    ApiErrorResponse, InteractionRequestData, InteractionResolvedData, InteractionRespondParams,
-    MobileInteraction, MobileInteractionDecisionRequest, MobileInteractionListResponse,
+    ApiErrorResponse, InteractionAudienceResponse, InteractionRequestData, InteractionResolvedData,
+    InteractionRespondParams, MobileInteraction, MobileInteractionDecisionRequest,
+    MobileInteractionListResponse,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -43,6 +45,7 @@ struct Inner {
     commands: DurableCommandService,
     authorizer: Arc<dyn EventAuthorizer>,
     catalog: Arc<dyn DeviceStore>,
+    mobile: Arc<dyn MobileAuthStore>,
     gate: PromptRevocationGate,
     tasks: tokio_util::task::TaskTracker,
     enabled: AtomicBool,
@@ -54,6 +57,7 @@ impl InteractionService {
         commands: DurableCommandService,
         authorizer: Arc<dyn EventAuthorizer>,
         catalog: Arc<dyn DeviceStore>,
+        mobile: Arc<dyn MobileAuthStore>,
         gate: PromptRevocationGate,
     ) -> Self {
         Self {
@@ -63,6 +67,7 @@ impl InteractionService {
                 commands,
                 authorizer,
                 catalog,
+                mobile,
                 gate,
                 tasks: tokio_util::task::TaskTracker::new(),
                 enabled: AtomicBool::new(true),
@@ -147,6 +152,75 @@ impl InteractionService {
 
     pub fn pending_count(&self) -> usize {
         self.inner.list().len()
+    }
+
+    pub async fn audience(
+        &self,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+    ) -> Result<InteractionAudienceResponse, StoredCommandError> {
+        if !self.inner.enabled.load(Ordering::SeqCst) {
+            return Ok(InteractionAudienceResponse {
+                watching: false,
+                ttl_ms: None,
+            });
+        }
+        let desktop_allowed = self
+            .inner
+            .authorizer
+            .allow_approve(&CommandActor::Bootstrap, device_id, workspace_id)
+            .await
+            .map_err(|_| {
+                interaction_error(
+                    "internal_error",
+                    "could not authorize desktop interaction audience",
+                    true,
+                )
+            })?;
+        if !desktop_allowed {
+            return Ok(InteractionAudienceResponse {
+                watching: false,
+                ttl_ms: None,
+            });
+        }
+        let mobile_devices = self.inner.mobile.list_devices().await.map_err(|_| {
+            interaction_error(
+                "internal_error",
+                "could not load mobile interaction audience",
+                true,
+            )
+        })?;
+        let mut checked_users = HashSet::new();
+        let mut watching = false;
+        for mobile in mobile_devices {
+            if mobile.status != "active" || !checked_users.insert(mobile.user_id.clone()) {
+                continue;
+            }
+            let allowed = self
+                .inner
+                .authorizer
+                .allow_approve(
+                    &CommandActor::Mobile(mobile.user_id),
+                    device_id,
+                    workspace_id,
+                )
+                .await
+                .map_err(|_| {
+                    interaction_error(
+                        "internal_error",
+                        "could not authorize mobile interaction audience",
+                        true,
+                    )
+                })?;
+            if allowed {
+                watching = true;
+                break;
+            }
+        }
+        Ok(InteractionAudienceResponse {
+            watching,
+            ttl_ms: Some(self.inner.ttl_seconds.load(Ordering::SeqCst) * 1000),
+        })
     }
 
     #[doc(hidden)]

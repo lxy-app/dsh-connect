@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Json, Response},
     routing::get,
 };
-use dsh_connect_app::{DeviceStore, PairingService, device_token_hash};
+use dsh_connect_app::{DesktopGrantService, DeviceStore, PairingService, device_token_hash};
 use dsh_connect_protocol::{ApiError, ApiErrorResponse, EventErrorFrame, PairComplete};
 use time::OffsetDateTime;
 
@@ -31,6 +31,7 @@ struct ConnectorState {
     events: EventHub,
     pairing: Option<PairingService>,
     interactions: Option<InteractionService>,
+    grants: Option<DesktopGrantService>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -66,6 +67,7 @@ pub fn connector_router_with_events(
         events,
         None,
         None,
+        None,
     )
 }
 
@@ -85,6 +87,7 @@ pub fn connector_router_with_pairing(
         events,
         Some(pairing),
         None,
+        None,
     )
 }
 
@@ -94,6 +97,7 @@ pub fn connector_router_with_interactions(
     events: EventHub,
     pairing: PairingService,
     interactions: InteractionService,
+    grants: DesktopGrantService,
 ) -> Router {
     connector_router_with_config_and_events_and_pairing(
         store,
@@ -105,6 +109,7 @@ pub fn connector_router_with_interactions(
         events,
         Some(pairing),
         Some(interactions),
+        Some(grants),
     )
 }
 
@@ -120,6 +125,7 @@ pub(crate) fn connector_router_with_config(
         EventHub::new(),
         None,
         None,
+        None,
     )
 }
 
@@ -130,6 +136,7 @@ fn connector_router_with_config_and_events_and_pairing(
     events: EventHub,
     pairing: Option<PairingService>,
     interactions: Option<InteractionService>,
+    grants: Option<DesktopGrantService>,
 ) -> Router {
     Router::new()
         .route("/v1/connector/ws", get(connector_ws))
@@ -140,6 +147,7 @@ fn connector_router_with_config_and_events_and_pairing(
             events,
             pairing,
             interactions,
+            grants,
         })
 }
 
@@ -155,6 +163,7 @@ async fn connector_ws(
             let config = state.config;
             let events = state.events;
             let interactions = state.interactions;
+            let grants = state.grants;
             return websocket
                 .max_message_size(config.read_limit)
                 .max_frame_size(config.read_limit)
@@ -171,6 +180,7 @@ async fn connector_ws(
                             device_id.clone(),
                             events.clone(),
                             interactions.clone(),
+                            grants.clone().expect("grant service with interactions"),
                         ),
                         None => ConnectorTransport::new_with_event_hub(
                             socket,
@@ -268,6 +278,7 @@ async fn connector_ws(
     let config = state.config;
     let events = state.events;
     let interactions = state.interactions;
+    let grants = state.grants;
     websocket
         .max_message_size(config.read_limit)
         .max_frame_size(config.read_limit)
@@ -280,6 +291,7 @@ async fn connector_ws(
                     device_id.clone(),
                     events.clone(),
                     interactions.clone(),
+                    grants.clone().expect("grant service with interactions"),
                 ),
                 None => ConnectorTransport::new_with_event_hub(
                     socket,

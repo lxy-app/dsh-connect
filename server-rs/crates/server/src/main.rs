@@ -18,8 +18,9 @@ use dsh_connect_adapter::{
     speech::SpeechService,
 };
 use dsh_connect_app::{
-    AccessPolicyService, AdminService, CommandTransportProvider, DurableCommandService,
-    HealthService, MobileAuthService, PairingService, PromptService, RevocationRegistry,
+    AccessPolicyService, AdminService, CommandTransportProvider, DesktopGrantService,
+    DurableCommandService, HealthService, MobileAuthService, PairingService, PromptService,
+    RevocationRegistry,
 };
 use dsh_connect_infrastructure::{
     access_policy::PgAccessPolicyStore,
@@ -31,7 +32,7 @@ use dsh_connect_infrastructure::{
     mobile_auth::{PgMobileAuthStore, PgMobileSessionRevoker},
     pairing::PgPairingStore,
     postgres::PgDatabase,
-    prompt::PgPromptAuthorizer,
+    prompt::{PgPromptAuthorizer, PgPromptRevoker},
     runtime::TaskSupervisor,
     telemetry::init_tracing,
 };
@@ -116,6 +117,7 @@ async fn main() -> anyhow::Result<()> {
 struct ApiRuntime {
     database: PgDatabase,
     hub: ConnectorHub,
+    attachments: AttachmentService,
     prompts: PromptService,
     follow: FollowService,
     interactions: InteractionService,
@@ -124,6 +126,12 @@ struct ApiRuntime {
 }
 
 async fn shutdown_components(runtime: &ApiRuntime) {
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.attachments.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("attachment fetch shutdown exceeded 10 seconds");
+    }
     if tokio::time::timeout(SHUTDOWN_TIMEOUT, runtime.follow.shutdown())
         .await
         .is_err()
@@ -200,10 +208,13 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
     let commands = DurableCommandService::with_provider(idempotency.clone(), transports.clone());
     let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
     let prompts = PromptService::new(commands.clone(), access.clone());
+    let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
+    let auth = MobileAuthService::new(mobile_store.clone());
     let interactions = InteractionService::new(
         commands,
         access.clone(),
         device_store.clone(),
+        mobile_store.clone(),
         prompts.revocation_gate(),
     );
     if let Some(policy) = admin.approval_policy().await? {
@@ -212,6 +223,11 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             .await;
     }
     let events = RevocationRegistry::new();
+    let grants = DesktopGrantService::new(Arc::new(PgPromptRevoker::new(
+        database.clone(),
+        prompts.revocation_gate(),
+        events.clone(),
+    )));
     let speech = SpeechService::new(
         transports.clone(),
         access.clone(),
@@ -237,9 +253,12 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         access.clone(),
         access.clone(),
         device_store.clone(),
+        transports.clone(),
+        follow.event_hub(),
         config.attachment_dir().to_path_buf(),
         config.attachments_mode(),
     );
+    attachments.recover_fetches().await?;
     let sessions = MobileSessionService::new(
         hub.clone(),
         device_store.clone(),
@@ -249,13 +268,11 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         idempotency,
     );
     let pairing = PairingService::new(Arc::new(PgPairingStore::new(database.clone())));
-    let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
     let revoker = Arc::new(PgMobileSessionRevoker::new(
         mobile_store.as_ref().clone(),
         prompts.revocation_gate(),
         events.clone(),
     ));
-    let auth = MobileAuthService::new(mobile_store);
     let router = health
         .merge(bootstrap_device_router(
             device_store.clone(),
@@ -276,6 +293,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             follow.event_hub(),
             pairing.clone(),
             interactions.clone(),
+            grants,
         ))
         .merge(follow.router(auth.clone()))
         .merge(interactions.router(auth.clone()))
@@ -306,7 +324,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
             auth,
             prompts.clone(),
             revoker,
-            attachments,
+            attachments.clone(),
         ));
     let router = router.layer(axum::middleware::from_fn_with_state(
         admin.clone(),
@@ -317,6 +335,7 @@ async fn build_runtime(config: &AppConfig) -> anyhow::Result<(axum::Router, Opti
         Some(ApiRuntime {
             database,
             hub,
+            attachments,
             prompts,
             follow,
             interactions,

@@ -3,6 +3,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use dsh_connect_adapter::{
     attachments::AttachmentService,
     connector::{ConnectorHub, connector_router},
+    event_hub::EventHub,
     mobile::mobile_router_with_revoker,
     sessions::MobileSessionService,
 };
@@ -49,7 +50,7 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
     let idempotency = Arc::new(PgIdempotencyStore::new(database.clone()));
     let transports: Arc<dyn CommandTransportProvider> = Arc::new(hub.clone());
     let prompts = PromptService::new(
-        DurableCommandService::with_provider(idempotency.clone(), transports),
+        DurableCommandService::with_provider(idempotency.clone(), transports.clone()),
         access.clone(),
     );
     let revoker =
@@ -59,6 +60,8 @@ async fn mobile_login_http_prompt_refresh_and_logout_form_a_real_closed_loop() {
         access.clone(),
         access.clone(),
         devices.clone(),
+        transports,
+        EventHub::new(),
         PathBuf::from("/unused-mobile-http-attachments"),
         "off",
     );

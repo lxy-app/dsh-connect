@@ -21,6 +21,40 @@ pub struct MobileRefreshRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct MobileSessionCreateRequest {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    #[serde(rename = "deviceId")]
+    pub device_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(
+        rename = "agentPreset",
+        default,
+        deserialize_with = "deserialize_agent_preset"
+    )]
+    pub agent_preset: Option<Box<serde_json::value::RawValue>>,
+    #[serde(rename = "timeoutMs")]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SessionCreateResult {
+    #[serde(rename = "sessionId", default, deserialize_with = "null_default")]
+    pub session_id: String,
+    #[serde(rename = "workspaceId", default, deserialize_with = "null_default")]
+    pub workspace_id: String,
+    #[serde(
+        rename = "agentPreset",
+        default,
+        deserialize_with = "null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub agent_preset: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MobilePromptRequest {
     #[serde(rename = "requestId")]
     pub request_id: String,
@@ -172,4 +206,15 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_agent_preset<'de, D>(
+    deserializer: D,
+) -> Result<Option<Box<serde_json::value::RawValue>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Box::<serde_json::value::RawValue>::deserialize(
+        deserializer,
+    )?))
 }

@@ -190,7 +190,10 @@ impl PairingService {
     }
 }
 
-fn validate_grants(workspaces: &[Workspace], scopes: &[Scope]) -> Result<(), PairingError> {
+pub(crate) fn validate_grants(
+    workspaces: &[Workspace],
+    scopes: &[Scope],
+) -> Result<(), PairingError> {
     if workspaces.is_empty() || scopes.is_empty() {
         return Err(PairingError::InvalidGrants);
     }

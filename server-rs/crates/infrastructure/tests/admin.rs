@@ -45,13 +45,15 @@ async fn owner_admin_settings_and_audit_form_a_closed_loop() {
         transports,
     );
     let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
+    let mobile_store = Arc::new(PgMobileAuthStore::new(database.clone()));
     let interactions = InteractionService::new(
         commands,
         access,
         device_store,
+        mobile_store.clone(),
         dsh_connect_app::PromptRevocationGate::new(),
     );
-    let mobile_auth = MobileAuthService::new(Arc::new(PgMobileAuthStore::new(database.clone())));
+    let mobile_auth = MobileAuthService::new(mobile_store);
     let app = admin_router(admin.clone(), interactions.clone())
         .merge(interactions.router(mobile_auth.clone()))
         .layer(axum::middleware::from_fn_with_state(

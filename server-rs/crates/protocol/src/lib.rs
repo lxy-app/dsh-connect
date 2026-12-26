@@ -16,7 +16,8 @@ mod transcript;
 
 pub use attachment::{MobileAttachment, MobileAttachmentUploadResult, MobilePromptAttachment};
 pub use connector::{
-    CommandFrame, ConnectorError, ConnectorErrorFrame, ConnectorHeader, ConnectorResultFrame,
+    CommandFrame, ConnectorError, ConnectorErrorFrame, ConnectorHeader, ConnectorRequestFrame,
+    ConnectorResultFrame,
 };
 pub use events::{
     EventErrorFrame, EventFrame, FollowResultFrame, SessionFollowParams, SessionListParams,
@@ -28,21 +29,24 @@ pub use expert::{
 };
 pub use go_json::to_go_json;
 pub use interaction::{
-    InteractionAnswer, InteractionQuestion, InteractionQuestionOption, InteractionRequestData,
-    InteractionResolvedData, InteractionRespondParams, MobileInteraction,
-    MobileInteractionDecisionRequest, MobileInteractionListResponse,
+    InteractionAnswer, InteractionAudienceParams, InteractionAudienceResponse, InteractionQuestion,
+    InteractionQuestionOption, InteractionRequestData, InteractionResolvedData,
+    InteractionRespondParams, MobileInteraction, MobileInteractionDecisionRequest,
+    MobileInteractionListResponse,
 };
 pub use mobile::{
     MobileDeviceResponse, MobileLoginRequest, MobileMeResponse, MobilePromptRequest,
     MobileQueueAck, MobileQueueCursor, MobileQueueItem, MobileQueuePage, MobileQueueUpdateRequest,
-    MobileRefreshRequest, MobileSessionResponse, MobileUserResponse, SessionQueueListParams,
+    MobileRefreshRequest, MobileSessionCreateRequest, MobileSessionResponse, MobileUserResponse,
+    SessionCreateResult, SessionQueueListParams,
 };
 pub use model::{
     MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
     ModelSelection, SessionModelCatalogParams, SessionModelSelectParams,
 };
 pub use pairing::{
-    DesktopCodeResponse, PairAuthorize, PairChallenge, PairComplete, PairStart, PairWorkspace,
+    DesktopCodeResponse, PairAuthorize, PairChallenge, PairComplete, PairStart,
+    PairUpdateGrantsParams, PairWorkspace,
 };
 pub use speech::{
     MobileSpeechAsrCancelRequest, MobileSpeechAsrCancelResponse, MobileSpeechAsrCatalog,

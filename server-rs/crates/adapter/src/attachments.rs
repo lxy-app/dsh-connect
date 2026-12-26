@@ -1,4 +1,9 @@
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -13,17 +18,26 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
-    AttachmentBlob, AttachmentPart, AttachmentRecord, AttachmentStore, CommandActor, DeviceStore,
+    AttachmentBlob, AttachmentDeclaration, AttachmentError, AttachmentPart, AttachmentRecord,
+    AttachmentStore, CommandActor, CommandEnvelope, CommandTransportProvider, DeviceStore,
     EventAuthorizer, MobileAuthService, PromptAuthorizer, StoredCommandError, device_token_hash,
 };
-use dsh_connect_domain::{DeviceId, SessionId, WorkspaceId};
+use dsh_connect_domain::{CommandMethod, DeviceId, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
-    ApiErrorResponse, MobileAttachment, MobileAttachmentUploadResult, MobilePromptAttachment,
+    ApiErrorResponse, EventFrame, MobileAttachment, MobileAttachmentUploadResult, MobileMessage,
+    MobilePromptAttachment, VERSION_V1,
 };
 use sha2::{Digest, Sha256};
-use time::OffsetDateTime;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+use crate::event_hub::EventHub;
 
 const MAX_ATTACHMENT_BYTES: usize = 20 << 20;
+const MAX_ATTACHMENT_FETCHES: usize = 64;
+const ATTACHMENT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+const ATTACHMENT_ROW_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Clone)]
 pub struct AttachmentService {
@@ -35,17 +49,26 @@ struct Inner {
     prompts: Arc<dyn PromptAuthorizer>,
     reads: Arc<dyn EventAuthorizer>,
     devices: Arc<dyn DeviceStore>,
+    transports: Arc<dyn CommandTransportProvider>,
+    events: EventHub,
     directory: PathBuf,
     enabled: bool,
     writable: bool,
+    fetch_permits: Arc<Semaphore>,
+    tasks: TaskTracker,
+    cancellation: CancellationToken,
+    admission: Mutex<bool>,
 }
 
 impl AttachmentService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<dyn AttachmentStore>,
         prompts: Arc<dyn PromptAuthorizer>,
         reads: Arc<dyn EventAuthorizer>,
         devices: Arc<dyn DeviceStore>,
+        transports: Arc<dyn CommandTransportProvider>,
+        events: EventHub,
         directory: PathBuf,
         mode: &str,
     ) -> Self {
@@ -55,9 +78,15 @@ impl AttachmentService {
                 prompts,
                 reads,
                 devices,
+                transports,
+                events,
                 directory,
                 enabled: mode != "off",
                 writable: mode == "readwrite",
+                fetch_permits: Arc::new(Semaphore::new(MAX_ATTACHMENT_FETCHES)),
+                tasks: TaskTracker::new(),
+                cancellation: CancellationToken::new(),
+                admission: Mutex::new(true),
             }),
         }
     }
@@ -70,8 +99,80 @@ impl AttachmentService {
                 "/v1/connector/uploads/{attachmentId}",
                 get(connector_download),
             )
+            .route(
+                "/v1/connector/attachments/{attachmentId}",
+                post(connector_upload),
+            )
             .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES + 1))
             .with_state((self.clone(), auth))
+    }
+
+    pub async fn shutdown(&self) {
+        {
+            let mut accepting = lock_admission(&self.inner.admission);
+            *accepting = false;
+            self.inner.cancellation.cancel();
+            self.inner.tasks.close();
+        }
+        self.inner.tasks.wait().await;
+    }
+
+    pub async fn recover_fetches(&self) -> Result<(), AttachmentError> {
+        self.inner.store.recover_fetches(now_utc_millis()).await
+    }
+
+    pub async fn learn_transcript(
+        &self,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+        session_id: &SessionId,
+        messages: &mut [MobileMessage],
+    ) {
+        if !self.inner.enabled {
+            return;
+        }
+        let now = now_utc_millis();
+        let mut declarations = Vec::new();
+        for message in messages.iter() {
+            let Ok(source_seq) = i64::try_from(message.seq) else {
+                continue;
+            };
+            for (source_index, attachment) in message.attachments.iter().enumerate() {
+                if !valid_attachment_id(&attachment.attachment_id, false) {
+                    continue;
+                }
+                declarations.push(AttachmentDeclaration {
+                    id: attachment.attachment_id.clone(),
+                    device_id: device_id.clone(),
+                    session_id: session_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    source: attachment.source.clone(),
+                    source_seq,
+                    source_index: source_index as i64,
+                    kind: attachment.kind.clone(),
+                    display_name: attachment.name.clone(),
+                    mime: attachment.mime.clone(),
+                    bytes: attachment.bytes,
+                    description: nonempty_string(&attachment.description),
+                    state: attachment.state.clone(),
+                    error_code: nonempty_string(&attachment.error_code),
+                    expires_at: now + ATTACHMENT_ROW_TTL,
+                });
+            }
+        }
+        if !declarations.is_empty()
+            && let Err(error) = self
+                .inner
+                .store
+                .learn_declarations(&declarations, now)
+                .await
+        {
+            tracing::warn!(%error, "could not learn transcript attachments");
+            return;
+        }
+        for message in messages {
+            self.project(&mut message.attachments).await;
+        }
     }
 
     pub async fn prompt_parts(
@@ -151,6 +252,100 @@ impl AttachmentService {
                 attachment.state = record.state;
                 attachment.error_code = record.error_code.unwrap_or_default();
                 attachment.sha256 = record.sha256.unwrap_or_default();
+                if !record.kind.is_empty() {
+                    attachment.kind = record.kind;
+                }
+                if !record.mime.is_empty() {
+                    attachment.mime = record.mime;
+                }
+                if !attachment.sha256.is_empty() || record.bytes > 0 {
+                    attachment.bytes = record.bytes;
+                }
+            }
+        }
+    }
+
+    fn spawn_fetch(&self, record: AttachmentRecord, permit: OwnedSemaphorePermit) -> bool {
+        let accepting = lock_admission(&self.inner.admission);
+        if !*accepting {
+            return false;
+        }
+        self.inner
+            .tasks
+            .spawn(self.inner.clone().run_fetch(record, permit));
+        true
+    }
+}
+
+impl Inner {
+    async fn run_fetch(self: Arc<Self>, record: AttachmentRecord, _permit: OwnedSemaphorePermit) {
+        let Some(request_id) = random_token("req_") else {
+            self.store
+                .fail_fetch_if_fetching(&record.id, "attachment_failed", now_utc_millis())
+                .await
+                .ok();
+            return;
+        };
+        let params = match serde_json::to_vec(&serde_json::json!({
+            "sessionId": record.session_id.as_str(),
+            "workspaceId": record.workspace_id.as_str(),
+            "attachmentId": record.id.as_str(),
+        })) {
+            Ok(params) => params,
+            Err(_) => {
+                self.store
+                    .fail_fetch_if_fetching(&record.id, "attachment_failed", now_utc_millis())
+                    .await
+                    .ok();
+                return;
+            }
+        };
+        let result = match self.transports.transport_for(&record.device_id) {
+            Some(transport) => {
+                let command = CommandEnvelope {
+                    wire_request_id: request_id,
+                    method: CommandMethod::SessionAttachmentFetch,
+                    device_id: record.device_id.clone(),
+                    params,
+                    timeout: ATTACHMENT_FETCH_TIMEOUT,
+                    submission_fence: None,
+                };
+                tokio::select! {
+                    () = self.cancellation.cancelled() => None,
+                    result = transport.execute(command) => Some(result),
+                }
+            }
+            None => None,
+        };
+        match result {
+            Some(Ok(_)) => {
+                let ready = matches!(
+                    self.store.get(&record.id).await,
+                    Ok(Some(current)) if current.state == "ready"
+                );
+                if !ready {
+                    self.store
+                        .fail_fetch_if_fetching(&record.id, "attachment_failed", now_utc_millis())
+                        .await
+                        .ok();
+                }
+            }
+            Some(Err(failure)) => {
+                let code = if failure.error.code.starts_with("attachment_") {
+                    failure.error.code
+                } else {
+                    "attachment_failed".to_owned()
+                };
+                self.store
+                    .fail_fetch_if_fetching(&record.id, &code, now_utc_millis())
+                    .await
+                    .ok();
+            }
+            None => {
+                self.store
+                    .fail_fetch_if_fetching(&record.id, "attachment_failed", now_utc_millis())
+                    .await
+                    .ok();
             }
         }
     }
@@ -349,6 +544,14 @@ async fn download(
             false,
         );
     };
+    if !valid_attachment_id(&attachment_id, true) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "invalid attachmentId",
+            false,
+        );
+    }
     let record = match service.inner.store.get(&attachment_id).await {
         Ok(Some(record)) => record,
         Ok(None) => {
@@ -384,7 +587,94 @@ async fn download(
             false,
         );
     }
-    serve_blob(service, record).await
+    if record.error_code.as_deref() == Some("attachment_too_large") {
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "attachment exceeds the configured size limit",
+            false,
+        );
+    }
+    if record
+        .error_code
+        .as_deref()
+        .is_some_and(non_retryable_attachment_error)
+    {
+        return attachment_failure(
+            &record.state,
+            record.error_code.as_deref().unwrap_or_default(),
+        );
+    }
+    match record.state.as_str() {
+        "ready" => return serve_blob(service, record).await,
+        "fetching" => return attachment_pending(),
+        "known" | "failed" | "unavailable" => {}
+        _ => {
+            return attachment_failure(
+                &record.state,
+                record.error_code.as_deref().unwrap_or_default(),
+            );
+        }
+    }
+    if record.bytes > MAX_ATTACHMENT_BYTES as i64 {
+        service
+            .inner
+            .store
+            .fail_fetch(&record.id, "attachment_too_large", now_utc_millis())
+            .await
+            .ok();
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "attachment exceeds the configured size limit",
+            false,
+        );
+    }
+    let permit = match service.inner.fetch_permits.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            return api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "internal_error",
+                "attachment fetch capacity is exhausted",
+                true,
+            );
+        }
+    };
+    let won = match service
+        .inner
+        .store
+        .begin_fetch(&record.id, now_utc_millis())
+        .await
+    {
+        Ok(won) => won,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not start attachment fetch",
+                true,
+            );
+        }
+    };
+    if won {
+        let attachment_id = record.id.clone();
+        if !service.spawn_fetch(record, permit) {
+            service
+                .inner
+                .store
+                .fail_fetch_if_fetching(&attachment_id, "attachment_failed", now_utc_millis())
+                .await
+                .ok();
+            return api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "internal_error",
+                "attachment fetch service is shutting down",
+                true,
+            );
+        }
+    }
+    attachment_pending()
 }
 
 async fn connector_download(
@@ -460,6 +750,223 @@ async fn connector_download(
         );
     }
     serve_blob(service, record).await
+}
+
+async fn connector_upload(
+    State((service, _auth)): State<(AttachmentService, MobileAuthService)>,
+    Path(attachment_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !service.inner.enabled {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "attachments are disabled",
+            false,
+        );
+    }
+    if !valid_attachment_id(&attachment_id, false) {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "invalid attachmentId",
+            false,
+        );
+    }
+    let Some(token) = bearer_token(&headers) else {
+        return api_error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "device token required",
+            false,
+        );
+    };
+    let identity = match service
+        .inner
+        .devices
+        .authenticate(device_token_hash(token).as_str(), now_utc_millis())
+        .await
+    {
+        Ok(Some(identity)) => identity,
+        _ => {
+            return api_error(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "device token is invalid",
+                false,
+            );
+        }
+    };
+    let record = match service.inner.store.get(&attachment_id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return api_error(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "attachment not found",
+                false,
+            );
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not load attachment",
+                true,
+            );
+        }
+    };
+    if record.device_id != identity.device_id {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "attachment belongs to another device",
+            false,
+        );
+    }
+    if record.source == "upload" {
+        return api_error(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "attachment is not a declared message attachment",
+            false,
+        );
+    }
+    if headers
+        .get("X-DSH-Attachment-Session")
+        .and_then(|value| value.to_str().ok())
+        != Some(record.session_id.as_str())
+    {
+        return api_error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "attachment session does not match",
+            false,
+        );
+    }
+    let declared_bytes = headers
+        .get("X-DSH-Attachment-Bytes")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok());
+    let Some(declared_bytes) = declared_bytes.filter(|bytes| *bytes >= 0) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "X-DSH-Attachment-Bytes is required",
+            false,
+        );
+    };
+    if declared_bytes > MAX_ATTACHMENT_BYTES as i64 {
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "attachment exceeds the configured size limit",
+            false,
+        );
+    }
+    let declared_sha = headers
+        .get("X-DSH-Attachment-Sha256")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let Some(declared_sha) = declared_sha else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "X-DSH-Attachment-Sha256 must be a hex digest",
+            false,
+        );
+    };
+    if declared_bytes != body.len() as i64 {
+        return api_error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "attachment size does not match the declared value",
+            false,
+        );
+    }
+    let sha256 = hex::encode(Sha256::digest(&body));
+    if sha256 != declared_sha {
+        return api_error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "attachment digest does not match the body",
+            false,
+        );
+    }
+    let target = service.inner.directory.join(&sha256[..2]).join(&sha256);
+    if let Err(error) = write_blob(&target, &body).await {
+        tracing::warn!(%error, "could not store attachment blob");
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "could not store attachment bytes",
+            true,
+        );
+    }
+    let now = now_utc_millis();
+    let mime = if record.mime.is_empty() {
+        detect_mime(&body, &record.display_name)
+    } else {
+        record.mime.clone()
+    };
+    let blob = AttachmentBlob {
+        sha256: sha256.clone(),
+        mime,
+        bytes: body.len() as i64,
+        storage_path: target.to_string_lossy().into_owned(),
+        created_at: now,
+    };
+    if service.inner.store.put_blob(&blob).await.is_err() {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "could not index attachment bytes",
+            true,
+        );
+    }
+    if service
+        .inner
+        .store
+        .complete_fetch(&record.id, &sha256, body.len() as i64, now)
+        .await
+        .is_err()
+    {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "could not mark attachment ready",
+            true,
+        );
+    }
+    if let Ok(data) = serde_json::to_string(&serde_json::json!({
+        "attachmentId": record.id.as_str(),
+        "bytes": body.len(),
+        "sha256": sha256.as_str(),
+    }))
+    .and_then(serde_json::value::RawValue::from_string)
+    {
+        service.inner.events.broadcast(EventFrame {
+            v: VERSION_V1,
+            kind_envelope: "event".to_owned(),
+            event_id: format!("evt_{}", &sha256[..16]),
+            device_id: record.device_id.as_str().to_owned(),
+            session_id: record.session_id.as_str().to_owned(),
+            seq: None,
+            kind: "attachment.ready".to_owned(),
+            occurred_at: now.format(&Rfc3339).unwrap_or_default(),
+            data,
+        });
+    }
+    json_response(
+        StatusCode::OK,
+        &serde_json::json!({
+            "state": "ready",
+            "bytes": body.len(),
+            "sha256": sha256,
+        }),
+    )
 }
 
 async fn serve_blob(service: AttachmentService, record: AttachmentRecord) -> Response {
@@ -678,6 +1185,67 @@ fn now_utc_millis() -> OffsetDateTime {
     let milliseconds = now.nanosecond() / 1_000_000;
     now.replace_nanosecond(milliseconds * 1_000_000)
         .unwrap_or(now)
+}
+
+fn attachment_pending() -> Response {
+    let mut response = json_response(
+        StatusCode::ACCEPTED,
+        &serde_json::json!({"state": "fetching", "retryAfterMs": 800}),
+    );
+    response
+        .headers_mut()
+        .insert("Retry-After", "1".parse().expect("header"));
+    response
+}
+
+fn attachment_failure(state: &str, error_code: &str) -> Response {
+    let status = if error_code.is_empty() || error_code == "attachment_expired" {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::CONFLICT
+    };
+    json_response(
+        status,
+        &serde_json::json!({
+            "state": if state.is_empty() { "failed" } else { state },
+            "errorCode": error_code,
+        }),
+    )
+}
+
+fn non_retryable_attachment_error(code: &str) -> bool {
+    matches!(
+        code,
+        "attachment_unknown"
+            | "attachment_unavailable"
+            | "attachment_changed"
+            | "attachment_too_large"
+            | "attachment_denied"
+    )
+}
+
+fn valid_attachment_id(value: &str, allow_upload: bool) -> bool {
+    let suffix = value.strip_prefix("att_").or_else(|| {
+        if allow_upload {
+            value.strip_prefix("atu_")
+        } else {
+            None
+        }
+    });
+    suffix.is_some_and(|suffix| {
+        (8..=64).contains(&suffix.len())
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    })
+}
+
+fn nonempty_string(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn lock_admission(admission: &Mutex<bool>) -> MutexGuard<'_, bool> {
+    admission.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn attachment_error(code: &str, message: &str, retryable: bool) -> StoredCommandError {

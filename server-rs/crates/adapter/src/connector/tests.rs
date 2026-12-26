@@ -190,6 +190,68 @@ async fn invalid_params_fail_before_any_write() {
 }
 
 #[tokio::test]
+async fn control_request_without_service_fails_instead_of_timing_out() {
+    let mut socket = TestSocket::start().await;
+    socket
+        .send_text(
+            json!({
+                "v": 1,
+                "type": "request",
+                "requestId": "req-control-disabled",
+                "method": "pair.updateGrants",
+                "params": {"workspaces": [], "scopes": []}
+            })
+            .to_string(),
+        )
+        .await;
+    let frame = socket.next_command().await;
+    assert_eq!(frame["type"], "error");
+    assert_eq!(frame["requestId"], "req-control-disabled");
+    assert_eq!(frame["error"]["code"], "method_not_supported");
+    assert!(frame["error"].get("details").is_none());
+}
+
+#[tokio::test]
+async fn malformed_control_request_returns_invalid_request_without_disconnect() {
+    let mut socket = TestSocket::start().await;
+    socket
+        .send_text(
+            json!({
+                "v": 1,
+                "type": "request",
+                "requestId": "req-control-invalid",
+                "method": "interaction.audience",
+                "params": {"workspaceId": "ws-1"},
+                "unknown": true
+            })
+            .to_string(),
+        )
+        .await;
+    let frame = socket.next_command().await;
+    assert_eq!(frame["type"], "error");
+    assert_eq!(frame["error"]["code"], "invalid_request");
+
+    let task = spawn_execute(
+        socket.transport.clone(),
+        command("req-after-invalid", Duration::from_secs(1)),
+    );
+    let command = socket.next_command().await;
+    assert_eq!(command["requestId"], "req-after-invalid");
+    socket
+        .send_text(
+            json!({
+                "v": 1,
+                "type": "result",
+                "requestId": "req-after-invalid",
+                "result": {"accepted": true}
+            })
+            .to_string(),
+        )
+        .await;
+    task.await.expect("command task").expect("command result");
+}
+
+#[tokio::test]
 async fn pending_capacity_fails_before_submission() {
     let socket = TestSocket::start().await;
     for index in 0..super::MAX_PENDING_COMMANDS {

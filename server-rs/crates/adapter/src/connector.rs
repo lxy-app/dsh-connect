@@ -10,29 +10,36 @@ use std::{
 use async_trait::async_trait;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use dsh_connect_app::{
-    CommandEnvelope, CommandFailure, CommandTransport, StoredCommandError, Submission,
+    CommandEnvelope, CommandFailure, CommandTransport, DesktopGrantService, StoredCommandError,
+    Submission,
 };
-use dsh_connect_domain::DeviceId;
+use dsh_connect_domain::{DeviceId, RequestId};
 use dsh_connect_protocol::{
-    ConnectorErrorFrame, ConnectorHeader, ConnectorResultFrame, EventFrame, VERSION_V1,
+    ApiError, ConnectorErrorFrame, ConnectorHeader, ConnectorRequestFrame, ConnectorResultFrame,
+    EventErrorFrame, EventFrame, VERSION_V1,
 };
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
 use serde_json::value::RawValue;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::{Notify, Semaphore, oneshot};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::event_hub::EventHub;
 use crate::interactions::InteractionService;
 
 const MAX_PENDING_COMMANDS: usize = 1024;
+const MAX_CONNECTOR_REQUESTS: usize = 16;
+const CONNECTOR_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
+mod control;
 mod hub;
 mod pairing;
 mod revoke;
 mod route;
 
+pub use control::ConnectorControlService;
 pub use hub::{ConnectorHub, HubError, HubRegistration};
 pub use revoke::ConnectorDeviceRevoker;
 pub use route::{
@@ -55,7 +62,7 @@ pub struct ConnectorTransport {
 
 impl ConnectorTransport {
     pub fn new(socket: WebSocket, device_id: DeviceId) -> (Self, ConnectorDriver) {
-        Self::new_internal(socket, device_id, None, None)
+        Self::new_internal(socket, device_id, None, None, None)
     }
 
     pub fn new_with_event_hub(
@@ -63,7 +70,7 @@ impl ConnectorTransport {
         device_id: DeviceId,
         event_hub: EventHub,
     ) -> (Self, ConnectorDriver) {
-        Self::new_internal(socket, device_id, Some(event_hub), None)
+        Self::new_internal(socket, device_id, Some(event_hub), None, None)
     }
 
     pub fn new_with_interactions(
@@ -71,8 +78,16 @@ impl ConnectorTransport {
         device_id: DeviceId,
         event_hub: EventHub,
         interactions: InteractionService,
+        grants: DesktopGrantService,
     ) -> (Self, ConnectorDriver) {
-        Self::new_internal(socket, device_id, Some(event_hub), Some(interactions))
+        let control = ConnectorControlService::new(grants, interactions.clone());
+        Self::new_internal(
+            socket,
+            device_id,
+            Some(event_hub),
+            Some(interactions),
+            Some(control),
+        )
     }
 
     fn new_internal(
@@ -80,6 +95,7 @@ impl ConnectorTransport {
         device_id: DeviceId,
         event_hub: Option<EventHub>,
         interactions: Option<InteractionService>,
+        control: Option<ConnectorControlService>,
     ) -> (Self, ConnectorDriver) {
         let (writer, reader) = socket.split();
         let shared = Arc::new(Shared {
@@ -99,6 +115,11 @@ impl ConnectorTransport {
                 reader,
                 event_hub,
                 interactions,
+                control,
+                request_slots: Arc::new(Semaphore::new(MAX_CONNECTOR_REQUESTS)),
+                request_tasks: TaskTracker::new(),
+                request_cancellation: CancellationToken::new(),
+                grant_lock: Arc::new(tokio::sync::Mutex::new(())),
             },
         )
     }
@@ -292,6 +313,11 @@ pub struct ConnectorDriver {
     reader: SplitStream<WebSocket>,
     event_hub: Option<EventHub>,
     interactions: Option<InteractionService>,
+    control: Option<ConnectorControlService>,
+    request_slots: Arc<Semaphore>,
+    request_tasks: TaskTracker,
+    request_cancellation: CancellationToken,
+    grant_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ConnectorDriver {
@@ -340,6 +366,9 @@ impl ConnectorDriver {
             }
         }
         self.shared.close();
+        self.request_cancellation.cancel();
+        self.request_tasks.close();
+        self.request_tasks.wait().await;
     }
 
     async fn send_control(&self, message: Message) -> bool {
@@ -365,6 +394,7 @@ impl ConnectorDriver {
             Ok(header) if header.v == VERSION_V1 => header,
             _ => return false,
         };
+        let request_id = header.request_id.clone();
         match header.kind.as_str() {
             "result" => {
                 let frame: ConnectorResultFrame =
@@ -430,8 +460,108 @@ impl ConnectorDriver {
                 }
                 true
             }
+            "request" => self.handle_request(text, request_id).await,
             _ => true,
         }
+    }
+
+    async fn handle_request(&self, text: &str, header_request_id: Option<String>) -> bool {
+        let request = match serde_json::from_str::<ConnectorRequestFrame>(text) {
+            Ok(request)
+                if request.v == VERSION_V1
+                    && request.kind == "request"
+                    && RequestId::new(request.request_id.clone()).is_ok()
+                    && valid_request_method(&request.method) =>
+            {
+                request
+            }
+            _ => {
+                return self
+                    .send_request_error(
+                        header_request_id.unwrap_or_default(),
+                        request_error(
+                            "invalid_request",
+                            "invalid Connector request envelope",
+                            false,
+                        ),
+                    )
+                    .await;
+            }
+        };
+        let Some(control) = self.control.clone() else {
+            return self
+                .send_request_error(
+                    request.request_id,
+                    request_error(
+                        "method_not_supported",
+                        "Connector control requests are not enabled",
+                        false,
+                    ),
+                )
+                .await;
+        };
+        let Ok(permit) = self.request_slots.clone().try_acquire_owned() else {
+            return false;
+        };
+        let transport = ConnectorTransport {
+            shared: self.shared.clone(),
+        };
+        let device_id = self.shared.device_id.clone();
+        let request_id = request.request_id.clone();
+        let grant_lock = self.grant_lock.clone();
+        let cancellation = self.request_cancellation.clone();
+        let _task = self.request_tasks.spawn(async move {
+            let _permit = permit;
+            let update_grants = request.method == "pair.updateGrants";
+            let result = tokio::select! {
+                () = cancellation.cancelled() => return,
+                result = tokio::time::timeout(CONNECTOR_REQUEST_TIMEOUT, async move {
+                    let _grant_guard = if update_grants {
+                        Some(grant_lock.lock().await)
+                    } else {
+                        None
+                    };
+                    control.execute(&device_id, request).await
+                }) => result,
+            };
+            if transport.is_closed() {
+                return;
+            }
+            let text = match result {
+                Ok(Ok(result)) => {
+                    serde_json::to_string(&ConnectorResultFrame::new(request_id.clone(), result))
+                        .ok()
+                }
+                Ok(Err(error)) => encode_request_error(request_id.clone(), error),
+                Err(_) => encode_request_error(
+                    request_id.clone(),
+                    request_error(
+                        "command_timeout",
+                        "Connector control request timed out",
+                        true,
+                    ),
+                ),
+            };
+            let Some(text) = text else {
+                transport.shared.close();
+                return;
+            };
+            if !transport.send_text(text).await {
+                transport.shared.close();
+            }
+        });
+        true
+    }
+
+    async fn send_request_error(&self, request_id: String, error: StoredCommandError) -> bool {
+        let Some(text) = encode_request_error(request_id, error) else {
+            return false;
+        };
+        ConnectorTransport {
+            shared: self.shared.clone(),
+        }
+        .send_text(text)
+        .await
     }
 
     fn resolve(&self, request_id: String, result: PendingResult) {
@@ -440,6 +570,37 @@ impl ConnectorDriver {
             let _ = response.response.send(result);
         }
     }
+}
+
+fn valid_request_method(method: &str) -> bool {
+    !method.is_empty() && method.len() <= 128 && !method.contains(['\0', '\r', '\n'])
+}
+
+fn request_error(code: &str, message: &str, retryable: bool) -> StoredCommandError {
+    StoredCommandError {
+        code: code.to_owned(),
+        message: message.to_owned(),
+        retryable,
+        details: None,
+    }
+}
+
+fn encode_request_error(request_id: String, error: StoredCommandError) -> Option<String> {
+    let details = error.details.and_then(|details| {
+        String::from_utf8(details)
+            .ok()
+            .and_then(|details| RawValue::from_string(details).ok())
+    });
+    serde_json::to_string(&EventErrorFrame::new(
+        request_id,
+        ApiError {
+            code: error.code,
+            message: error.message,
+            retryable: error.retryable,
+            details,
+        },
+    ))
+    .ok()
 }
 
 async fn next_heartbeat(heartbeat: &mut Option<tokio::time::Interval>) {
@@ -454,6 +615,7 @@ async fn next_heartbeat(heartbeat: &mut Option<tokio::time::Interval>) {
 impl Drop for ConnectorDriver {
     fn drop(&mut self) {
         self.shared.close();
+        self.request_cancellation.cancel();
     }
 }
 

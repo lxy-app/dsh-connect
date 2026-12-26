@@ -17,6 +17,7 @@ pub enum CommandMethod {
     SessionExpertGet,
     SessionModelCatalog,
     SessionQueueList,
+    SessionAttachmentFetch,
     ExpertGeneratedList,
     InteractionRespond,
     SpeechCatalog,
@@ -45,6 +46,7 @@ impl CommandMethod {
             Self::SessionExpertGet => "session.expert.get",
             Self::SessionModelCatalog => "session.model.catalog",
             Self::SessionQueueList => "session.queue.list",
+            Self::SessionAttachmentFetch => "session.attachment.fetch",
             Self::ExpertGeneratedList => "expert.generated.list",
             Self::InteractionRespond => "interaction.respond",
             Self::SpeechCatalog => "speech.catalog",
@@ -145,6 +147,11 @@ mod tests {
             super::CommandMethod::SessionExpertGet.as_str(),
             "session.expert.get"
         );
+        assert_eq!(
+            super::CommandMethod::SessionAttachmentFetch.as_str(),
+            "session.attachment.fetch"
+        );
+        assert!("session.attachment.fetch".parse::<DurableMethod>().is_err());
     }
 
     #[test]

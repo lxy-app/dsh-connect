@@ -59,12 +59,20 @@ impl PairChallenge {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PairWorkspace {
     pub id: String,
     pub name: String,
     pub path: String,
     #[serde(rename = "mobileVisible")]
     pub mobile_visible: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairUpdateGrantsParams {
+    pub workspaces: Vec<PairWorkspace>,
+    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

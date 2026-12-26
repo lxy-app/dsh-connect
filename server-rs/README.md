@@ -89,7 +89,9 @@ docker build \
   .
 ```
 
-镜像使用多阶段 Alpine 构建，运行用户为 UID/GID `10001`。挂载的 TOML 应将 `listen_addr` 设为 `0.0.0.0:8787`，并按容器网络设置 `database_url`、`server_url` 和 `attachment_dir=/data/attachments`。默认仍是仅健康检查模式，不连接数据库；即使如此，当前配置校验仍要求非空 bootstrap token 和 PostgreSQL URL：
+镜像使用多阶段 Alpine 构建，运行用户为 UID/GID `10001`。最终运行阶段的 `WORKDIR` 是已归属 `app:app` 的 `/data/attachments`（由下方命令和 Compose 挂载为持久卷），而配置文件仍通过绝对路径挂载到 `/app/config.toml` 并由 `CMD` 的绝对 `--config /app/config.toml` 读取。因此 TOML 里保持相对路径 `attachment_dir = "./dsh-connect-attachments"` 时，容器内会解析到持久卷内的 `/data/attachments/dsh-connect-attachments`，而不是 root 所有的 `/app`；也可以显式写绝对路径 `attachment_dir = "/data/attachments"`。`attachment_dir` 始终相对于进程工作目录解析，裸机运行的相对路径语义不变。
+
+挂载的 TOML 应将 `listen_addr` 设为 `0.0.0.0:8787`，并按容器网络设置 `database_url` 和 `server_url`；允许手机上传图片/附件还需显式设置 `attachments_mode = "readwrite"`（默认 `"read"` 仅允许下载，`attachments_mode` 不读取环境变量）。默认仍是仅健康检查模式，不连接数据库；即使如此，当前配置校验仍要求非空 bootstrap token 和 PostgreSQL URL：
 
 ```sh
 docker run --rm \
@@ -107,11 +109,11 @@ docker compose -f docker-compose.server-rs.yml up -d
 docker compose -f docker-compose.server-rs.yml ps
 ```
 
-Compose 将 TOML 只读挂载到 `/app/config.toml`，Rust Server 不读取 `.env`。Compose 自己的 `DSH_CONNECT_HTTP_PORT` 仍控制宿主机端口，Go Server 已占用 8787 时可在根目录 `.env` 设为 8788；同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
+Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-connect-rs-attachments` 挂载到 `WORKDIR` `/data/attachments`，所以示例中的相对 `attachment_dir` 会落在该可写持久卷内。若 Linux 宿主上的 `config.toml` 权限为 `0600` 且属主不是 UID `10001`，容器内 `app` 会读不到配置，可用 `chown 10001:10001 server-rs/config.toml` 调整属主（无需放宽为全局可读）。Rust Server 不读取 `.env`。Compose 自己的 `DSH_CONNECT_HTTP_PORT` 仍控制宿主机端口，Go Server 已占用 8787 时可在根目录 `.env` 设为 8788；同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
 
 同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；Rust API 必须显式启用后才能登录。当前 Rust Admin API 尚不完整，未实现的管理页不能视为可用。
 
-显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `server_url`。只有专用实例允许设置 `run_migrations=true`；不得让 Go/Rust 同时自动迁移同一数据库。该开发镜像不是生产切换或完整 v1 兼容承诺。
+显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `server_url`；如需上传附件，确认 TOML 中 `attachments_mode = "readwrite"`。只有专用实例允许设置 `run_migrations=true`；不得让 Go/Rust 同时自动迁移同一数据库。该开发镜像不是生产切换或完整 v1 兼容承诺。
 
 ## PostgreSQL 18 与 migration
 
@@ -323,10 +325,13 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 
 真实 PG/WS 测试覆盖 bootstrap 鉴权、完整握手、Ping/Pong、控制帧保活、grants 落库、complete 前 Hub 注册、Hub 关闭错误与 offline、device token 重连和 code 一次性消费。Go/Rust 差分还比较 challenge/complete 结构、token 重连和 `pairing_code_used`。Admin 已提供配对码签发与最近 20 条生命周期记录；尚未提供个人自助配对码。
 
-## Session list / transcript 只读子集
+认证后的 Connector `request` 通道现支持 `pair.updateGrants`：参数与嵌套 workspace 严格校验，同一连接的更新串行执行，PG 在行锁事务内替换 grants；更新与 prompt/interaction 提交 fence 共用撤权写锁，提交后通过共享 `RevocationRegistry` 关闭该桌面的 follow 与语音操作。每条连接最多 16 个并发控制请求，单个请求 15 秒超时；断连会取消未完成的 Store future，旧连接不得继续提交 grants。
 
-显式 Rust API 模式提供 Mobile `GET /v1/mobile/access`、`GET /v1/mobile/devices`、`GET /v1/mobile/sessions` 和 `GET /v1/mobile/sessions/{sessionId}/messages`。access 返回当前用户有效桌面、工作区和实际 scopes，不包含文件系统路径。devices 按 owner 返回安全设备摘要；隐藏全部工作区不会移除自有设备，可见/总数分别统计。session list 的 deviceId/workspaceId 是独立可选过滤器；缺省时按最多 4 路并发聚合有 read 权限的桌面，执行带 `workspaceIds` 和 `pageBytes=57344` 的 `session.list`，再按 workspace 过滤并合并各桌面结果与 warnings。
+## Session create / list / transcript
 
+显式 Rust API 模式提供 Mobile `GET /v1/mobile/access`、`GET /v1/mobile/devices`、`GET/POST /v1/mobile/sessions` 和 `GET /v1/mobile/sessions/{sessionId}/messages`。access 返回当前用户有效桌面、工作区和实际 scopes，不包含文件系统路径。devices 按 owner 返回安全设备摘要；隐藏全部工作区不会移除自有设备，可见/总数分别统计。session list 的 deviceId/workspaceId 是独立可选过滤器；缺省时按最多 4 路并发聚合有 read 权限的桌面，执行带 `workspaceIds` 和 `pageBytes=57344` 的 `session.list`，再按 workspace 过滤并合并各桌面结果与 warnings。
+
+- 新建会话要求 prompt 权限，复用 PostgreSQL 持久幂等、提交 fence 和独立 requestId；可选 `agentPreset=standard|cordis` 严格校验并参与请求哈希，省略时保持 Host 默认，显式值与桌面回显不一致时失败关闭且重放不会重复创建。首条 prompt 使用新 sessionId 和独立 requestId。
 - `GET /v1/mobile/sessions/{sessionId}/expert` 保留旧专家会话的只读状态投影，通过 `session.expert.get` 获取并在 RPC 前后复查 read；严格校验普通、旧专家和 unknown 状态，读取失败仍由移动端失败关闭，不会退化为普通会话。
 - transcript 使用 `session.transcript`，透传 cursor、limit（默认 30，1..100，空值同 Go 使用默认值）和 15 秒命令界；严格 DTO 会拒绝已知字段类型错误、丢弃未知字段，并规范化 occurredAt、null/缺省值和 Go 的 omitempty 规则。
 - session list 按 Go 语义聚合最多 128 页、20000 行和 8MiB，每页执行前及最后一页后复核 read；后续页失败、非法/重复游标或重复条目会丢弃该桌面全部页面并转为 warning，不发布部分结果。`updatedAt` 按真实时间全局排序，序列化保留 RFC3339 offset 并压缩无效小数尾零。
@@ -335,7 +340,7 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 - bootstrap token 可使用 `/v1/debug/sessions` 与 `/v1/debug/sessions/{sessionId}/messages` 原始只读中继。
 - 单桌面 list 的 Connector RPC 失败返回 Go 兼容的 `200 + warnings`；transcript/命令错误保留 Go 的 HTTP 状态和 details，query 解析错误也使用 v1 JSON。
 
-Go/Rust 差分覆盖 access 与 owned-device 投影、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、旧专家只读投影、离线 warnings、timeout details、隐藏 workspace 和非法 limit。尚未实现附件学习或 Expert 管理。
+Go/Rust 差分覆盖 access 与 owned-device 投影、省略/标准/创作 preset 创建、持久重放、异参冲突、非法 preset、桌面 preset 不匹配、新 sessionId 首条 prompt、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、旧专家只读投影、离线 warnings、timeout details、隐藏 workspace 和非法 limit。尚未实现 Expert 管理。
 
 同一 Session Router 还提供 `GET/POST /v1/mobile/sessions/{sessionId}/queue`：GET 支持完整游标分页、RPC 前后 read 复核和 Mobile 原始 requestId 还原；POST 仅接受 remove/steer，复用 prompt scope、提交 fence 与 PostgreSQL 持久幂等，并校验桌面 `{accepted:true}` 确认。真实 PostgreSQL 18 + Mobile HTTP + Connector WS 闭环覆盖路由、游标、requestId 还原、严格输入、更新回放与异参冲突。
 
@@ -363,10 +368,12 @@ Go/Rust 差分覆盖两种 catalog、selection、命令帧、响应和持久重�
 - prompt 最多 6 个附件，ID 必须唯一且属于同一手机、Session、device 和 workspace；只有 ready upload 可转为 image/file content part。
 - off 不影响空 attachments 的普通文本 prompt；允许空 text + 附件，且不会生成空白 text part。
 - transcript 中的附件状态由 Server 记录覆盖，桌面不能伪造 upload 的 ready/errorCode/sha256。
+- transcript 仅学习合法 `att_` 消息附件的声明元数据，不重绑 `atu_` upload；ready/fetching 不因后续声明回退，failed 也不会被普通 known 刷新掩盖。
+- Mobile 下载 known/retryable failed 附件时原子启动有界后台 `session.attachment.fetch` 并返回 `202 + Retry-After`；Connector 通过 `POST /v1/connector/attachments/{attachmentId}` 回传，Server 校验设备、Session、字节数和 SHA-256 后置 ready 并广播 `attachment.ready`。进程启动时会把遗留 fetching 恢复为可重试状态。
 
-Go/Rust 差分覆盖 PNG 上传、Mobile/Connector 下载、空文本 prompt 附件帧、跨 Session 拒绝和 ready/sha 状态投影。另修复 Go 上传 ID `atu_` 与下载正则 `att_` 不一致：仅 Mobile 下载接受两种前缀，Connector 上传和 transcript 学习不重绑 upload 行，但仍用现有 Server 行覆盖状态。
+Go/Rust 差分覆盖 PNG 上传、Mobile/Connector 下载、空文本 prompt 附件帧、跨 Session 拒绝，以及真实 `att_ + source=message + state=known` transcript 声明经 202 抓取、Connector 回传到 200 原图的闭环。另修复 Go 上传 ID `atu_` 与下载正则 `att_` 不一致：仅 Mobile 下载接受两种前缀，Connector 上传和 transcript 学习不重绑 upload 行，但仍用现有 Server 行覆盖状态。
 
-尚未实现桌面声明附件的抓取队列、preview、过期 GC、删除或附件审计事件。
+尚未实现 preview、过期 GC、删除或附件审计事件。
 
 ## Generated Expert
 
@@ -376,19 +383,20 @@ Mobile prompt 的 `expert` 字段保持 omitted/null 区分：省略为普通 pr
 
 Go/Rust 差分覆盖列表、prompt、revision 冲突、持久重放、显式 null、嵌套未知字段、`expert_changed/expert_unavailable`（409）、权限归一化和 `method_not_found → method_not_supported`（502，retryable=false，无 details）。另修复 Go 将 `expert:null` 当作 omitted 的问题，现两端均失败关闭。
 
-尚未实现旧版专家库/版本管理、Expert Release 或 interaction.audience/审批管理设置。
+尚未实现旧版专家库/版本管理或 Expert Release。
 
 ## 远程审批与提问
 
 显式 Rust API 模式现支持桌面 `interaction.request/resolved` 事件、Mobile pending 列表和一次性 decision：
 
 - 最多 1024 个进程内 pending；reserved 项不可被重传改写或淘汰，24 小时过期上限，Connector 断连清空该设备 pending。
+- `interaction.audience` 使用与 decision 相同的有效权限公式：远程审批策略和桌面 approve grant 必须有效，再检查是否存在 active 手机设备，其 active 用户在 owner/enabled policy、当前桌面 grants 和 visibility 下具有 approve。判定不依赖手机轮询或 `last_seen_at`，成功求值返回当前策略 `ttlMs`。
 - Mobile 仅能看到当前 approve scope 允许的项；decision 前重新校验 allow-once/reject 或逐题答案，未知选项、重复答案和单选多答失败关闭。
 - `interaction.respond` 使用持久幂等记录和 requestId，提交 fence 持读锁到 socket 写结束并重新校验 approve scope；并发不同 requestId 只有一个决定可进入桌面。
 - decision 由 TaskTracker 后台执行，HTTP 断开不会遗留 reservation；成功项进入 decided 终态，只允许同手机同 requestId 做持久回放，不会再次下发。
 - Connector resolved、过期、断连和 Server 关停都使 pending 失效；decision 失败可按原手机 reservation 恢复，已决定项不会重新开放给另一端。
 
-Go/Rust 差分覆盖 approval pending、allow-once respond、并发决定仅一个成功、无第二帧、成功回放和断连清空。尚未实现 interaction.audience 或实时交互推送。
+Go/Rust 差分覆盖 approval pending、allow-once respond、并发决定仅一个成功、无第二帧、成功回放和断连清空；另逐字段比较 `interaction.audience` 的 `watching/ttlMs` 与 `pair.updateGrants` 的 Device 投影，仅规范化时间戳。真实 PG/WS 控制通道测试另覆盖 `interaction.audience` 的活跃手机、owner/policy、visibility、disabled 用户和 grants 收窄，以及无轮询手机的可投递判定。尚未实现实时交互推送。
 
 ## Owner/Admin、交互设置与审计
 
@@ -408,7 +416,7 @@ Admin 使用 bearer session：
 
 HTTP 审计中间件与领域审计记录关键写操作的操作者、来源 IP 和结果，不记录正文、token 或会话内容。真实 PG 集成测试覆盖 Owner 幂等、Admin 登录/me/overview、并发 revision 冲突、禁用审批与在途 fence、TTL 更新、审计查询，以及配对码签发/消费、设备列表/改名/吊销/删除的完整闭环。
 
-尚未实现完整 Admin 用户/邀请管理、访问策略 access-preview、interaction.audience 或实时交互推送。
+尚未实现完整 Admin 用户/邀请管理、访问策略 access-preview 或实时交互推送。
 
 ## 验收报告
 

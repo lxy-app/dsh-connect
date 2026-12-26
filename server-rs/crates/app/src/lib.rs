@@ -3,6 +3,7 @@
 mod access_policy;
 mod admin;
 mod attachment;
+mod desktop_grants;
 mod device;
 mod durable_command;
 mod event;
@@ -23,8 +24,10 @@ pub use admin::{
     AuditOverview, AuditPage, AuditQuery,
 };
 pub use attachment::{
-    AttachmentBlob, AttachmentError, AttachmentPart, AttachmentRecord, AttachmentStore,
+    AttachmentBlob, AttachmentDeclaration, AttachmentError, AttachmentPart, AttachmentRecord,
+    AttachmentStore,
 };
+pub use desktop_grants::{DesktopGrantError, DesktopGrantService, DesktopGrantStore};
 pub use device::{AdminDevice, DeviceIdentity, DeviceStore, DeviceStoreError, device_token_hash};
 pub use durable_command::{
     CommandEnvelope, CommandFailure, CommandIdentity, CommandRequest, CommandResult,
@@ -44,13 +47,14 @@ pub use mobile_auth::{
     MobileSession, MobileSessionRevoker, MobileStoreError, MobileUser, RefreshRotation,
     normalize_mobile_email,
 };
+pub(crate) use pairing::validate_grants;
 pub use pairing::{
     NewPairingDevice, PairingChallenge, PairingCode, PairingCodeView, PairingComplete,
     PairingError, PairingService, PairingStore, Workspace,
 };
 pub use prompt::{
     GeneratedExpertRef, ModelSelection, PromptAccessError, PromptAuthorizer, PromptError,
-    PromptMode, PromptRequest, PromptRevocationGate, PromptService,
+    PromptMode, PromptRequest, PromptRevocationGate, PromptService, SessionCreateRequest,
 };
 pub use revocation::{
     MobileEventIdentity, RevocationReason, RevocationRegistry, RevocationState,

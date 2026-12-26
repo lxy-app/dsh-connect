@@ -19,6 +19,8 @@ pub trait EventAuthorizer: Send + Sync {
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<Scope>, PromptAccessError>;
 
+    /// Bootstrap evaluates the current desktop grant only. Mobile actors also
+    /// require an active user and their effective owner/policy + visibility grant.
     async fn allow_approve(
         &self,
         actor: &CommandActor,

@@ -17,6 +17,8 @@ api_enabled = false
 run_migrations = false
 
 # off disables attachment routes; read allows downloads; readwrite also allows uploads.
+# attachment_dir is resolved against the process working directory: the current
+# directory on bare metal, or /data/attachments (app-owned volume) in Docker.
 attachments_mode = "read"
 attachment_dir = "./dsh-connect-attachments"
 

@@ -62,10 +62,14 @@ LABEL org.opencontainers.image.title="DSH Connect Rust Server" \
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app \
-    && mkdir -p /data/attachments \
+    && mkdir -p /app /data/attachments \
     && chown -R app:app /data
 
-WORKDIR /app
+# Keep /app as the mount point for the read-only config, but run from the
+# app-owned persistent volume so relative attachment_dir values (including
+# the default ./dsh-connect-attachments) do not resolve under root-owned /app.
+# CMD passes an absolute --config path, so /app/config.toml is unaffected.
+WORKDIR /data/attachments
 COPY --from=build /out/dsh-connect-server /usr/local/bin/dsh-connect-server
 COPY LICENSE NOTICE TRADEMARK.md /usr/local/share/dsh-connect/legal/
 
