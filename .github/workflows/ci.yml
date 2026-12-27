@@ -17,7 +17,6 @@ concurrency:
 env:
   CI: '1'
   EXPO_NO_TELEMETRY: '1'
-  GOPROXY: https://proxy.golang.org,direct
 
 jobs:
   changes:
@@ -29,7 +28,6 @@ jobs:
       pull-requests: read
     outputs:
       full: ${{ steps.manual.outputs.full || steps.filter.outputs.full }}
-      server: ${{ steps.filter.outputs.server }}
       server_rs: ${{ steps.filter.outputs.server_rs }}
       connector: ${{ steps.filter.outputs.connector }}
       e2e: ${{ steps.filter.outputs.e2e }}
@@ -38,7 +36,6 @@ jobs:
       harmony: ${{ steps.filter.outputs.harmony }}
       website: ${{ steps.filter.outputs.website }}
       docker: ${{ steps.filter.outputs.docker }}
-      ent: ${{ steps.filter.outputs.ent }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,13 +58,8 @@ jobs:
               - '.github/workflows/**'
               - '.github/dependabot.yml'
               - 'scripts/ci/**'
-            server:
-              - 'server/**'
-              - 'protocol/**'
             server_rs:
               - 'server-rs/**'
-              - 'server/cmd/preview-worker/**'
-              - 'server/internal/preview/**'
               - 'protocol/**'
               - 'Dockerfile'
               - '.dockerignore'
@@ -75,7 +67,6 @@ jobs:
               - 'connector/dsh-plugin/**'
               - 'protocol/**'
             e2e:
-              - 'server/**'
               - 'server-rs/**'
               - 'connector/dsh-plugin/**'
               - 'protocol/**'
@@ -99,15 +90,9 @@ jobs:
               - '.dockerignore'
               - 'docker-compose.server.yml'
               - 'docker-compose.server-rs.yml'
-              - 'server/**'
               - 'server-rs/**'
               - 'apps/admin/**'
               - 'protocol/**'
-            ent:
-              - 'server/ent/schema/**'
-              - 'server/go.mod'
-              - 'server/go.sum'
-
   workflow_lint:
     name: Workflow Lint
     runs-on: ubuntu-24.04
@@ -115,17 +100,18 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.full == 'true' }}
     env:
+      GOPROXY: https://proxy.golang.org,direct
       GOCACHE: /home/runner/.cache/go-build
       GOMODCACHE: /home/runner/go/pkg/mod
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Go
+      - name: Set up Go for actionlint
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.0'
-          cache-dependency-path: server/go.sum
+          cache: false
 
       - name: Lint all GitHub Actions workflows
         run: |
@@ -133,66 +119,6 @@ jobs:
           /home/runner/bin/actionlint .github/workflows/*.yml
         env:
           GOBIN: /home/runner/bin
-
-  server:
-    name: Server
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    needs: changes
-    if: ${{ needs.changes.outputs.full == 'true' || needs.changes.outputs.server == 'true' }}
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_USER: dsh
-          POSTGRES_PASSWORD: dsh
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U dsh -d postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DSH_CONNECT_REQUIRE_PG: '1'
-      DSH_CONNECT_TEST_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable
-      GOCACHE: /home/runner/.cache/go-build
-      GOMODCACHE: /home/runner/go/pkg/mod
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.26.0'
-          cache-dependency-path: server/go.sum
-
-      - name: Check Go formatting
-        run: |
-          unformatted="$(gofmt -l server)"
-          if [[ -n "$unformatted" ]]; then
-            printf 'The following Go files need gofmt:\n%s\n' "$unformatted"
-            exit 1
-          fi
-
-      - name: Check ent generated code
-        if: ${{ needs.changes.outputs.full == 'true' || needs.changes.outputs.ent == 'true' }}
-        run: |
-          make ent-gen
-          git diff --exit-code -- server/ent server/go.mod server/go.sum
-          untracked="$(git ls-files --others --exclude-standard -- server/ent server/go.mod server/go.sum)"
-          if [[ -n "$untracked" ]]; then
-            printf 'ent generation produced untracked files:\n%s\n' "$untracked"
-            exit 1
-          fi
-
-      - name: Run go vet
-        run: make vet
-
-      - name: Test PostgreSQL and SQLite stores
-        run: make test-server
 
   connector:
     name: Connector
@@ -256,22 +182,8 @@ jobs:
       - name: Check Rust workspace
         run: make check-server-rs
 
-      - name: Set up Go for preview Worker differential
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.26.0'
-          cache-dependency-path: server/go.sum
-
-      - name: Run Go/Rust preview Worker differential
-        env:
-          DSH_CONNECT_REQUIRE_WORKER_DIFFERENTIAL: '1'
-          DSH_CONNECT_GO_PREVIEW_WORKER_BINARY: ${{ runner.temp }}/dsh-connect-go-preview-worker
-        run: |
-          go -C server build -o "$DSH_CONNECT_GO_PREVIEW_WORKER_BINARY" ./cmd/preview-worker
-          cargo +1.100.1 test --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-preview-worker --test go_differential -- --nocapture
-
   e2e:
-    name: Cross-component E2E
+    name: Rust Cross-component E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     needs: changes
@@ -293,17 +205,9 @@ jobs:
     env:
       DSH_CONNECT_REQUIRE_PG: '1'
       DSH_CONNECT_E2E_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/dsh_connect_e2e?sslmode=disable
-      GOCACHE: /home/runner/.cache/go-build
-      GOMODCACHE: /home/runner/go/pkg/mod
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.26.0'
-          cache-dependency-path: server/go.sum
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -315,38 +219,11 @@ jobs:
       - name: Install Connector dependencies
         run: npm --prefix connector/dsh-plugin ci --no-audit --no-fund
 
-      - name: Test both database dialects
-        run: make test-e2e
-
-      - name: Install Rust for Go/Rust differential
+      - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 
-      - name: Build both Server binaries
-        run: |
-          go -C server build -o "$RUNNER_TEMP/dsh-connect-go" ./cmd/server
-          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-server
-
-      - name: Run Go/Rust differential and Go rollback
-        env:
-          DSH_CONNECT_REQUIRE_DIFFERENTIAL: '1'
-          DSH_CONNECT_GO_SERVER_BINARY: ${{ runner.temp }}/dsh-connect-go
-          DSH_CONNECT_RUST_SERVER_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect-server
-          DSH_CONNECT_TEST_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable
-        run: |
-          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 test --manifest-path server-rs/Cargo.toml -p dsh-connect-infrastructure --test go_differential -- --nocapture
-
-      - name: Run CLI process E2E against Go/Rust Server and PostgreSQL 18
-        env:
-          REQUIRE_DIFFERENTIAL: '1'
-          DSH_CONNECT_REQUIRE_DIFFERENTIAL: '1'
-          DSH_CONNECT_REQUIRE_PG: '1'
-          DSH_CONNECT_GO_SERVER_BINARY: ${{ runner.temp }}/dsh-connect-go
-          DSH_CONNECT_RUST_SERVER_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect-server
-          DSH_CONNECT_CLI_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect
-          DSH_CONNECT_TEST_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable
-        run: |
-          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-cli
-          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 test --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-infrastructure --test cli_server -- --nocapture
+      - name: Build Rust Server
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-server
 
       - name: Run Rust cross-component E2E (active surface)
         env:
@@ -535,7 +412,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     if: always()
-    needs: [changes, workflow_lint, server, server_rs, connector, e2e, admin, mobile, harmony, website, docker]
+    needs: [changes, workflow_lint, server_rs, connector, e2e, admin, mobile, harmony, website, docker]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -545,7 +422,6 @@ jobs:
           bash scripts/ci/check-gate.sh \
             "changes=$CHANGES_RESULT" \
             "workflow_lint=$WORKFLOW_LINT_RESULT" \
-            "server=$SERVER_RESULT" \
             "server_rs=$SERVER_RS_RESULT" \
             "connector=$CONNECTOR_RESULT" \
             "e2e=$E2E_RESULT" \
@@ -557,7 +433,6 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           WORKFLOW_LINT_RESULT: ${{ needs.workflow_lint.result }}
-          SERVER_RESULT: ${{ needs.server.result }}
           SERVER_RS_RESULT: ${{ needs.server_rs.result }}
           CONNECTOR_RESULT: ${{ needs.connector.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
