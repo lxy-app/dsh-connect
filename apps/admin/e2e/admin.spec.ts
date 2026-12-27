@@ -39,6 +39,18 @@ interface ApprovalPolicyPatch {
   revision: number;
 }
 
+type WorkerMetricsMode =
+  | 'ok'
+  | 'warming_up'
+  | 'queued'
+  | 'not_configured'
+  | 'unsupported'
+  | 'unavailable'
+  | 'forbidden'
+  | 'unauthorized'
+  | 'route_404'
+  | 'invalid';
+
 interface Scenario {
   pairingState: 'active' | 'waiting_desktop_authorization' | 'used' | 'expired';
   deviceLoads: number;
@@ -47,6 +59,8 @@ interface Scenario {
   settingsLoads: number;
   metricsLoads: number;
   metricsStatus: number;
+  workerMetricsLoads: number;
+  workerMetricsMode: WorkerMetricsMode;
   goVersion: string;
   policies: MockPolicy[];
   createdPolicies: Array<Omit<MockPolicy, 'policyId' | 'revision' | 'createdAt' | 'updatedAt'>>;
@@ -74,6 +88,8 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
     settingsLoads: 0,
     metricsLoads: 0,
     metricsStatus: 200,
+    workerMetricsLoads: 0,
+    workerMetricsMode: 'ok',
     goVersion: 'rustc 1.100.1',
     policies: [],
     createdPolicies: [],
@@ -202,6 +218,79 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
         memoryRssBytes: 90602291,
         threadCount: 16,
       });
+    }
+    if (path === '/v1/admin/preview-worker/metrics' && method === 'GET') {
+      scenario.workerMetricsLoads += 1;
+      if (scenario.workerMetricsMode === 'route_404') {
+        return route.fulfill({
+          status: 404,
+          contentType: 'text/plain',
+          body: '404 page not found\n',
+        });
+      }
+      if (scenario.workerMetricsMode === 'unavailable') {
+        return json({
+          v: 1,
+          error: {
+            code: 'preview_worker_metrics_unavailable',
+            message: 'preview Worker metrics are temporarily unavailable',
+            retryable: true,
+          },
+        }, 503);
+      }
+      if (scenario.workerMetricsMode === 'forbidden') {
+        return json({ v: 1, error: { code: 'forbidden', message: 'Forbidden', retryable: false } }, 403);
+      }
+      if (scenario.workerMetricsMode === 'unauthorized') {
+        return json({ v: 1, error: { code: 'unauthorized', message: 'Invalid session', retryable: false } }, 401);
+      }
+      if (scenario.workerMetricsMode === 'not_configured') return json({ status: 'not_configured' });
+      if (scenario.workerMetricsMode === 'unsupported') return json({ status: 'unsupported' });
+      if (scenario.workerMetricsMode === 'invalid') {
+        return json({
+          status: 'ok',
+          workerVersion: '',
+          sampledAt: 'not-a-timestamp',
+          processStartedAt: '2026-12-24T20:16:42Z',
+          uptimeSeconds: -5,
+          cpuUsagePercent: 140,
+          logicalCpuCount: 0,
+          memoryRssBytes: 134846669,
+          threadCount: 18,
+          sampleWindowMs: 5002,
+          activeJobs: 9,
+          queuedJobs: -1,
+          maxConcurrency: 2,
+        });
+      }
+      const baseWorkerMetrics = {
+        status: 'ok',
+        workerVersion: '0.4.1',
+        sampledAt: '2026-12-27T04:34:08Z',
+        processStartedAt: '2026-12-24T20:16:42Z',
+        uptimeSeconds: 202646,
+        cpuUsagePercent: 6.4,
+        logicalCpuCount: 8,
+        memoryRssBytes: 134846669,
+        threadCount: 18,
+        sampleWindowMs: 5002,
+        activeJobs: 1,
+        queuedJobs: 0,
+        maxConcurrency: 2,
+      };
+      if (scenario.workerMetricsMode === 'warming_up') {
+        return json({
+          ...baseWorkerMetrics,
+          status: 'warming_up',
+          cpuUsagePercent: null,
+          sampleWindowMs: null,
+          uptimeSeconds: 4,
+        });
+      }
+      if (scenario.workerMetricsMode === 'queued') {
+        return json({ ...baseWorkerMetrics, activeJobs: 2, maxConcurrency: 2, queuedJobs: 3 });
+      }
+      return json(baseWorkerMetrics);
     }
     if (path === '/v1/admin/policies' && method === 'GET') return json({ policies: scenario.policies });
     if (path === '/v1/admin/policies' && method === 'POST') {
@@ -427,17 +516,26 @@ test('reads runtime settings without rendering unexpected secret fields', async 
   await expect(page.getByText(/secret-database-password/)).toHaveCount(0);
   await expect(page.getByText('secret-e2e-bootstrap-token', { exact: true })).toHaveCount(0);
 
-  await expect(page.getByText('Server 资源占用', { exact: true })).toBeVisible();
-  await expect(page.getByText('当前 Server 进程', { exact: true })).toBeVisible();
-  await expect(page.getByText('指标可用', { exact: true })).toBeVisible();
-  await expect(page.getByText('3.8%', { exact: true })).toBeVisible();
-  await expect(page.getByText('86.4 MiB', { exact: true })).toBeVisible();
-  await expect(page.getByText('6 天 4 小时', { exact: true })).toBeVisible();
-  await expect(page.getByText('16', { exact: true })).toBeVisible();
+  const serverMetricsCard = page.getByTestId('system-metrics-card');
+  const workerMetricsCard = page.getByTestId('preview-worker-card');
+  await expect(serverMetricsCard.getByText('Server 资源占用', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('当前 Server 进程', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('3.8%', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('86.4 MiB', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('6 天 4 小时', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('16', { exact: true })).toBeVisible();
+
+  await expect(workerMetricsCard.getByText('Preview Worker 资源与任务', { exact: true })).toBeVisible();
+  await expect(workerMetricsCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(workerMetricsCard.getByText('6.4%', { exact: true })).toBeVisible();
+  await expect(workerMetricsCard.getByText('128.6 MiB', { exact: true })).toBeVisible();
+  await expect(workerMetricsCard.getByTestId('preview-worker-version')).toHaveText('0.4.1');
   await expect(page.getByText(/演示数据/)).toHaveCount(0);
 
   expect(scenario.settingsLoads).toBeGreaterThanOrEqual(1);
   expect(scenario.metricsLoads).toBeGreaterThanOrEqual(1);
+  expect(scenario.workerMetricsLoads).toBeGreaterThanOrEqual(1);
   expect(scenario.unexpectedRequests).toEqual([]);
 });
 
@@ -448,9 +546,11 @@ test('labels rustc goVersion as Rust 版本 and renders process metrics', async 
 
   await expect(page.getByText('Rust 版本', { exact: true })).toBeVisible();
   await expect(page.getByText('rustc 1.100.1', { exact: true })).toBeVisible();
-  await expect(page.getByText('Server 资源占用', { exact: true })).toBeVisible();
-  await expect(page.getByText('指标可用', { exact: true })).toBeVisible();
-  await expect(page.getByText('3.8%', { exact: true })).toBeVisible();
+  await expect(page.getByText('Go 版本', { exact: true })).toHaveCount(0);
+  const serverMetricsCard = page.getByTestId('system-metrics-card');
+  await expect(serverMetricsCard.getByText('Server 资源占用', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('3.8%', { exact: true })).toBeVisible();
   expect(scenario.unexpectedRequests).toEqual([]);
 });
 
@@ -459,14 +559,15 @@ test('treats plain-text 404 system-metrics as unsupported while keeping settings
   scenario.metricsStatus = 404;
   await page.goto('/settings');
 
-  await expect(page.getByText('当前后端不支持进程资源指标', { exact: true })).toBeVisible();
+  const serverMetricsCard = page.getByTestId('system-metrics-card');
+  await expect(serverMetricsCard.getByText('当前后端不支持进程资源指标', { exact: true })).toBeVisible();
   await expect(
-    page.getByText('当前 Server 未提供进程资源指标接口；可能为未启用 API 模式、较早版本或未开放该扩展的后端', { exact: true }),
+    serverMetricsCard.getByText('当前 Server 未提供进程资源指标接口；可能为未启用 API 模式、较早版本或未开放该扩展的后端', { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText('当前 Server 进程', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('当前 Server 进程', { exact: true })).toBeVisible();
   await expect(page.getByText('https://connect.example.com', { exact: true })).toBeVisible();
   await expect(page.getByText('已连接', { exact: true })).toBeVisible();
-  await expect(page.getByText('指标可用', { exact: true })).toHaveCount(0);
+  await expect(serverMetricsCard.getByText('指标可用', { exact: true })).toHaveCount(0);
 
   // Dev StrictMode may abort and replay the initial effect; once settled, 404 stops auto polling.
   await expect.poll(() => scenario.metricsLoads).toBeGreaterThanOrEqual(1);
@@ -477,15 +578,262 @@ test('treats plain-text 404 system-metrics as unsupported while keeping settings
   // Manual refresh re-probes the endpoint; repeated 404 keeps the neutral unsupported state.
   await page.getByRole('button', { name: /刷\s*新/ }).click();
   await expect.poll(() => scenario.metricsLoads).toBe(settledLoads + 1);
-  await expect(page.getByText('当前后端不支持进程资源指标', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('当前后端不支持进程资源指标', { exact: true })).toBeVisible();
   await expect(page.getByText('https://connect.example.com', { exact: true })).toBeVisible();
 
   // Once the backend provides metrics, manual re-probe restores live cards.
   scenario.metricsStatus = 200;
-  await page.getByRole('button', { name: '重新检测' }).click();
-  await expect(page.getByText('指标可用', { exact: true })).toBeVisible();
-  await expect(page.getByText('3.8%', { exact: true })).toBeVisible();
+  await serverMetricsCard.getByRole('button', { name: /重新检测/ }).click();
+  await expect(serverMetricsCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(serverMetricsCard.getByText('3.8%', { exact: true })).toBeVisible();
   await expect(page.getByText('当前后端不支持进程资源指标', { exact: true })).toHaveCount(0);
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('renders Preview Worker main and secondary metrics, queue pressure and warming_up without overflow', async ({ page }) => {
+  const scenario = await mockAdminApi(page);
+  await page.goto('/settings');
+
+  const serverCard = page.getByTestId('system-metrics-card');
+  const workerCard = page.getByTestId('preview-worker-card');
+  await expect(workerCard.getByText('Preview Worker 资源与任务', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('独立服务 · 当前 Worker 进程', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(workerCard.getByTestId('preview-worker-metric-cpu')).toContainText('6.4%');
+  await expect(workerCard.getByTestId('preview-worker-metric-memory')).toContainText('128.6 MiB');
+  await expect(workerCard.getByTestId('preview-worker-metric-active')).toContainText('1 / 2 个槽位');
+  await expect(workerCard.getByTestId('preview-worker-metric-queued')).toContainText('0 个');
+  await expect(workerCard.getByTestId('preview-worker-version')).toHaveText('0.4.1');
+  await expect(workerCard.getByTestId('preview-worker-uptime')).toHaveText('2 天 8 小时');
+  await expect(workerCard.getByTestId('preview-worker-threads')).toHaveText('18 个');
+  await expect(workerCard.getByText(/CPU\/RSS 仅统计 Worker 主进程，不含 LibreOffice 子进程/)).toBeVisible();
+  await expect(workerCard.getByText(/指标可用不代表每一次文档转换均成功/)).toBeVisible();
+
+  const serverBox = await serverCard.boundingBox();
+  const workerBox = await workerCard.boundingBox();
+  expect(serverBox).not.toBeNull();
+  expect(workerBox).not.toBeNull();
+  expect(workerBox!.y).toBeGreaterThan(serverBox!.y);
+
+  // Full slots + queued jobs highlight task pressure while keeping metrics status separate.
+  scenario.workerMetricsMode = 'queued';
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect(workerCard.getByTestId('preview-worker-metric-active')).toContainText('2 / 2 个槽位');
+  await expect(workerCard.getByTestId('preview-worker-metric-queued')).toContainText('3 个');
+  await expect(workerCard.getByText('排队中', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('指标可用', { exact: true })).toBeVisible();
+
+  scenario.workerMetricsMode = 'warming_up';
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect(workerCard.getByText('正在建立 CPU 采样窗口，其余可用指标正常显示', { exact: true })).toBeVisible();
+  await expect(workerCard.getByTestId('preview-worker-metric-cpu')).toContainText('—');
+  await expect(workerCard.getByTestId('preview-worker-metric-cpu')).toContainText('采样中');
+  await expect(workerCard.getByTestId('preview-worker-metric-cpu')).not.toContainText('0%');
+  await expect(workerCard.getByTestId('preview-worker-metric-memory')).toContainText('128.6 MiB');
+  await expect(workerCard.getByTestId('preview-worker-uptime')).toHaveText('4 秒');
+
+  for (const viewport of [{ width: 800, height: 960 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await expect(workerCard.getByText('Preview Worker 资源与任务', { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('stops Preview Worker polling on not_configured including 60s timers and foreground catch-up, then resumes on ok', async ({ page }) => {
+  await page.clock.install();
+  const scenario = await mockAdminApi(page);
+  scenario.workerMetricsMode = 'not_configured';
+  await page.goto('/settings');
+
+  const workerCard = page.getByTestId('preview-worker-card');
+  await expect(workerCard.getByText('未配置 Office 转换 Worker；PDF 原文件预览不受影响', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('未配置', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('system-metrics-card').getByText('指标可用', { exact: true })).toBeVisible();
+
+  await expect.poll(() => scenario.workerMetricsLoads).toBeGreaterThanOrEqual(1);
+  await page.clock.runFor(1_000);
+  const settledLoads = scenario.workerMetricsLoads;
+  await page.clock.runFor(60_000);
+  expect(scenario.workerMetricsLoads).toBe(settledLoads);
+
+  // Visibility hidden -> visible triggers Server catch-up but never Worker auto catch-up.
+  const serverLoadsBefore = scenario.metricsLoads;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(100);
+  expect(scenario.workerMetricsLoads).toBe(settledLoads);
+  expect(scenario.metricsLoads).toBeGreaterThan(serverLoadsBefore);
+
+  // Manual refresh re-probes once but stays stopped when still not_configured.
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect.poll(() => scenario.workerMetricsLoads).toBe(settledLoads + 1);
+  await page.clock.runFor(30_000);
+  expect(scenario.workerMetricsLoads).toBe(settledLoads + 1);
+  await expect(workerCard.getByText('未配置 Office 转换 Worker；PDF 原文件预览不受影响', { exact: true })).toBeVisible();
+
+  // Worker becomes configured: card manual re-probe restores metrics and auto polling.
+  scenario.workerMetricsMode = 'ok';
+  await workerCard.getByRole('button', { name: /重新检测/ }).click();
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('指标可用', { exact: true })).toBeVisible();
+
+  const recoveredLoads = scenario.workerMetricsLoads;
+  await page.clock.runFor(10_000);
+  await expect.poll(() => scenario.workerMetricsLoads).toBeGreaterThan(recoveredLoads);
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('treats Preview Worker unsupported 200 and plain-text route 404 as stopped unsupported while Server stays healthy', async ({ page }) => {
+  const scenario = await mockAdminApi(page);
+  scenario.workerMetricsMode = 'unsupported';
+  await page.goto('/settings');
+
+  const serverCard = page.getByTestId('system-metrics-card');
+  const workerCard = page.getByTestId('preview-worker-card');
+  await expect(workerCard.getByText('当前 Server 或 Worker 不支持进程资源监控，可手动重新检测', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('不支持', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('独立服务 · 当前 Worker 进程', { exact: true })).toBeVisible();
+  await expect(serverCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(serverCard.getByText('3.8%', { exact: true })).toBeVisible();
+
+  await expect.poll(() => scenario.workerMetricsLoads).toBeGreaterThanOrEqual(1);
+  await page.waitForTimeout(300);
+  const settledLoads = scenario.workerMetricsLoads;
+  await page.waitForTimeout(1_200);
+  expect(scenario.workerMetricsLoads).toBe(settledLoads);
+
+  // Route-level plain-text 404 from old Server also maps to unsupported on manual re-probe.
+  scenario.workerMetricsMode = 'route_404';
+  await workerCard.getByRole('button', { name: /重新检测/ }).click();
+  await expect.poll(() => scenario.workerMetricsLoads).toBe(settledLoads + 1);
+  await expect(workerCard.getByText('当前 Server 或 Worker 不支持进程资源监控，可手动重新检测', { exact: true })).toBeVisible();
+  await expect(serverCard.getByText('指标可用', { exact: true })).toBeVisible();
+
+  scenario.workerMetricsMode = 'ok';
+  await workerCard.getByRole('button', { name: /重新检测/ }).click();
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('指标可用', { exact: true })).toBeVisible();
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('keeps old Worker values on preview_worker_metrics_unavailable 503 without logout or Server/DB impact', async ({ page }) => {
+  const scenario = await mockAdminApi(page);
+  await page.goto('/settings');
+
+  const serverCard = page.getByTestId('system-metrics-card');
+  const workerCard = page.getByTestId('preview-worker-card');
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+
+  scenario.workerMetricsMode = 'unavailable';
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect(workerCard.getByText('Worker 监控暂时不可用；Server 指标与数据库状态不受影响', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('刷新失败', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+  await expect(workerCard.getByTestId('preview-worker-metrics-grid')).toHaveAttribute('data-stale', 'false');
+
+  // Server metrics and DB health are untouched; Admin session is NOT logged out by Worker 503.
+  await expect(serverCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(serverCard.getByText('3.8%', { exact: true })).toBeVisible();
+  await expect(page.getByText('已连接', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /登\s*录/ })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('dsh-connect.admin.session'))).toBe('e2e-browser-session');
+
+  scenario.workerMetricsMode = 'ok';
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect(workerCard.getByText('指标可用', { exact: true })).toBeVisible();
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('handles initial Worker 503 retry and rejects invalid 200 payloads without overwriting good values', async ({ page }) => {
+  const scenario = await mockAdminApi(page);
+  scenario.workerMetricsMode = 'unavailable';
+  await page.goto('/settings');
+
+  const serverCard = page.getByTestId('system-metrics-card');
+  const workerCard = page.getByTestId('preview-worker-card');
+  await expect(workerCard.getByText('暂不可用', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('Worker 监控暂时不可用；Server 指标与数据库状态不受影响', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('检查 office-preview profile、Server–Worker 内网连通和 Token 配置', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('6.4%', { exact: true })).toHaveCount(0);
+  await expect(serverCard.getByText('指标可用', { exact: true })).toBeVisible();
+
+  scenario.workerMetricsMode = 'ok';
+  await workerCard.getByRole('button', { name: /重\s*试/ }).click();
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+
+  // Invalid runtime payload keeps last good values and shows failure warning instead.
+  scenario.workerMetricsMode = 'invalid';
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect(workerCard.getByText('刷新失败', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+  await expect(workerCard.getByTestId('preview-worker-version')).toHaveText('0.4.1');
+  await expect(workerCard.getByText('140%', { exact: true })).toHaveCount(0);
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('handles Worker 403 locally while Admin 401 from Worker endpoint follows existing global sign-out', async ({ page }) => {
+  const scenario = await mockAdminApi(page);
+  scenario.workerMetricsMode = 'forbidden';
+  await page.goto('/settings');
+
+  const serverCard = page.getByTestId('system-metrics-card');
+  const workerCard = page.getByTestId('preview-worker-card');
+  await expect(workerCard.getByText('当前账号无权限查看 Preview Worker 指标', { exact: true })).toBeVisible();
+  await expect(workerCard.getByText('无权限', { exact: true })).toBeVisible();
+  await expect(serverCard.getByText('3.8%', { exact: true })).toBeVisible();
+  await expect(page.getByText('https://connect.example.com', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /登\s*录/ })).toHaveCount(0);
+
+  scenario.workerMetricsMode = 'ok';
+  await workerCard.getByRole('button', { name: /重\s*试/ }).click();
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+
+  // A real Admin 401 (expired Admin token) still follows existing global unauthorized rules.
+  scenario.workerMetricsMode = 'unauthorized';
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect(page.getByRole('button', { name: /登\s*录/ })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('dsh-connect.admin.session'))).toBeNull();
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('marks Preview Worker stale after 30s without success in browser and recovers on next poll', async ({ page }) => {
+  await page.clock.install();
+  const scenario = await mockAdminApi(page);
+  await page.goto('/settings');
+
+  const serverCard = page.getByTestId('system-metrics-card');
+  const workerCard = page.getByTestId('preview-worker-card');
+  const grid = workerCard.getByTestId('preview-worker-metrics-grid');
+  await expect(workerCard.getByText('指标可用', { exact: true })).toBeVisible();
+
+  scenario.workerMetricsMode = 'unavailable';
+  await page.clock.runFor(10_000);
+  await expect(workerCard.getByText('刷新失败', { exact: true })).toBeVisible();
+  await expect(grid).toHaveAttribute('data-stale', 'false');
+
+  await page.clock.runFor(19_000); // 29s since last success
+  await expect(grid).toHaveAttribute('data-stale', 'false');
+  await expect(workerCard.getByText('数据可能已过期', { exact: true })).toHaveCount(0);
+
+  await page.clock.runFor(2_000); // 31s since last success
+  await expect(workerCard.getByText('数据可能已过期', { exact: true })).toBeVisible();
+  await expect(grid).toHaveAttribute('data-stale', 'true');
+  await expect(workerCard.getByText('6.4%', { exact: true })).toBeVisible();
+  // Server metrics stayed fresh on their own independent success timestamps.
+  await expect(serverCard.getByText('指标可用', { exact: true })).toBeVisible();
+
+  // Hide aborts and pauses timers; returning visible while failing still skips stopped flags only.
+  scenario.workerMetricsMode = 'ok';
+  await page.clock.runFor(9_000); // next 10s poll at t=40s
+  await expect(workerCard.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(grid).toHaveAttribute('data-stale', 'false');
   expect(scenario.unexpectedRequests).toEqual([]);
 });
 

@@ -17,6 +17,7 @@ Server 的数据库仅为 **PostgreSQL 18**，不引入其他数据库类型或�
 | `crates/infrastructure` | Infrastructure | 配置、日志、任务监督、PostgreSQL 连接/migration，以及附件文件存储/预览与 SMTP 邮件适配器 |
 | `crates/server` | Start | 唯一 Server 业务 composition root；组装配置、用例、适配器和退出流程 |
 | `crates/preview-worker` | 独立隔离服务 | 无数据库的 Office-to-PDF Worker；自有 env 配置、HTTP 入口和 LibreOffice 进程组装，不依赖 Server 业务层 |
+| `crates/process-metrics` | 通用进程采集 | 无项目内依赖的当前进程 CPU/RSS/运行时长/线程采集、容量 1 快照与关停；供 Server 与 Worker 复用 |
 | `crates/cli` | 独立管理入口 | 面向 AI 与运维人员的 `dsh-connect` CLI；只调用版本化 Server API，不依赖 `app`/`domain`/`adapter`/`infrastructure`/`sqlx` |
 
 依赖方向：
@@ -135,7 +136,7 @@ docker compose -f docker-compose.server-rs.yml --profile office-preview up -d
 
 启用 Compose profile 前，在根目录 `.env` 设置独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，并在挂载的 TOML 中设置相同的 `preview_worker_token` 与 `preview_worker_url = "http://preview-worker:8788"`。Worker 不发布宿主机端口，只与 Server 加入无外网的 `preview-internal` 网络。
 
-同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；API 必须显式启用（`api_enabled = true`）后才能登录。当前 Admin SPA 现役页面与激活/个人中心调用的管理 API（overview、users、devices、policies、sessions、approval-policy、interactions 只读投影、mobile-devices、invitations、audit、settings、system-metrics、`/v1/me/*` 与 `/v1/invitations/*`）均已在 `api_enabled=true` 模式挂接；旧 Expert 审核写接口与 Admin 代答 interaction 按退役/v1 边界不实现（Admin 页只读展示 pending，作答仅由 Mobile decision 完成）。`admin_origin` 配置跨域 Origin 白名单；路由级 plain-text 404/405 与业务 v1 JSON 404 由 `crates/server/tests/http_surface.rs` 覆盖验证，header/慢头/空闲连接防护由传输层执行；公网与生产部署仍需完成 [TODO.md](TODO.md) 的真实环境验收。
+同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；API 必须显式启用（`api_enabled = true`）后才能登录。当前 Admin SPA 现役页面与激活/个人中心调用的管理 API（overview、users、devices、policies、sessions、approval-policy、interactions 只读投影、mobile-devices、invitations、audit、settings、system-metrics、preview-worker/metrics、`/v1/me/*` 与 `/v1/invitations/*`）均已在 `api_enabled=true` 模式挂接；旧 Expert 审核写接口与 Admin 代答 interaction 按退役/v1 边界不实现（Admin 页只读展示 pending，作答仅由 Mobile decision 完成）。`admin_origin` 配置跨域 Origin 白名单；路由级 plain-text 404/405 与业务 v1 JSON 404 由 `crates/server/tests/http_surface.rs` 覆盖验证，header/慢头/空闲连接防护由传输层执行；公网与生产部署仍需完成 [TODO.md](TODO.md) 的真实环境验收。
 
 显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `server_url`；如需上传附件，确认 TOML 中 `attachments_mode = "readwrite"`。只有专用实例允许设置 `run_migrations=true`；同一数据库同一时刻只允许一个实例执行自动迁移。镜像构建/发布本身只代表产物已生成，部署可用性仍需按 [TODO.md](TODO.md) 完成对应环境验收。
 
@@ -425,6 +426,8 @@ Server 测试按以下分层组织（均在仓库根目录执行命令）：
 
 `crates/preview-worker` 提供独立二进制 `dsh-connect-preview-worker`（使用自身环境变量配置，内部 HTTP 接口见下文）；根目录执行 `make run-preview-worker` 即可启动。它不读取主 Server TOML、不连接数据库，`GET /healthz` 返回 `ok\n`，`POST /convert` 只接受共享 Bearer Token、固定 Office 扩展名和原始字节。Worker 侧环境变量（`server-rs/crates/preview-worker/src/config.rs`）：`DSH_CONNECT_PREVIEW_WORKER_TOKEN`（必填）、`DSH_CONNECT_MAX_PREVIEW_BYTES`（默认 50 MiB）、`DSH_CONNECT_PREVIEW_TIMEOUT`（默认 `90s`）、`DSH_CONNECT_PREVIEW_CONCURRENCY`（默认 2，1..=64）、`DSH_CONNECT_PREVIEW_SOFFICE`（可选 `soffice` 路径覆盖）、`DSH_CONNECT_PREVIEW_LISTEN_ADDR`（默认 `127.0.0.1:8788`）。
 
+Worker 另提供仅内网使用的 `GET /internal/metrics`：复用同一个必填 Bearer Token，先鉴权再读取缓存，返回当前 Worker 主进程的 CPU/RSS/运行时长/线程数及 `activeJobs`、`queuedJobs`、`maxConcurrency`。处理中任务覆盖持槽后的上传、转换、结果读取与取消清理；排队任务使用 RAII 覆盖等待超时与断连。CPU/RSS 不含 LibreOffice 子进程，指标可用不代表每次转换成功。Worker main 持有采样器并在原 10 秒关停预算内停止，监控请求不占用转换槽位。
+
 - 输入流式写入每请求 0700 临时目录中的固定 `source.<ext>`（0600），不使用展示文件名。LibreOffice 无 Shell 执行，stdio 置空，只获得 `HOME/TMPDIR/SAL_DISABLE_OPENCL` 与可选 `PATH/LANG`；Worker Token 和其它部署秘密不会进入子进程。
 - 并发槽覆盖排队、写输入、转换和输出读取。排队与上传受统一 deadline 约束；每个占槽转换由独立有界任务持有，超时或 HTTP Future 断连取消都会终止整个 LibreOffice 进程组、等待直接子进程回收后才释放槽位和目录。Compose 与 smoke 启用 `init` 回收重托管孤儿；上传超时防止慢上传长期占用转换槽。
 - Worker 单元测试（`crates/preview-worker/src/` 内 `#[cfg(test)]`）覆盖配置解析、Bearer 鉴权、固定文件名、并发与排队、上传/转换超时和 PDF 校验。Worker 真实二进制传输测试 `crates/preview-worker/tests/transport.rs`（Unix）覆盖路径清洗/header/keep-alive 与 404/405、慢头与 10s 空闲回收间隔、SIGINT/SIGTERM 预算内退出、挂起转换在中止预算内终止以及第二次信号立即强退。Server 侧预览集成测试 `crates/infrastructure/tests/attachment_preview.rs` 使用 mock Worker 覆盖 PDF 直出/ETag/304、Office 转换、单 flight 合并、缓存共享与损坏自愈、并发上限、超时取消、错误映射和撤权 403（PDF 预览无需 Worker）。
@@ -517,6 +520,7 @@ Admin 使用 bearer session，也接受配置后的 Bootstrap Bearer 并映射�
 - `GET /v1/admin/interactions` 返回当前 pending approval/question 的只读投影，含审批原因与题目，不含决定、答案或文件系统路径。
 - `GET /v1/admin/settings` 仅 owner/admin 可读，返回 Server URL、token/session/command/attachment TTL、附件模式与大小限制，以及真实数据库探测（测试见 `crates/infrastructure/tests/admin_settings.rs`）。响应中的线上字段名 `goVersion` 为兼容保留，值仅为 Rust 工具链版本字符串：构建期由 `crates/server/build.rs` 解析 `rustc --version` 注入 `"rustc <version>"`（如 `"rustc 1.100.1"`），在 `crates/server/src/main.rs` 写入 `rust_version` 配置后填入该 wire 槽位；`admin_settings.rs` 测试断言其非空且以 `"rustc "` 为前缀。
 - `GET /v1/admin/system-metrics` 为只读扩展接口，权限与 settings 相同；后台每 5 秒采样当前主进程，Admin 展示归一化 CPU、RSS 字节、运行时长与线程数（平台不支持时为 null）。handler 只读容量 1 的最新快照，不查数据库；首次 CPU 窗口为 `warming_up`，最新采样失败、任务终止或服务端快照超过 15 秒时返回 503 `metrics_unavailable`（跨层 HTTP 测试见 `crates/infrastructure/tests/process_metrics.rs`）。
+- `GET /v1/admin/preview-worker/metrics` 是 Rust 专属 Worker 聚合接口，权限同 settings。Server 经现有 Worker URL/Token 请求内网 `/internal/metrics`，使用 2 秒总超时和 64 KiB 响应上限，不透传上游状态或错误；未配置返回 `not_configured`，旧 Worker 404 返回 `unsupported`，上游认证/网络/采样失败统一 503 `preview_worker_metrics_unavailable`，不会把上游 401 误作 Admin 登出。Admin 使用独立卡片与轮询，Worker 状态不影响 Server 指标和数据库健康。
 - `GET /v1/admin/overview?tz=<IANA>` 使用真实设备、用户、审计、pending 与会话聚合；prompt trend 按 PostgreSQL 幂等完成记录和 IANA/DST 日界统计 7 天，recentActivity 最多 8 条、sessions 最多 5 条，并返回实际 warnings，不再使用占位值。
 - `GET /v1/admin/users/{userId}/access-preview` 按 `(owner ∪ enabled policy) ∩ desktop grants ∩ visibility` 计算有效访问，隐藏/无 scopes 工作区不返回，在线状态来自真实 Hub。
 - 历史 Expert Release 提供只读列表与详情；退役 approve/reject/withdraw 和 Mobile Expert 目录/prompt 不注册路由。

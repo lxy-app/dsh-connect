@@ -779,6 +779,7 @@ dependencies = [
  "bcrypt",
  "data-encoding",
  "dsh-connect-domain",
+ "dsh-connect-process-metrics",
  "getrandom 0.3.4",
  "hex",
  "hmac 0.12.1",
@@ -835,6 +836,7 @@ dependencies = [
  "dsh-connect-adapter",
  "dsh-connect-app",
  "dsh-connect-domain",
+ "dsh-connect-process-metrics",
  "dsh-connect-protocol",
  "futures-util",
  "hex",
@@ -868,6 +870,8 @@ version = "0.4.1"
 dependencies = [
  "anyhow",
  "axum",
+ "dsh-connect-process-metrics",
+ "dsh-connect-protocol",
  "futures-util",
  "http-body-util",
  "hyper",
@@ -880,6 +884,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-tungstenite 0.28.0",
  "tokio-util",
@@ -887,6 +892,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "dsh-connect-process-metrics"
+version = "0.4.1"
+dependencies = [
+ "sysinfo",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

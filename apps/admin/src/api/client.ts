@@ -174,6 +174,37 @@ export interface AdminSystemMetrics {
   threadCount: number | null;
 }
 
+/** Full Preview Worker process + job snapshot for GET /v1/admin/preview-worker/metrics. */
+export interface AdminPreviewWorkerMetrics {
+  status: 'ok' | 'warming_up';
+  workerVersion: string;
+  sampledAt: string;
+  processStartedAt: string;
+  uptimeSeconds: number;
+  cpuUsagePercent: number | null;
+  logicalCpuCount: number;
+  memoryRssBytes: number;
+  threadCount: number | null;
+  sampleWindowMs: number | null;
+  activeJobs: number;
+  queuedJobs: number;
+  maxConcurrency: number;
+}
+
+export interface AdminPreviewWorkerNotConfigured {
+  status: 'not_configured';
+}
+
+export interface AdminPreviewWorkerUnsupported {
+  status: 'unsupported';
+}
+
+/** Bare JSON discriminated union from GET /v1/admin/preview-worker/metrics. */
+export type AdminPreviewWorkerMetricsResponse =
+  | AdminPreviewWorkerMetrics
+  | AdminPreviewWorkerNotConfigured
+  | AdminPreviewWorkerUnsupported;
+
 export interface Overview {
   devices: Record<string, number>;
   users: Record<string, number>;
@@ -516,6 +547,10 @@ export const adminApi = {
 
   systemMetrics(signal?: AbortSignal): Promise<AdminSystemMetrics> {
     return request<AdminSystemMetrics>('/v1/admin/system-metrics', { signal });
+  },
+
+  previewWorkerMetrics(signal?: AbortSignal): Promise<AdminPreviewWorkerMetricsResponse> {
+    return request<AdminPreviewWorkerMetricsResponse>('/v1/admin/preview-worker/metrics', { signal });
   },
 
   async users(signal?: AbortSignal): Promise<AdminUser[]> {

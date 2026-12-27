@@ -2,11 +2,11 @@ import { App as AntApp } from 'antd';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client';
-import type { AdminSettings, AdminSystemMetrics, AdminUser, Role } from '../api/client';
+import type { AdminPreviewWorkerMetrics, AdminSettings, AdminSystemMetrics, AdminUser, Role } from '../api/client';
 import { formatDateTime } from '../utils/format';
 import { SettingsPage } from './SettingsPage';
 
-const apiMocks = vi.hoisted(() => ({ settings: vi.fn(), systemMetrics: vi.fn() }));
+const apiMocks = vi.hoisted(() => ({ settings: vi.fn(), systemMetrics: vi.fn(), previewWorkerMetrics: vi.fn() }));
 const useAuthMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../api/client', async (importOriginal) => {
@@ -17,6 +17,7 @@ vi.mock('../api/client', async (importOriginal) => {
       ...actual.adminApi,
       settings: apiMocks.settings,
       systemMetrics: apiMocks.systemMetrics,
+      previewWorkerMetrics: apiMocks.previewWorkerMetrics,
     },
   };
 });
@@ -58,6 +59,22 @@ const metrics: AdminSystemMetrics = {
   logicalCpuCount: 8,
   memoryRssBytes: 90602291,
   threadCount: 16,
+};
+
+const workerMetrics: AdminPreviewWorkerMetrics = {
+  status: 'ok',
+  workerVersion: '0.4.1',
+  sampledAt: '2026-12-27T04:34:08Z',
+  processStartedAt: '2026-12-24T20:16:42Z',
+  uptimeSeconds: 202646,
+  cpuUsagePercent: 6.4,
+  logicalCpuCount: 8,
+  memoryRssBytes: 134846669,
+  threadCount: 18,
+  sampleWindowMs: 5002,
+  activeJobs: 1,
+  queuedJobs: 0,
+  maxConcurrency: 2,
 };
 
 function setRole(role: Role) {
@@ -115,6 +132,14 @@ function metricCard(testId: string): HTMLElement {
   return screen.getByTestId(testId);
 }
 
+function serverCard(): HTMLElement {
+  return screen.getByTestId('system-metrics-card');
+}
+
+function workerCard(): HTMLElement {
+  return screen.getByTestId('preview-worker-card');
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -124,10 +149,12 @@ afterEach(() => {
 beforeEach(() => {
   apiMocks.settings.mockReset();
   apiMocks.systemMetrics.mockReset();
+  apiMocks.previewWorkerMetrics.mockReset();
   useAuthMock.mockReset();
   setRole('admin');
   apiMocks.settings.mockResolvedValue(settings);
   apiMocks.systemMetrics.mockResolvedValue(metrics);
+  apiMocks.previewWorkerMetrics.mockResolvedValue(workerMetrics);
 });
 
 describe('SettingsPage', () => {
@@ -159,8 +186,11 @@ describe('SettingsPage', () => {
 
     expect(screen.getByText('Server 资源占用')).toBeInTheDocument();
     expect(screen.getByText('当前 Server 进程')).toBeInTheDocument();
-    expect(screen.getByText('指标可用')).toBeInTheDocument();
-    expect(screen.getByText(`采样于 ${formatDateTime(metrics.sampledAt)}`)).toBeInTheDocument();
+    expect(within(serverCard()).getByText('指标可用')).toBeInTheDocument();
+    expect(screen.getByText('Preview Worker 资源与任务')).toBeInTheDocument();
+    expect(within(workerCard()).getByText('指标可用')).toBeInTheDocument();
+    expect(within(workerCard()).getByText('6.4%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText(`采样于 ${formatDateTime(metrics.sampledAt)}`)).toBeInTheDocument();
     expect(within(metricCard('metric-cpu')).getByText('3.8%')).toBeInTheDocument();
     expect(within(metricCard('metric-memory')).getByText('86.4 MiB')).toBeInTheDocument();
     expect(within(metricCard('metric-uptime')).getByText('6 天 4 小时')).toBeInTheDocument();
@@ -194,29 +224,42 @@ describe('SettingsPage', () => {
     await screen.findByText('当前账号没有系统设置权限');
     expect(apiMocks.settings).not.toHaveBeenCalled();
     expect(apiMocks.systemMetrics).not.toHaveBeenCalled();
+    expect(apiMocks.previewWorkerMetrics).not.toHaveBeenCalled();
     expect(screen.queryByText('https://connect.example.com')).not.toBeInTheDocument();
     expect(screen.queryByText('Server 资源占用')).not.toBeInTheDocument();
+    expect(screen.queryByText('Preview Worker 资源与任务')).not.toBeInTheDocument();
   });
 
-  it('starts settings and system-metrics in parallel with independent loading states', async () => {
+  it('starts settings, system-metrics and preview-worker metrics in parallel with independent loading states', async () => {
     useFakeClock();
     const settingsDef = deferred<AdminSettings>();
     const metricsDef = deferred<AdminSystemMetrics>();
+    const workerDef = deferred<AdminPreviewWorkerMetrics>();
     apiMocks.settings.mockReturnValue(settingsDef.promise);
     apiMocks.systemMetrics.mockReturnValue(metricsDef.promise);
+    apiMocks.previewWorkerMetrics.mockReturnValue(workerDef.promise);
 
     renderSettingsPage();
     expect(apiMocks.settings).toHaveBeenCalledTimes(1);
     expect(apiMocks.systemMetrics).toHaveBeenCalledTimes(1);
+    expect(apiMocks.previewWorkerMetrics).toHaveBeenCalledTimes(1);
     expect(lastSignal(apiMocks.settings, 0).aborted).toBe(false);
     expect(lastSignal(apiMocks.systemMetrics, 0).aborted).toBe(false);
+    expect(lastSignal(apiMocks.previewWorkerMetrics, 0).aborted).toBe(false);
 
     await act(async () => {
       metricsDef.resolve(metrics);
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(screen.getByText('3.8%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('3.8%')).toBeInTheDocument();
+    expect(within(workerCard()).queryByText('6.4%')).not.toBeInTheDocument();
     expect(screen.queryByText('https://connect.example.com')).not.toBeInTheDocument();
+
+    await act(async () => {
+      workerDef.resolve(workerMetrics);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(within(workerCard()).getByText('6.4%')).toBeInTheDocument();
 
     await act(async () => {
       settingsDef.resolve(settings);
@@ -235,7 +278,7 @@ describe('SettingsPage', () => {
     });
     renderSettingsPage();
 
-    await screen.findByText('正在建立 CPU 采样窗口，其余可用指标正常显示');
+    await within(serverCard()).findByText('正在建立 CPU 采样窗口，其余可用指标正常显示');
     const cpu = metricCard('metric-cpu');
     expect(within(cpu).getByText('—')).toBeInTheDocument();
     expect(within(cpu).getByText('采样中')).toBeInTheDocument();
@@ -249,7 +292,7 @@ describe('SettingsPage', () => {
     apiMocks.systemMetrics.mockResolvedValue({ ...metrics, threadCount: null });
     renderSettingsPage();
 
-    await screen.findByText('指标可用');
+    await within(serverCard()).findByText('指标可用');
     const threads = metricCard('metric-threads');
     expect(within(threads).getByText('—')).toBeInTheDocument();
     expect(within(threads).getByText('当前平台不支持线程数采集')).toBeInTheDocument();
@@ -399,8 +442,10 @@ describe('SettingsPage', () => {
     useFakeClock();
     const settingsDef = deferred<AdminSettings>();
     const metricsDef = deferred<AdminSystemMetrics>();
+    const workerDef = deferred<AdminPreviewWorkerMetrics>();
     apiMocks.settings.mockReturnValue(settingsDef.promise);
     apiMocks.systemMetrics.mockReturnValue(metricsDef.promise);
+    apiMocks.previewWorkerMetrics.mockReturnValue(workerDef.promise);
 
     const view = render(
       <AntApp>
@@ -420,30 +465,35 @@ describe('SettingsPage', () => {
     expect(screen.getByText('当前账号没有系统设置权限')).toBeInTheDocument();
     expect(settingsSignal.aborted).toBe(true);
     expect(metricsSignal.aborted).toBe(true);
+    expect(lastSignal(apiMocks.previewWorkerMetrics, 0).aborted).toBe(true);
 
     await advance(60_000);
     expect(apiMocks.settings).toHaveBeenCalledTimes(1);
     expect(apiMocks.systemMetrics).toHaveBeenCalledTimes(1);
+    expect(apiMocks.previewWorkerMetrics).toHaveBeenCalledTimes(1);
   });
 
   it('keeps last successful metrics with warning on 503 and keeps settings and DB unaffected', async () => {
     useFakeClock();
     renderSettingsPage();
     await flush();
-    expect(screen.getByText('3.8%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('3.8%')).toBeInTheDocument();
 
     apiMocks.systemMetrics.mockRejectedValue(new ApiError(503, 'metrics_unavailable', 'Process metrics unavailable', true));
     await advance(10_000);
-    expect(screen.getByText('资源指标暂时不可用；配置与数据库状态不受影响')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('资源指标暂时不可用；配置与数据库状态不受影响')).toBeInTheDocument();
     expect(
-      screen.getByText(`当前显示最后一次成功响应中的数据，采样于 ${formatDateTime(metrics.sampledAt)}`),
+      within(serverCard()).getByText(`当前显示最后一次成功响应中的数据，采样于 ${formatDateTime(metrics.sampledAt)}`),
     ).toBeInTheDocument();
-    expect(screen.getByText('3.8%')).toBeInTheDocument();
-    expect(screen.getByText('刷新失败')).toBeInTheDocument();
-    expect(screen.queryByText('指标可用')).not.toBeInTheDocument();
-    expect(screen.queryByText('数据可能已过期')).not.toBeInTheDocument();
+    expect(within(serverCard()).getByText('3.8%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('刷新失败')).toBeInTheDocument();
+    expect(within(serverCard()).queryByText('指标可用')).not.toBeInTheDocument();
+    expect(within(serverCard()).queryByText('数据可能已过期')).not.toBeInTheDocument();
     expect(screen.getByText('https://connect.example.com')).toBeInTheDocument();
     expect(screen.getByText('已连接')).toBeInTheDocument();
+    // Worker metrics remain completely independent and healthy.
+    expect(within(workerCard()).getByText('指标可用')).toBeInTheDocument();
+    expect(within(workerCard()).getByText('6.4%')).toBeInTheDocument();
     expect(screen.getByTestId('system-metrics-grid').getAttribute('data-stale')).toBe('false');
 
     // Transient 503 does not stop background metrics retries.
@@ -457,16 +507,16 @@ describe('SettingsPage', () => {
     renderSettingsPage();
     await flush();
 
-    expect(screen.getByText('资源指标暂不可用')).toBeInTheDocument();
-    expect(screen.getByText('资源指标暂时不可用；配置与数据库状态不受影响')).toBeInTheDocument();
-    expect(screen.queryByText('3.8%')).not.toBeInTheDocument();
-    expect(screen.queryByText('指标可用')).not.toBeInTheDocument();
+    expect(within(serverCard()).getByText('资源指标暂不可用')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('资源指标暂时不可用；配置与数据库状态不受影响')).toBeInTheDocument();
+    expect(within(serverCard()).queryByText('3.8%')).not.toBeInTheDocument();
+    expect(within(serverCard()).queryByText('指标可用')).not.toBeInTheDocument();
     expect(screen.getByText('https://connect.example.com')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
+    fireEvent.click(within(serverCard()).getByRole('button', { name: /重\s*试/ }));
     await flush();
-    expect(screen.getByText('3.8%')).toBeInTheDocument();
-    expect(screen.getByText('指标可用')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('3.8%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('指标可用')).toBeInTheDocument();
   });
 
   it('marks data stale only after 30s of monotonic time without success, not wall-clock skew', async () => {
@@ -477,32 +527,32 @@ describe('SettingsPage', () => {
     renderSettingsPage();
     await flush();
     // Old server wall clock alone must not mark data stale.
-    expect(screen.getByText('指标可用')).toBeInTheDocument();
-    expect(screen.queryByText('数据可能已过期')).not.toBeInTheDocument();
+    expect(within(serverCard()).getByText('指标可用')).toBeInTheDocument();
+    expect(within(serverCard()).queryByText('数据可能已过期')).not.toBeInTheDocument();
 
     await advance(10_000); // first failed poll
-    expect(screen.getByText('刷新失败')).toBeInTheDocument();
-    expect(screen.queryByText('数据可能已过期')).not.toBeInTheDocument();
+    expect(within(serverCard()).getByText('刷新失败')).toBeInTheDocument();
+    expect(within(serverCard()).queryByText('数据可能已过期')).not.toBeInTheDocument();
 
     await advance(19_000); // 29s elapsed since last success
-    expect(screen.queryByText('数据可能已过期')).not.toBeInTheDocument();
+    expect(within(serverCard()).queryByText('数据可能已过期')).not.toBeInTheDocument();
     expect(screen.getByTestId('system-metrics-grid').getAttribute('data-stale')).toBe('false');
 
     await advance(2_000); // 31s elapsed since last success
-    expect(screen.getByText('数据可能已过期')).toBeInTheDocument();
-    expect(screen.queryByText('指标可用')).not.toBeInTheDocument();
+    expect(within(serverCard()).getByText('数据可能已过期')).toBeInTheDocument();
+    expect(within(serverCard()).queryByText('指标可用')).not.toBeInTheDocument();
     const grid = screen.getByTestId('system-metrics-grid');
     expect(grid.getAttribute('data-stale')).toBe('true');
     expect(grid.style.opacity).toBe('0.6');
-    expect(screen.getByText('3.8%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('3.8%')).toBeInTheDocument();
     expect(screen.getByText('https://connect.example.com')).toBeInTheDocument();
 
     // Recovery restores live values and freshness.
     apiMocks.systemMetrics.mockResolvedValueOnce({ ...metrics, cpuUsagePercent: 5.2 });
     await advance(9_000); // t=40s poll fires
-    expect(screen.getByText('5.2%')).toBeInTheDocument();
-    expect(screen.getByText('指标可用')).toBeInTheDocument();
-    expect(screen.queryByText('数据可能已过期')).not.toBeInTheDocument();
+    expect(within(serverCard()).getByText('5.2%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('指标可用')).toBeInTheDocument();
+    expect(within(serverCard()).queryByText('数据可能已过期')).not.toBeInTheDocument();
     expect(grid.getAttribute('data-stale')).toBe('false');
   });
 
@@ -512,17 +562,19 @@ describe('SettingsPage', () => {
     const first = renderSettingsPage();
     await flush();
 
-    expect(screen.getByText('当前后端不支持进程资源指标')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('当前后端不支持进程资源指标')).toBeInTheDocument();
     expect(
-      screen.getByText('当前 Server 未提供进程资源指标接口；可能为未启用 API 模式、较早版本或未开放该扩展的后端'),
+      within(serverCard()).getByText('当前 Server 未提供进程资源指标接口；可能为未启用 API 模式、较早版本或未开放该扩展的后端'),
     ).toBeInTheDocument();
     expect(screen.getByText('当前 Server 进程')).toBeInTheDocument();
     expect(screen.getByText('https://connect.example.com')).toBeInTheDocument();
     expect(screen.getByText('已连接')).toBeInTheDocument();
-    expect(screen.queryByText('指标可用')).not.toBeInTheDocument();
+    expect(within(serverCard()).queryByText('指标可用')).not.toBeInTheDocument();
 
     await advance(60_000);
     expect(apiMocks.systemMetrics).toHaveBeenCalledTimes(1);
+    // Worker polling is independent from Server unsupported stop.
+    expect(apiMocks.previewWorkerMetrics.mock.calls.length).toBeGreaterThan(1);
 
     // Manual refresh probes again even though endpoint was 404.
     apiMocks.systemMetrics.mockRejectedValueOnce(new ApiError(404, 'unknown_error', 'Request failed'));
@@ -547,12 +599,12 @@ describe('SettingsPage', () => {
     apiMocks.systemMetrics.mockRejectedValueOnce(new ApiError(404, 'unknown_error', 'Request failed'));
     renderSettingsPage();
     await flush();
-    expect(screen.getByText('当前后端不支持进程资源指标')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('当前后端不支持进程资源指标')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+    fireEvent.click(within(serverCard()).getByRole('button', { name: '重新检测' }));
     await flush();
-    expect(screen.getByText('3.8%')).toBeInTheDocument();
-    expect(screen.getByText('指标可用')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('3.8%')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('指标可用')).toBeInTheDocument();
     expect(screen.queryByText('当前后端不支持进程资源指标')).not.toBeInTheDocument();
 
     await advance(10_000);
@@ -565,9 +617,9 @@ describe('SettingsPage', () => {
     renderSettingsPage();
     await flush();
 
-    expect(screen.getByText('登录状态已失效，请重新登录')).toBeInTheDocument();
-    expect(screen.queryByText('资源指标暂时不可用；配置与数据库状态不受影响')).not.toBeInTheDocument();
-    expect(screen.queryByText('资源指标暂不可用')).not.toBeInTheDocument();
+    expect(within(serverCard()).getByText('登录状态已失效，请重新登录')).toBeInTheDocument();
+    expect(within(serverCard()).queryByText('资源指标暂时不可用；配置与数据库状态不受影响')).not.toBeInTheDocument();
+    expect(within(serverCard()).queryByText('资源指标暂不可用')).not.toBeInTheDocument();
     expect(screen.getByText('https://connect.example.com')).toBeInTheDocument();
 
     await advance(60_000);
@@ -580,11 +632,11 @@ describe('SettingsPage', () => {
     renderSettingsPage();
     await flush();
 
-    expect(screen.getByText('当前账号无权限查看进程资源指标')).toBeInTheDocument();
-    expect(screen.getByText('无权限')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('当前账号无权限查看进程资源指标')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('无权限')).toBeInTheDocument();
     expect(screen.getByText('https://connect.example.com')).toBeInTheDocument();
     expect(screen.getByText('已连接')).toBeInTheDocument();
-    expect(screen.queryByText('指标可用')).not.toBeInTheDocument();
+    expect(within(serverCard()).queryByText('指标可用')).not.toBeInTheDocument();
 
     await advance(60_000);
     expect(apiMocks.systemMetrics).toHaveBeenCalledTimes(1);
@@ -596,7 +648,7 @@ describe('SettingsPage', () => {
 
     await screen.findByText('Server 当前无法连接数据库，请检查部署与数据库状态');
     expect(screen.getByText('连接失败')).toBeInTheDocument();
-    expect(screen.getByText('指标可用')).toBeInTheDocument();
+    expect(within(serverCard()).getByText('指标可用')).toBeInTheDocument();
     expect(screen.getByText('3.8%')).toBeInTheDocument();
   });
 });

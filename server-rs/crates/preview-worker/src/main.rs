@@ -6,6 +6,7 @@ use dsh_connect_preview_worker::{
     shutdown::{install_signal_handler, next_signal, reserve_tail, run_bounded},
     transport::{self, TransportConfig},
 };
+use dsh_connect_process_metrics::spawn_process_metrics_sampler;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
@@ -25,11 +26,13 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("could not bind preview Worker at {bind_addr}"))?;
     let local_addr = listener.local_addr()?;
-    let worker = Worker::new(config);
 
     let mut signals = install_signal_handler(|code| std::process::exit(code))?;
     let shutdown = CancellationToken::new();
     let force_close = CancellationToken::new();
+    // main owns the sampler handle; Worker only receives a cloneable reader.
+    let process_metrics = spawn_process_metrics_sampler(shutdown.clone());
+    let worker = Worker::with_process_metrics(config, process_metrics.reader());
     let mut server = transport::serve(
         listener,
         worker.router(),
@@ -69,6 +72,15 @@ async fn main() -> anyhow::Result<()> {
     )
     .await;
 
+    // Stop the sampler within the same drain deadline so readers become
+    // unavailable before in-flight HTTP work finishes draining.
+    run_bounded(
+        drain_deadline,
+        "preview Worker process metrics sampler",
+        process_metrics.shutdown(),
+    )
+    .await;
+
     // 2. Let in-flight conversions/HTTP responses finish within remaining budget;
     //    idle keep-alive and slow-header connections close immediately on graceful
     //    shutdown signal to their hyper connection tasks.
@@ -85,6 +97,7 @@ async fn main() -> anyhow::Result<()> {
         let _ = tokio::time::timeout(Duration::from_millis(200), &mut server.join).await;
     }
     force_close.cancel();
+    drop(process_metrics);
 
     match serve_error {
         Some(error) => Err(error),

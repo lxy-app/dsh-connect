@@ -5,6 +5,7 @@ pub mod admin;
 pub mod admin_access;
 pub mod admin_interactions;
 pub mod admin_operations;
+pub mod admin_preview_worker_metrics;
 pub mod admin_sessions;
 pub mod admin_settings;
 pub mod admin_system_metrics;
