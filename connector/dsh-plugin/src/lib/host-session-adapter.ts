@@ -43,7 +43,8 @@ import { attachmentID, extractAttachmentCandidates, extractMessageAttachmentCand
 import type { AttachmentCandidate, MessageAttachmentCandidate } from './attachment-extract.js';
 import { AttachmentFetcher, guessKind, guessMime } from './attachment-fetch.js';
 import type { AttachmentByteReader, AttachmentUploader, MessageAttachmentByteReader } from './attachment-fetch.js';
-import { displayName, evaluateAttachmentPath, ATTACHMENT_ERROR_TOO_LARGE, ATTACHMENT_ERROR_UNAVAILABLE } from './attachment-policy.js';
+import type { AttachmentDiagnosticSink } from './attachment-diagnostics.js';
+import { displayName, evaluateAttachmentPath, ATTACHMENT_ERROR_TOO_LARGE, ATTACHMENT_ERROR_UNAVAILABLE, ATTACHMENT_ERROR_UNKNOWN } from './attachment-policy.js';
 import { CursorJournal } from './cursor-journal.js';
 import {
   feedbackDeleteInput,
@@ -284,6 +285,7 @@ export interface AttachmentWiring {
   readonly readBytes: AttachmentByteReader;
   readonly readMessage?: MessageAttachmentByteReader;
   readonly upload: AttachmentUploader;
+  readonly diagnostic?: AttachmentDiagnosticSink;
   readonly maxBytes?: number;
   readonly allowOutsideWorkspace?: boolean;
   readonly toolAllowlist?: readonly string[];
@@ -364,6 +366,7 @@ export class HostSessionAdapter {
         readBytes: attachments.readBytes,
         ...(attachments.readMessage ? { readMessage: attachments.readMessage } : {}),
         upload: attachments.upload,
+        ...(attachments.diagnostic ? { diagnostic: attachments.diagnostic } : {}),
         maxBytes: attachments.maxBytes ?? DEFAULT_MAX_ATTACHMENT_BYTES,
         resolveWorkspaceRoot: (_sessionId, workspaceId) => this.#workspaceRoot(workspaceId),
       });
@@ -1168,7 +1171,17 @@ export class HostSessionAdapter {
     if (!/^att_[A-Za-z0-9_-]{8,64}$/.test(attachmentId)) {
       throw protocolError('invalid_request', 'attachmentId is required');
     }
-    const result = await this.#attachmentFetcher.fetch({ sessionId, attachmentId }, { signal });
+    const fetch = () => this.#attachmentFetcher!.fetch({ sessionId, attachmentId }, { signal });
+    let result;
+    try {
+      result = await fetch();
+    } catch (error) {
+      if (errorCode(error) !== ATTACHMENT_ERROR_UNKNOWN || signal.aborted) throw error;
+      // Connector reloads clear the in-memory declaration index. Rebuild this
+      // Session once instead of making a phone refresh a mandatory recovery step.
+      await this.transcript({ sessionId, ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}) }, { signal });
+      result = await fetch();
+    }
     const envelope: TransportEnvelope = {
       status: result.status,
       bytes: result.bytes,

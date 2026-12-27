@@ -2097,6 +2097,45 @@ async fn original_download_lifecycle_response_is_unchanged_by_shared_helpers() {
 }
 
 #[tokio::test]
+async fn original_download_unknown_failure_can_refetch_after_connector_recovery() {
+    let mut harness = Harness::new(HarnessOptions::default()).await;
+    let id = "att_unknownrecover1";
+    let data = b"# recovered markdown\n".to_vec();
+    harness.seed_known(id, "recovered.md", "text/markdown", data.len());
+    let mut failed = harness.store.get_sync(id).expect("known row");
+    failed.state = "failed".to_owned();
+    failed.error_code = Some("attachment_unknown".to_owned());
+    harness.store.insert(failed);
+
+    let url = harness.server.url(&format!("/v1/mobile/attachments/{id}"));
+    let first = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .send()
+        .await
+        .expect("refetch after unknown verdict");
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let started = tokio::time::timeout(Duration::from_secs(2), harness.started_rx.recv())
+        .await
+        .expect("refetch started")
+        .expect("refetch id");
+    assert_eq!(started, id);
+    harness.connector_upload(&started, &data).await;
+    harness.transport.gate.add_permits(1);
+
+    let done = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .send()
+        .await
+        .expect("download after recovery");
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(done.bytes().await.expect("bytes").as_ref(), data.as_slice());
+}
+
+#[tokio::test]
 async fn original_download_missing_blob_marks_expired_and_refetches() {
     let mut harness = Harness::new(HarnessOptions::default()).await;
     let id = "att_goneorig111111";

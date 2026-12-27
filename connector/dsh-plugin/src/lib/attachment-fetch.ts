@@ -13,6 +13,7 @@ import {
 } from './attachment-policy.js';
 import type { AttachmentIndex, StoredDeclaration, StoredMessageDeclaration } from './attachment-index.js';
 import { protocolError } from './request-cache.js';
+import type { AttachmentDiagnosticSink, AttachmentFetchDiagnostic } from './attachment-diagnostics.js';
 
 export interface AttachmentReadRequest {
   readonly sessionId: string;
@@ -54,6 +55,7 @@ export interface AttachmentFetcherOptions {
   readonly readBytes: AttachmentByteReader;
   readonly readMessage?: MessageAttachmentByteReader;
   readonly upload: AttachmentUploader;
+  readonly diagnostic?: AttachmentDiagnosticSink;
   readonly maxBytes: number;
   readonly resolveWorkspaceRoot: (sessionId: string, workspaceId: string) => string;
   readonly stat?: (path: string) => Promise<FileBaseline>;
@@ -72,16 +74,18 @@ export class AttachmentFetcher {
   readonly #readBytes: AttachmentByteReader;
   readonly #readMessage: MessageAttachmentByteReader | undefined;
   readonly #upload: AttachmentUploader;
+  readonly #diagnostic: AttachmentDiagnosticSink | undefined;
   readonly #maxBytes: number;
   readonly #resolveWorkspaceRoot: (sessionId: string, workspaceId: string) => string;
   readonly #stat: (path: string) => Promise<FileBaseline>;
   readonly #inFlight = new Map<string, Promise<AttachmentFetchResult>>();
 
-  constructor({ index, readBytes, readMessage, upload, maxBytes, resolveWorkspaceRoot, stat = readBaseline }: AttachmentFetcherOptions) {
+  constructor({ index, readBytes, readMessage, upload, diagnostic, maxBytes, resolveWorkspaceRoot, stat = readBaseline }: AttachmentFetcherOptions) {
     this.#index = index;
     this.#readBytes = readBytes;
     this.#readMessage = readMessage;
     this.#upload = upload;
+    this.#diagnostic = diagnostic;
     this.#maxBytes = maxBytes;
     this.#resolveWorkspaceRoot = resolveWorkspaceRoot;
     this.#stat = stat;
@@ -125,6 +129,7 @@ export class AttachmentFetcher {
       throw protocolError(ATTACHMENT_ERROR_TOO_LARGE, 'The declared file exceeds the attachment size limit');
     }
     let data: Uint8Array;
+    this.#report({ stage: 'read', outcome: 'started', ...attachmentDiagnosticIdentity(declaration, declaration.bytes) });
     try {
       data = await this.#readBytes({
         sessionId: params.sessionId,
@@ -134,6 +139,9 @@ export class AttachmentFetcher {
         signal,
       });
     } catch (error) {
+      this.#report({
+        stage: 'read', outcome: 'failed', ...attachmentDiagnosticIdentity(declaration, declaration.bytes), ...diagnosticError(error),
+      });
       const code = errorCodeOf(error);
       if (code === ATTACHMENT_ERROR_TOO_LARGE || code === ATTACHMENT_ERROR_UNAVAILABLE
         || code === ATTACHMENT_ERROR_CHANGED || code === ATTACHMENT_ERROR_DENIED
@@ -149,12 +157,19 @@ export class AttachmentFetcher {
       throw protocolError(ATTACHMENT_ERROR_FAILED, 'The desktop read failed; try the attachment again', true);
     }
     if (data.byteLength > this.#maxBytes) {
+      this.#report({
+        stage: 'read', outcome: 'failed', ...attachmentDiagnosticIdentity(declaration, data.byteLength), errorCode: ATTACHMENT_ERROR_TOO_LARGE,
+      });
       throw protocolError(ATTACHMENT_ERROR_TOO_LARGE, 'The declared file exceeds the attachment size limit');
     }
     if (data.byteLength !== declaration.bytes) {
       // A size mismatch means the file moved under us even if the stat matched.
+      this.#report({
+        stage: 'read', outcome: 'failed', ...attachmentDiagnosticIdentity(declaration, data.byteLength), errorCode: ATTACHMENT_ERROR_CHANGED,
+      });
       throw protocolError(ATTACHMENT_ERROR_CHANGED, 'The declared file changed after it was declared');
     }
+    this.#report({ stage: 'read', outcome: 'succeeded', ...attachmentDiagnosticIdentity(declaration, data.byteLength) });
     return this.#storeBytes(declaration, params.sessionId, data, signal);
   }
 
@@ -170,20 +185,31 @@ export class AttachmentFetcher {
       throw protocolError(ATTACHMENT_ERROR_UNAVAILABLE, 'This Host cannot read persisted message attachments');
     }
     let data: Uint8Array;
+    this.#report({ stage: 'read', outcome: 'started', ...attachmentDiagnosticIdentity(declaration, declaration.bytes) });
     try {
       data = await this.#readMessage({ sessionId, declaration, maxBytes: this.#maxBytes, signal });
     } catch (error) {
+      this.#report({
+        stage: 'read', outcome: 'failed', ...attachmentDiagnosticIdentity(declaration, declaration.bytes), ...diagnosticError(error),
+      });
       if (errorCodeOf(error) === ATTACHMENT_ERROR_TOO_LARGE) {
         throw protocolError(ATTACHMENT_ERROR_TOO_LARGE, 'The attachment exceeds the configured size limit');
       }
       throw protocolError(ATTACHMENT_ERROR_FAILED, errorMessageOf(error, 'Could not read the message attachment'), true);
     }
     if (data.byteLength > this.#maxBytes) {
+      this.#report({
+        stage: 'read', outcome: 'failed', ...attachmentDiagnosticIdentity(declaration, data.byteLength), errorCode: ATTACHMENT_ERROR_TOO_LARGE,
+      });
       throw protocolError(ATTACHMENT_ERROR_TOO_LARGE, 'The attachment exceeds the configured size limit');
     }
     if (data.byteLength !== declaration.bytes) {
+      this.#report({
+        stage: 'read', outcome: 'failed', ...attachmentDiagnosticIdentity(declaration, data.byteLength), errorCode: ATTACHMENT_ERROR_CHANGED,
+      });
       throw protocolError(ATTACHMENT_ERROR_CHANGED, 'The attachment bytes do not match the persisted reference');
     }
+    this.#report({ stage: 'read', outcome: 'succeeded', ...attachmentDiagnosticIdentity(declaration, data.byteLength) });
     return this.#storeBytes(declaration, sessionId, data, signal);
   }
 
@@ -194,6 +220,7 @@ export class AttachmentFetcher {
     signal: AbortSignal,
   ): Promise<AttachmentFetchResult> {
     const digest = createHash('sha256').update(data).digest('hex');
+    this.#report({ stage: 'upload', outcome: 'started', ...attachmentDiagnosticIdentity(declaration, data.byteLength) });
     try {
       await this.#upload({
         attachmentId: declaration.attachmentId,
@@ -203,9 +230,21 @@ export class AttachmentFetcher {
         signal,
       });
     } catch (error) {
+      this.#report({
+        stage: 'upload', outcome: 'failed', ...attachmentDiagnosticIdentity(declaration, data.byteLength), ...diagnosticError(error),
+      });
       throw protocolError(ATTACHMENT_ERROR_FAILED, errorMessageOf(error, 'Could not upload the attachment bytes'));
     }
+    this.#report({ stage: 'upload', outcome: 'succeeded', ...attachmentDiagnosticIdentity(declaration, data.byteLength) });
     return { status: 'ready', bytes: data.byteLength, sha256: digest, mime: declaration.mime };
+  }
+
+  #report(diagnostic: AttachmentFetchDiagnostic): void {
+    try {
+      this.#diagnostic?.(diagnostic);
+    } catch {
+      // Diagnostics must never change an attachment verdict.
+    }
   }
 }
 
@@ -238,4 +277,40 @@ function errorCodeOf(error: unknown): string | undefined {
 
 function errorMessageOf(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function attachmentDiagnosticIdentity(declaration: StoredDeclaration, bytes: number) {
+  return { attachmentId: declaration.attachmentId, source: declaration.source, bytes } as const;
+}
+
+/** Extracts only fixed-shape error facts; raw messages may contain paths. */
+function diagnosticError(error: unknown): Pick<AttachmentFetchDiagnostic, 'errorName' | 'errorCode' | 'causeName' | 'causeCode' | 'httpStatus'> {
+  const record = isErrorRecord(error);
+  const cause = record && 'cause' in record ? record.cause : undefined;
+  const causeRecord = isErrorRecord(cause);
+  return {
+    ...(record ? { errorName: safeErrorName(record.name) } : {}),
+    ...(record ? { errorCode: safeErrorCode(record.code) } : {}),
+    ...(causeRecord ? { causeName: safeErrorName(causeRecord.name), causeCode: safeErrorCode(causeRecord.code) } : {}),
+    ...(record && safeHttpStatus(record.status ?? record.statusCode) !== undefined
+      ? { httpStatus: safeHttpStatus(record.status ?? record.statusCode) } : {}),
+  };
+}
+
+function isErrorRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function safeErrorName(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z_$][A-Za-z0-9_$-]{0,79}$/.test(value) ? value : undefined;
+}
+
+function safeErrorCode(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 120) return undefined;
+  if (!/^[A-Za-z0-9_.:/-]+$/.test(value) || value.startsWith('/') || value.includes('..')) return undefined;
+  return value;
+}
+
+function safeHttpStatus(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 100 && value <= 599 ? value : undefined;
 }

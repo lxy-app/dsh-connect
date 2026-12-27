@@ -647,13 +647,6 @@ async function main(): Promise<void> {
     assert.equal(host.feedbackDeleteCalls, 2, 'cache-loss delete retry reaches Host once and remains absent');
     assert.deepEqual((await mobileRequest<{ readonly items: readonly MobileFeedbackItem[] }>(feedbackListUrl, phone.accessToken)).items, []);
 
-    // Re-reading the transcript after Connector reconstruction restores its
-    // in-memory attachment declarations before the existing download test.
-    const recoveredTranscript = await mobileRequest<{
-      readonly messages: readonly { readonly attachments?: readonly { readonly attachmentId: string }[] }[];
-    }>(`/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${deviceId}&workspaceId=ws-1`, phone.accessToken);
-    assert.equal(recoveredTranscript.messages[1]?.attachments?.[0]?.attachmentId, declared.attachmentId);
-
     const mobileEvents = new EventClient(
       `${serverUrl.replace('http:', 'ws:')}/v1/mobile/events/ws?deviceId=${deviceId}&workspaceId=ws-1&sessionId=${existingSessionId}`,
       phone.accessToken,
@@ -1353,11 +1346,18 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
       },
       workspaceRegistry: fixtureWorkspaceRegistry(workspaces),
       workspaceFiles: {
-        async readBytes(scope, path, options, signal) {
+        async scopeOf(sessionId) {
+          assert.equal(sessionId, existingSessionId);
+          return { sessionId, roots: [{ host: { kind: 'local' as const }, rootDir: workspaceRoot }] };
+        },
+        async readBytes(scope, location, options, signal) {
           host.attachmentReads += 1;
           try {
-            assert.deepEqual(scope, { sessionId: existingSessionId, workspaceRoot });
-            assert.equal(path, await realpath(attachmentPath));
+            assert.deepEqual(scope, {
+              sessionId: existingSessionId,
+              roots: [{ host: { kind: 'local' }, rootDir: workspaceRoot }],
+            });
+            assert.deepEqual(location, { path: await realpath(attachmentPath) });
             assert.equal(signal.aborted, false);
             // Match DSH 0.2.2-rc.5: one ranged window is 2 MiB, while a complete file
             // may be 32 MiB. This catches an invalid 20 MiB window request.
@@ -1373,8 +1373,8 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
             throw error;
           }
         },
-        async stat(_scope, path) {
-          return { absolutePath: path, version: '1', bytes: attachmentBytes.byteLength };
+        async stat(_scope, location) {
+          return { absolutePath: location.path, version: '1', bytes: attachmentBytes.byteLength };
         },
       },
       fileUploads: {

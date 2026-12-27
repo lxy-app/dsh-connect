@@ -403,6 +403,7 @@ export function apply(ctx: HostContext): void {
         connected: runtime?.transport.connected ?? false,
         challenge: runtime?.pairing.publicChallenge() ?? null,
         sessionListDiagnostics: runtime?.sessionListDiagnostics() ?? [],
+        attachmentDiagnostics: runtime?.attachmentDiagnostics() ?? [],
       };
     },
   };

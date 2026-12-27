@@ -800,7 +800,7 @@ sequenceDiagram
 
 | 码 | 来源 | 含义 | 可重试 |
 |---|---|---|---|
-| `attachment_unknown` | Connector | id 不在会话声明索引 | 否 |
+| `attachment_unknown` | Connector | id 不在会话声明索引 | 是（先自动重建 transcript；仍未知时可再次重试） |
 | `attachment_unavailable` | Connector | 文件已删除、不可读或被沙箱拒绝 | 否（重载 transcript 后可能恢复） |
 | `attachment_changed` | Connector | 声明后文件被修改 | 否 |
 | `attachment_too_large` | Connector | 超过单文件上限 | 否 |

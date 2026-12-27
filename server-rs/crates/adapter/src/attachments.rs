@@ -1627,8 +1627,7 @@ pub(crate) fn attachment_failure(state: &str, error_code: &str) -> Response {
 fn non_retryable_attachment_error(code: &str) -> bool {
     matches!(
         code,
-        "attachment_unknown"
-            | "attachment_unavailable"
+        "attachment_unavailable"
             | "attachment_changed"
             | "attachment_too_large"
             | "attachment_denied"
@@ -1700,6 +1699,7 @@ pub(crate) fn json_response(status: StatusCode, value: &impl serde::Serialize) -
 
 #[cfg(test)]
 mod tests {
+    use super::non_retryable_attachment_error;
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
@@ -2324,5 +2324,13 @@ mod tests {
         assert_eq!(body["state"], "ready");
 
         harness.cleanup().await;
+    }
+
+    #[test]
+    fn unknown_attachment_verdicts_can_be_retried_after_connector_recovery() {
+        assert!(!non_retryable_attachment_error("attachment_unknown"));
+        assert!(non_retryable_attachment_error("attachment_unavailable"));
+        assert!(non_retryable_attachment_error("attachment_changed"));
+        assert!(non_retryable_attachment_error("attachment_denied"));
     }
 }

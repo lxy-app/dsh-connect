@@ -340,7 +340,10 @@ export interface HostWebServer {
  */
 export interface WorkspaceFileScope {
   readonly sessionId: string;
-  readonly workspaceRoot: string;
+  readonly roots: readonly {
+    readonly host: { readonly kind: 'local' } | { readonly kind: 'exec-host'; readonly id: string };
+    readonly rootDir: string;
+  }[];
 }
 
 export interface WorkspaceFileBytes {
@@ -350,16 +353,23 @@ export interface WorkspaceFileBytes {
   readonly bytes?: number;
 }
 
+/** DSH WorkspaceLocation: execution-host identity plus the target path. */
+export interface WorkspaceFileLocation {
+  readonly hostId?: string;
+  readonly path: string;
+}
+
 export interface WorkspaceFilesService {
+  scopeOf(sessionId: string, signal?: AbortSignal): Promise<WorkspaceFileScope | undefined>;
   readBytes(
     scope: WorkspaceFileScope,
-    path: string,
+    location: WorkspaceFileLocation,
     options: { readonly range?: { readonly offset?: number; readonly length?: number } },
     signal: AbortSignal,
   ): Promise<WorkspaceFileBytes>;
   stat(
     scope: WorkspaceFileScope,
-    path: string,
+    location: WorkspaceFileLocation,
     signal: AbortSignal,
   ): Promise<{ readonly absolutePath: string; readonly version: string; readonly bytes?: number }>;
 }

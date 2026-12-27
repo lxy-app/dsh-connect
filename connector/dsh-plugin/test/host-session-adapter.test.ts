@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { HostSessionAdapter } from '../src/lib/host-session-adapter.js';
+import { attachmentID } from '../src/lib/attachment-extract.js';
 import type { AttachmentWiring, HostSessionAdapterOptions, PromptAttachmentAdmitterWiring } from '../src/lib/host-session-adapter.js';
 import { GeneratedExpertPresentation } from '../src/lib/generated-expert-presentation.js';
 import { WorkspacePolicy } from '../src/lib/workspace-policy.js';
@@ -937,6 +938,37 @@ test('transcript projects user attachments and fetches their durable Host bytes'
     assert.equal(fetched.status, 'ready');
   }
   assert.deepEqual(uploaded, ids);
+});
+
+test('attachment fetch rebuilds a missing declaration index after Connector reload', async () => {
+  const records = [
+    { type: 'event' as const, event: { type: 'user/message', seq: 7, time: 7_000, data: {
+      id: 'u-7', role: 'user', source: { kind: 'user' },
+      content: [{ type: 'image', attachment: {
+        attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', bytes: 3, width: 10, height: 10,
+      } }],
+    } } },
+  ];
+  const attachmentId = attachmentID('s1', 'message', 7, 0);
+  const uploaded: string[] = [];
+  let eventReads = 0;
+  const { adapter } = setup({
+    attachments: {
+      async readBytes() { throw new Error('message attachments must not use workspace paths'); },
+      async readMessage() { return new Uint8Array([1, 2, 3]); },
+      async upload({ attachmentId: uploadedId }) { uploaded.push(uploadedId); },
+    },
+    controller: { async events() { eventReads += 1; return { cursor: 7, records, hasMore: false }; } },
+  });
+
+  const fetched = await adapter['attachment.fetch'](
+    { sessionId: 's1', workspaceId: 'ws-a', attachmentId },
+    { signal: new AbortController().signal },
+  );
+
+  assert.equal(fetched.status, 'ready');
+  assert.deepEqual(uploaded, [attachmentId]);
+  assert.equal(eventReads, 1, 'only the lazy transcript recovery reads events');
 });
 
 test('attachment-only user messages remain in the mobile transcript', async () => {

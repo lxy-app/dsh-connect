@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { HostAttachmentsService, WorkspaceFilesService } from '../src/host-api.js';
+import type { HostAttachmentsService, WorkspaceFileScope, WorkspaceFilesService } from '../src/host-api.js';
 import type { StoredMessageDeclaration } from '../src/lib/attachment-index.js';
 import { hostAttachmentByteReader, hostMessageAttachmentReader } from '../src/lib/runtime.js';
 
@@ -17,14 +17,23 @@ function request(signal: AbortSignal) {
 test('Host attachment reads use the complete-file contract instead of an oversized window', async () => {
   const signal = new AbortController().signal;
   const bytes = new Uint8Array([1, 2, 3]);
+  const scope: WorkspaceFileScope = {
+    sessionId: 'sess-1',
+    roots: [{ host: { kind: 'local' }, rootDir: '/work/a' }],
+  };
   let receivedOptions: unknown;
   let receivedScope: unknown;
-  let receivedPath = '';
+  let receivedLocation: unknown;
   let receivedSignal: AbortSignal | undefined;
   const workspaceFiles: WorkspaceFilesService = {
-    async readBytes(scope, path, options, readSignal) {
+    async scopeOf(sessionId, scopeSignal) {
+      assert.equal(sessionId, 'sess-1');
+      assert.equal(scopeSignal, signal);
+      return scope;
+    },
+    async readBytes(scope, location, options, readSignal) {
       receivedScope = scope;
-      receivedPath = path;
+      receivedLocation = location;
       receivedOptions = options;
       receivedSignal = readSignal;
       return { data: bytes, offset: 0, eof: true, bytes: bytes.byteLength };
@@ -36,8 +45,8 @@ test('Host attachment reads use the complete-file contract instead of an oversiz
 
   assert.equal(result, bytes);
   assert.deepEqual(receivedOptions, {});
-  assert.deepEqual(receivedScope, { sessionId: 'sess-1', workspaceRoot: '/work/a' });
-  assert.equal(receivedPath, '/work/a/diagram.png');
+  assert.equal(receivedScope, scope);
+  assert.deepEqual(receivedLocation, { path: '/work/a/diagram.png' });
   assert.equal(receivedSignal, signal);
 });
 
@@ -78,6 +87,7 @@ test('Host message attachment reads preserve image refs and assemble file stream
 
 test('Host complete-file size errors keep the attachment_too_large verdict', async () => {
   const workspaceFiles: WorkspaceFilesService = {
+    async scopeOf() { return { sessionId: 'sess-1', roots: [] }; },
     async readBytes() {
       throw Object.assign(new Error('too large'), { code: 'workspace-file/too-large' });
     },
@@ -87,5 +97,18 @@ test('Host complete-file size errors keep the attachment_too_large verdict', asy
   await assert.rejects(
     hostAttachmentByteReader(workspaceFiles)(request(new AbortController().signal)),
     { code: 'attachment_too_large' },
+  );
+});
+
+test('Host attachment reads fail closed when the Session file scope is unavailable', async () => {
+  const workspaceFiles: WorkspaceFilesService = {
+    async scopeOf() { return undefined; },
+    async readBytes() { throw new Error('not used'); },
+    async stat() { throw new Error('not used'); },
+  };
+
+  await assert.rejects(
+    hostAttachmentByteReader(workspaceFiles)(request(new AbortController().signal)),
+    { code: 'attachment_unavailable' },
   );
 });
