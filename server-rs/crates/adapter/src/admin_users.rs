@@ -1,9 +1,7 @@
-use std::net::SocketAddr;
-
 use axum::{
     Router,
     body::Bytes,
-    extract::{ConnectInfo, Path, State},
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header::CACHE_CONTROL},
     response::{IntoResponse, Response},
     routing::{patch, post},
@@ -21,6 +19,7 @@ use crate::{
     },
     connector::ConnectorHub,
     event_hub::EventHub,
+    source_ip::ClientIp,
     speech::SpeechService,
 };
 
@@ -69,7 +68,7 @@ struct CreateUserRequest {
 
 async fn create_user(
     State(state): State<AdminUserState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -123,7 +122,7 @@ async fn create_user(
                 &state.admin,
                 &actor,
                 "admin.user.create",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
             )
             .await;
             let mut response = (StatusCode::CREATED, axum::Json(user_json(&user))).into_response();
@@ -147,7 +146,7 @@ struct UpdateUserRequest {
 
 async fn update_user(
     State(state): State<AdminUserState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(user_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -220,7 +219,7 @@ async fn update_user(
                 &state.admin,
                 &actor,
                 "admin.user.update",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
             )
             .await;
             json_response(user_json(&outcome.user))
@@ -234,7 +233,7 @@ async fn update_user(
 
 async fn delete_user(
     State(state): State<AdminUserState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(user_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -258,7 +257,7 @@ async fn delete_user(
                 &state.admin,
                 &actor,
                 "admin.user.delete",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
             )
             .await;
             StatusCode::NO_CONTENT.into_response()

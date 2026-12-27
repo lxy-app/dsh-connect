@@ -17,10 +17,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
-    AdminDevice, CommandActor, CommandEnvelope, CommandServiceError, CommandTransport, DeviceStore,
-    EventAuthorizer, MobileAuthService, ModelSelection, PromptError, PromptMode, PromptRequest,
-    PromptRequestIdStore, PromptService, SessionCreateRequest, StoredCommandError, Workspace,
-    mobile_wire_request_id,
+    AdminDevice, AdminService, AuditEntry, CommandActor, CommandEnvelope, CommandServiceError,
+    CommandTransport, DeviceStore, EventAuthorizer, MobileAuthService, ModelSelection, PromptError,
+    PromptMode, PromptRequest, PromptRequestIdStore, PromptService, SessionCreateRequest,
+    StoredCommandError, Workspace, mobile_wire_request_id,
 };
 use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, Scope, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
@@ -39,6 +39,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::attachments::AttachmentService;
 use crate::connector::ConnectorHub;
+use crate::source_ip::ClientIp;
 
 #[derive(Clone)]
 pub struct MobileSessionService {
@@ -48,6 +49,7 @@ pub struct MobileSessionService {
     prompts: PromptService,
     attachments: AttachmentService,
     request_ids: Arc<dyn PromptRequestIdStore>,
+    audit: Option<AdminService>,
 }
 
 #[derive(Clone)]
@@ -134,7 +136,13 @@ impl MobileSessionService {
             prompts,
             attachments,
             request_ids,
+            audit: None,
         }
+    }
+
+    pub fn with_audit(mut self, admin: AdminService) -> Self {
+        self.audit = Some(admin);
+        self
     }
 
     pub fn router(&self, auth: MobileAuthService) -> Router {
@@ -934,6 +942,7 @@ fn invalid_queue_page(message: &str) -> Response {
 async fn update_queue(
     State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
     Path(session_id): Path<String>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -974,15 +983,17 @@ async fn update_queue(
             false,
         );
     }
-    let outcome = match service
+    let actor_label = command_actor_label(&actor);
+    let queue_action = format!("mobile.session.queue.{}", request.action);
+    let result: Result<MobileQueueAck, StoredCommandError> = match service
         .prompts
         .update_queue(
             PromptRequest {
                 actor,
-                request_id,
-                device_id,
+                request_id: request_id.clone(),
+                device_id: device_id.clone(),
                 workspace_id,
-                session_id,
+                session_id: session_id.clone(),
                 mode: PromptMode::Queue,
                 text: String::new(),
                 timeout: Duration::from_secs(15),
@@ -994,48 +1005,61 @@ async fn update_queue(
         )
         .await
     {
-        Ok(outcome) => outcome,
-        Err(PromptError::Command(CommandServiceError::Overloaded)) => {
-            return error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "too many commands are in flight",
-                true,
-            );
-        }
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "queue update failed",
-                true,
-            );
-        }
+        Ok(outcome) => match outcome.as_ref() {
+            Ok(raw) => match serde_json::from_slice::<MobileQueueAck>(raw) {
+                Ok(ack) if ack.accepted => Ok(MobileQueueAck { accepted: true }),
+                _ => Err(queue_ack_error()),
+            },
+            Err(error) => Err(error.clone()),
+        },
+        Err(PromptError::Command(CommandServiceError::Overloaded)) => Err(StoredCommandError {
+            code: "rate_limited".to_owned(),
+            message: "too many commands are in flight".to_owned(),
+            retryable: true,
+            details: None,
+        }),
+        Err(_) => Err(StoredCommandError {
+            code: "internal_error".to_owned(),
+            message: "queue update failed".to_owned(),
+            retryable: true,
+            details: None,
+        }),
     };
-    let result = match outcome.as_ref() {
-        Ok(result) => result,
-        Err(error) => return command_error_response(error.clone()),
-    };
-    let ack: MobileQueueAck = match serde_json::from_slice(result) {
-        Ok(ack) => ack,
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "desktop did not confirm queue action",
-                false,
-            );
+    if let Some(admin) = &service.audit {
+        let mut entry = AuditEntry::new(
+            &queue_action,
+            &actor_label,
+            if result.is_ok() { "success" } else { "error" },
+        )
+        .request_id(request_id.as_str())
+        .device_id(device_id.as_str())
+        .session_id(session_id.as_str())
+        .source_ip(client_ip.map(|ip| ip.to_string()).unwrap_or_default());
+        if let Some(error) = result.as_ref().err() {
+            entry = entry.error_code(&error.code);
         }
-    };
-    if !ack.accepted {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "desktop did not confirm queue action",
-            false,
-        );
+        admin.record_audit(entry).await;
     }
-    json_response(StatusCode::OK, MobileQueueAck { accepted: true })
+    match result {
+        Ok(ack) => json_response(StatusCode::OK, ack),
+        Err(error) => command_error_response(error),
+    }
+}
+
+fn queue_ack_error() -> StoredCommandError {
+    StoredCommandError {
+        code: "internal_error".to_owned(),
+        message: "desktop did not confirm queue action".to_owned(),
+        retryable: false,
+        details: None,
+    }
+}
+
+fn command_actor_label(actor: &CommandActor) -> String {
+    match actor {
+        CommandActor::Mobile(user_id) => format!("user:{}", user_id.as_str()),
+        CommandActor::Bootstrap => "bootstrap".to_owned(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1101,6 +1125,7 @@ fn transcript_limit(raw: Option<&String>) -> Result<u32, Response> {
 
 async fn create_session(
     State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1151,7 +1176,10 @@ async fn create_session(
             .filter(|timeout| *timeout > 0)
             .unwrap_or(15_000),
     );
-    let outcome = match service
+    let actor_label = command_actor_label(&actor);
+    let audit_request_id = request_id.as_str().to_owned();
+    let audit_device_id = device_id.as_str().to_owned();
+    let outcome: Result<SessionCreateResult, StoredCommandError> = match service
         .prompts
         .create_session(SessionCreateRequest {
             actor,
@@ -1163,53 +1191,60 @@ async fn create_session(
         })
         .await
     {
-        Ok(outcome) => outcome,
-        Err(PromptError::Command(CommandServiceError::Overloaded)) => {
-            return error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "too many commands are in flight",
-                true,
-            );
-        }
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "session creation failed",
-                true,
-            );
-        }
+        Ok(outcome) => match outcome.as_ref() {
+            Ok(raw) => match serde_json::from_slice::<SessionCreateResult>(raw) {
+                Ok(created)
+                    if SessionId::new(created.session_id.clone()).is_ok()
+                        && created.workspace_id == workspace_id.as_str()
+                        && agent_preset
+                            .as_ref()
+                            .is_none_or(|preset| created.agent_preset == *preset) =>
+                {
+                    Ok(created)
+                }
+                _ => Err(StoredCommandError {
+                    code: "internal_error".to_owned(),
+                    message: "desktop returned an invalid session creation result".to_owned(),
+                    retryable: false,
+                    details: None,
+                }),
+            },
+            Err(error) => Err(error.clone()),
+        },
+        Err(PromptError::Command(CommandServiceError::Overloaded)) => Err(StoredCommandError {
+            code: "rate_limited".to_owned(),
+            message: "too many commands are in flight".to_owned(),
+            retryable: true,
+            details: None,
+        }),
+        Err(_) => Err(StoredCommandError {
+            code: "internal_error".to_owned(),
+            message: "session creation failed".to_owned(),
+            retryable: true,
+            details: None,
+        }),
     };
-    let result = match outcome.as_ref() {
-        Ok(result) => result,
-        Err(error) => return command_error_response(error.clone()),
-    };
-    let created: SessionCreateResult = match serde_json::from_slice(result) {
-        Ok(created) => created,
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "desktop returned an invalid session creation result",
-                false,
-            );
+    if let Some(admin) = &service.audit {
+        let mut entry = AuditEntry::new(
+            "mobile.session.create",
+            &actor_label,
+            if outcome.is_ok() { "success" } else { "error" },
+        )
+        .request_id(audit_request_id)
+        .device_id(audit_device_id)
+        .source_ip(client_ip.map(|ip| ip.to_string()).unwrap_or_default());
+        if let Ok(created) = &outcome {
+            entry = entry.session_id(&created.session_id);
         }
-    };
-    if SessionId::new(created.session_id.clone()).is_err()
-        || created.workspace_id != workspace_id.as_str()
-        || agent_preset
-            .as_ref()
-            .is_some_and(|preset| created.agent_preset != *preset)
-    {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "desktop returned an invalid session creation result",
-            false,
-        );
+        if let Err(error) = &outcome {
+            entry = entry.error_code(&error.code);
+        }
+        admin.record_audit(entry).await;
     }
-    json_response(StatusCode::CREATED, created)
+    match outcome {
+        Ok(created) => json_response(StatusCode::CREATED, created),
+        Err(error) => command_error_response(error),
+    }
 }
 
 async fn list_sessions(
@@ -1435,7 +1470,8 @@ async fn read_transcript(
     {
         transcript.expert_rejected = None;
     }
-    for message in &transcript.messages {
+    for message in &mut transcript.messages {
+        sanitize_expert_display(message);
         if message.id_persistent {
             let fallback = format!("message-{}", message.seq);
             if SessionId::new(message.id.clone()).is_err() || message.id == fallback {
@@ -1775,6 +1811,7 @@ async fn model_catalog(
 async fn select_model(
     State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
     Path(session_id): Path<String>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1818,7 +1855,11 @@ async fn select_model(
             .filter(|timeout| *timeout > 0)
             .unwrap_or(15_000),
     );
-    let outcome = match service
+    let actor_label = command_actor_label(&actor);
+    let audit_request_id = request_id.as_str().to_owned();
+    let audit_device_id = device_id.as_str().to_owned();
+    let audit_session_id = session_id.as_str().to_owned();
+    let outcome: Result<MobileModelSelectResponse, StoredCommandError> = match service
         .prompts
         .select_model(
             PromptRequest {
@@ -1837,54 +1878,59 @@ async fn select_model(
         )
         .await
     {
-        Ok(outcome) => outcome,
-        Err(PromptError::Command(CommandServiceError::Overloaded)) => {
-            return error_response(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "too many commands are in flight",
-                true,
-            );
-        }
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "model selection failed",
-                true,
-            );
-        }
+        Ok(outcome) => match outcome.as_ref() {
+            Ok(raw) => match serde_json::from_slice::<MobileModelSelectResponse>(raw) {
+                Ok(selected)
+                    if selected.session_id == session_id.as_str()
+                        && selected.request_id == request_id.as_str()
+                        && valid_model_selection(&selected.selected)
+                        && selected.selected.provider == expected.provider
+                        && selected.selected.model == expected.model
+                        && selected.selected.reasoning_effort == expected.reasoning_effort =>
+                {
+                    Ok(selected)
+                }
+                _ => Err(StoredCommandError {
+                    code: "internal_error".to_owned(),
+                    message: "desktop returned an invalid model selection result".to_owned(),
+                    retryable: false,
+                    details: None,
+                }),
+            },
+            Err(error) => Err(error.clone()),
+        },
+        Err(PromptError::Command(CommandServiceError::Overloaded)) => Err(StoredCommandError {
+            code: "rate_limited".to_owned(),
+            message: "too many commands are in flight".to_owned(),
+            retryable: true,
+            details: None,
+        }),
+        Err(_) => Err(StoredCommandError {
+            code: "internal_error".to_owned(),
+            message: "model selection failed".to_owned(),
+            retryable: true,
+            details: None,
+        }),
     };
-    let result = match outcome.as_ref() {
-        Ok(result) => result,
-        Err(error) => return command_error_response(error.clone()),
-    };
-    let selected: MobileModelSelectResponse = match serde_json::from_slice(result) {
-        Ok(selected) => selected,
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "desktop returned an invalid model selection result",
-                false,
-            );
+    if let Some(admin) = &service.audit {
+        let mut entry = AuditEntry::new(
+            "mobile.session.model.select",
+            &actor_label,
+            if outcome.is_ok() { "success" } else { "error" },
+        )
+        .request_id(audit_request_id)
+        .device_id(audit_device_id)
+        .session_id(audit_session_id)
+        .source_ip(client_ip.map(|ip| ip.to_string()).unwrap_or_default());
+        if let Err(error) = &outcome {
+            entry = entry.error_code(&error.code);
         }
-    };
-    if selected.session_id != session_id.as_str()
-        || selected.request_id != request_id.as_str()
-        || !valid_model_selection(&selected.selected)
-        || selected.selected.provider != expected.provider
-        || selected.selected.model != expected.model
-        || selected.selected.reasoning_effort != expected.reasoning_effort
-    {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "desktop returned an invalid model selection result",
-            false,
-        );
+        admin.record_audit(entry).await;
     }
-    json_response(StatusCode::OK, selected)
+    match outcome {
+        Ok(selected) => json_response(StatusCode::OK, selected),
+        Err(error) => command_error_response(error),
+    }
 }
 
 fn valid_model_selection(selection: &ProtocolModelSelection) -> bool {
@@ -2053,6 +2099,54 @@ fn valid_expert_name(name: &str) -> bool {
         })
 }
 
+fn sanitize_expert_display(message: &mut dsh_connect_protocol::MobileMessage) {
+    let valid = message
+        .expert
+        .as_ref()
+        .is_some_and(|expert| valid_expert_display(message, expert));
+    if !valid {
+        message.expert = None;
+    }
+}
+
+fn valid_expert_display(
+    message: &dsh_connect_protocol::MobileMessage,
+    expert: &dsh_connect_protocol::MobileExpertDisplay,
+) -> bool {
+    let Some((name, revision)) = expert
+        .command
+        .strip_prefix("/dshc-expert-")
+        .and_then(|value| value.rsplit_once('-'))
+    else {
+        return false;
+    };
+    if revision.len() != 12
+        || !revision
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        || !valid_expert_name(name)
+        || message.role != "user"
+        || !message.text.starts_with(&expert.command)
+        || message
+            .text
+            .as_bytes()
+            .get(expert.command.len())
+            .is_some_and(|next| !matches!(next, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return false;
+    }
+    if expert.status == "unavailable" {
+        return expert.display_name.is_empty();
+    }
+    if !matches!(expert.status.as_str(), "ready" | "updated") {
+        return false;
+    }
+    !expert.display_name.is_empty()
+        && expert.display_name.trim() == expert.display_name
+        && expert.display_name.chars().count() <= 128
+        && !expert.display_name.chars().any(char::is_control)
+}
+
 fn valid_expert_revision(revision: &str) -> bool {
     revision.len() == 64
         && revision
@@ -2071,9 +2165,121 @@ fn valid_expert_meta(value: &str, max: usize) -> bool {
 #[cfg(test)]
 mod session_expert_tests {
     use dsh_connect_domain::{SessionId, WorkspaceId};
-    use dsh_connect_protocol::MobileSessionExpertResponse;
+    use dsh_connect_protocol::{MobileMessage, MobileSessionExpertResponse};
+    use serde_json::{Value, json};
 
-    use super::valid_session_expert;
+    use super::{sanitize_expert_display, valid_session_expert};
+
+    fn cleaned_message(role: &str, text: &str, expert: Value) -> MobileMessage {
+        let mut message: MobileMessage = serde_json::from_value(json!({
+            "role": role,
+            "text": text,
+            "expert": expert,
+        }))
+        .expect("message JSON");
+        sanitize_expert_display(&mut message);
+        message
+    }
+
+    #[test]
+    fn expert_display_is_optional_bounded_and_display_safe() {
+        let command = "/dshc-expert-quality-mentor-aaaaaaaaaaaa";
+        let valid = cleaned_message(
+            "user",
+            &format!("{command} hello"),
+            json!({
+                "command": command,
+                "displayName": "质量导师",
+                "status": "ready",
+                "roleText": "never relayed"
+            }),
+        );
+        let expert = valid.expert.as_ref().expect("valid display");
+        assert_eq!(expert.command, command);
+        assert_eq!(expert.display_name, "质量导师");
+        assert_eq!(expert.status, "ready");
+        assert_eq!(
+            serde_json::to_value(&valid).expect("message JSON")["expert"],
+            json!({"command": command, "displayName": "质量导师", "status": "ready"})
+        );
+        let unavailable = cleaned_message(
+            "user",
+            command,
+            json!({"command": command, "displayName": null, "status": "unavailable"}),
+        );
+        assert!(unavailable.expert.is_some());
+        assert!(
+            serde_json::to_value(unavailable).expect("unavailable JSON")["expert"]
+                .get("displayName")
+                .is_none()
+        );
+
+        let long_name = "界".repeat(129);
+        for (role, text, expert) in [
+            (
+                "assistant",
+                format!("{command} hello"),
+                json!({"command": command, "displayName": "质量导师", "status": "ready"}),
+            ),
+            (
+                "user",
+                "ordinary".to_owned(),
+                json!({"command": command, "displayName": "质量导师", "status": "ready"}),
+            ),
+            (
+                "user",
+                format!("{command}x"),
+                json!({"command": command, "displayName": "质量导师", "status": "ready"}),
+            ),
+            (
+                "user",
+                format!("{command} hello"),
+                json!({"command": command, "displayName": " trimmed ", "status": "ready"}),
+            ),
+            (
+                "user",
+                format!("{command} hello"),
+                json!({"command": command, "displayName": long_name, "status": "ready"}),
+            ),
+            (
+                "user",
+                format!("{command} hello"),
+                json!({"command": command, "displayName": "bad\u{0000}name", "status": "ready"}),
+            ),
+            (
+                "user",
+                format!("{command} hello"),
+                json!({"command": command, "displayName": "质量导师", "status": "invented"}),
+            ),
+            (
+                "user",
+                format!("{command} hello"),
+                json!({"command": "/dshc-expert-Quality-aaaaaaaaaaaa", "displayName": "质量导师", "status": "ready"}),
+            ),
+            (
+                "user",
+                command.to_owned(),
+                json!({"command": command, "displayName": "should be empty", "status": "unavailable"}),
+            ),
+        ] {
+            assert!(
+                cleaned_message(role, &text, expert).expert.is_none(),
+                "{text}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<MobileMessage>(json!({
+                "role": "user", "text": "plain", "expert": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<MobileMessage>(json!({
+                "role": "user", "text": "plain", "expert": []
+            }))
+            .is_err()
+        );
+    }
 
     #[test]
     fn legacy_expert_projection_is_strict_and_failure_closed() {

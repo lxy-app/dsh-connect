@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use dsh_connect_adapter::{
-    admin::{admin_router, audit_requests},
+    admin::admin_router,
     admin_interactions::admin_interaction_router,
     admin_operations::{AdminOperationsParts, AdminOperationsService},
     interactions::InteractionService,
@@ -77,11 +77,7 @@ async fn owner_admin_settings_and_audit_form_a_closed_loop() {
             })
             .router(),
         )
-        .merge(interactions.router(mobile_auth.clone()))
-        .layer(axum::middleware::from_fn_with_state(
-            admin.clone(),
-            audit_requests,
-        ));
+        .merge(interactions.router(mobile_auth.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     let server = tokio::spawn(async move {

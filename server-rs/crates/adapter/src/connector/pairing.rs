@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use dsh_connect_app::{PairingError, PairingService, Workspace, device_token_hash};
+use dsh_connect_app::{
+    AdminService, AuditEntry, PairingError, PairingService, Workspace, device_token_hash,
+};
 use dsh_connect_domain::{DeviceId, Scope, WorkspaceId};
 use dsh_connect_protocol::{
     ApiError, ConnectorHeader, EventErrorFrame, PairAuthorize, PairChallenge, PairStart,
@@ -20,6 +22,7 @@ pub(crate) struct PairingSuccess {
 pub(crate) async fn pair_handshake(
     socket: &mut WebSocket,
     pairing: PairingService,
+    audit: Option<AdminService>,
 ) -> Option<PairingSuccess> {
     let start = loop {
         let text = next_text(socket, Duration::from_secs(30)).await?;
@@ -38,13 +41,24 @@ pub(crate) async fn pair_handshake(
     {
         Ok(challenge) => challenge,
         Err(error) => {
+            let (code, _) = pairing_error_parts(&error);
             send_error(socket, &start.request_id, &error).await;
+            audit_pairing_event(
+                &audit,
+                "pair.start",
+                &start.request_id,
+                None,
+                "error",
+                Some(code),
+            )
+            .await;
             return None;
         }
     };
+    let start_request_id = start.request_id.clone();
     let expires_at = challenge.expires_at.format(&Rfc3339).ok()?;
     let frame = PairChallenge::new(
-        start.request_id,
+        start_request_id.clone(),
         challenge.device_id.as_str().to_owned(),
         challenge.fingerprint,
         challenge.owner_account,
@@ -54,6 +68,15 @@ pub(crate) async fn pair_handshake(
     if send_json(socket, &frame).await.is_err() {
         return None;
     }
+    audit_pairing_event(
+        &audit,
+        "pair.start",
+        &start_request_id,
+        Some(challenge.device_id.as_str()),
+        "waiting_desktop_authorization",
+        None,
+    )
+    .await;
     let authorize = loop {
         let text = next_text(socket, Duration::from_secs(300)).await?;
         match serde_json::from_str::<PairAuthorize>(&text) {
@@ -78,7 +101,17 @@ pub(crate) async fn pair_handshake(
     {
         Ok(workspaces) => workspaces,
         Err(error) => {
+            let (code, _) = pairing_error_parts(&error);
             send_error(socket, &authorize.request_id, &error).await;
+            audit_pairing_event(
+                &audit,
+                "pair.authorize",
+                &authorize.request_id,
+                Some(challenge.device_id.as_str()),
+                "error",
+                Some(code),
+            )
+            .await;
             return None;
         }
     };
@@ -94,7 +127,17 @@ pub(crate) async fn pair_handshake(
     {
         Ok(scopes) => scopes,
         Err(error) => {
+            let (code, _) = pairing_error_parts(&error);
             send_error(socket, &authorize.request_id, &error).await;
+            audit_pairing_event(
+                &audit,
+                "pair.authorize",
+                &authorize.request_id,
+                Some(challenge.device_id.as_str()),
+                "error",
+                Some(code),
+            )
+            .await;
             return None;
         }
     };
@@ -109,7 +152,17 @@ pub(crate) async fn pair_handshake(
     {
         Ok(complete) => complete,
         Err(error) => {
+            let (code, _) = pairing_error_parts(&error);
             send_error(socket, &authorize.request_id, &error).await;
+            audit_pairing_event(
+                &audit,
+                "pair.authorize",
+                &authorize.request_id,
+                Some(challenge.device_id.as_str()),
+                "error",
+                Some(code),
+            )
+            .await;
             return None;
         }
     };
@@ -170,18 +223,7 @@ async fn send_unexpected_frame(socket: &mut WebSocket, text: &str) {
 }
 
 async fn send_error(socket: &mut WebSocket, request_id: &str, error: &PairingError) {
-    let (code, retryable) = match error {
-        PairingError::InvalidRequest | PairingError::InvalidGrants => ("invalid_request", false),
-        PairingError::CodeInvalid | PairingError::OwnerUnavailable => {
-            ("pairing_code_invalid", false)
-        }
-        PairingError::CodeUsed => ("pairing_code_used", false),
-        PairingError::CodeExpired => ("pairing_code_expired", false),
-        PairingError::ChallengeInvalid => ("pairing_challenge_invalid", false),
-        PairingError::ChallengeExpired => ("pairing_challenge_expired", true),
-        PairingError::AlreadyCompleted => ("pairing_already_completed", false),
-        PairingError::Storage(_) | PairingError::Internal => ("internal_error", true),
-    };
+    let (code, retryable) = pairing_error_parts(error);
     let frame = EventErrorFrame::new(
         request_id.to_owned(),
         ApiError {
@@ -192,6 +234,42 @@ async fn send_error(socket: &mut WebSocket, request_id: &str, error: &PairingErr
         },
     );
     let _ = send_json(socket, &frame).await;
+}
+
+fn pairing_error_parts(error: &PairingError) -> (&'static str, bool) {
+    match error {
+        PairingError::InvalidRequest | PairingError::InvalidGrants => ("invalid_request", false),
+        PairingError::CodeInvalid
+        | PairingError::OwnerUnavailable
+        | PairingError::AccountDisabled => ("pairing_code_invalid", false),
+        PairingError::CodeUsed => ("pairing_code_used", false),
+        PairingError::CodeExpired => ("pairing_code_expired", false),
+        PairingError::ChallengeInvalid => ("pairing_challenge_invalid", false),
+        PairingError::ChallengeExpired => ("pairing_challenge_expired", true),
+        PairingError::AlreadyCompleted => ("pairing_already_completed", false),
+        PairingError::Storage(_) | PairingError::Internal => ("internal_error", true),
+    }
+}
+
+async fn audit_pairing_event(
+    admin: &Option<AdminService>,
+    action: &str,
+    request_id: &str,
+    device_id: Option<&str>,
+    result: &str,
+    error_code: Option<&str>,
+) {
+    let Some(admin) = admin else {
+        return;
+    };
+    let mut entry = AuditEntry::new(action, "connector", result).request_id(request_id);
+    if let Some(device_id) = device_id {
+        entry = entry.device_id(device_id);
+    }
+    if let Some(code) = error_code {
+        entry = entry.error_code(code);
+    }
+    admin.record_audit(entry).await;
 }
 
 async fn send_json(socket: &mut WebSocket, value: &impl Serialize) -> Result<(), ()> {

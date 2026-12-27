@@ -1,37 +1,33 @@
-use clap::Parser;
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+};
 
-/// AI and operator entry point for DSH Connect Server management.
-///
-/// Business commands are intentionally deferred until the versioned API client and
-/// non-interactive output/error contracts are designed.
-#[derive(Debug, Parser)]
-#[command(
-    name = "dsh-connect",
-    version,
-    about = "Manage DSH Connect through its versioned Server API",
-    arg_required_else_help = true
-)]
-struct Cli;
+use dsh_connect_cli::{
+    EnvSnapshot, ParseFailure, error::ExitCode as CliExitCode, output, parse_args, run_with_io,
+};
 
-fn main() {
-    let _cli = Cli::parse();
-}
-
-#[cfg(test)]
-mod tests {
-    use clap::{CommandFactory, Parser, error::ErrorKind};
-
-    use super::Cli;
-
-    #[test]
-    fn cli_definition_is_valid() {
-        Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn business_invocations_fail_closed_until_implemented() {
-        let error = Cli::try_parse_from(["dsh-connect", "status"])
-            .expect_err("an unimplemented operation must not succeed");
-        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+#[tokio::main]
+async fn main() -> ExitCode {
+    let env = EnvSnapshot::from_process();
+    match parse_args(std::env::args_os()) {
+        Ok(cli) => {
+            let mut stdin = io::stdin().lock();
+            let mut stdout = io::stdout().lock();
+            let mut stderr = io::stderr().lock();
+            let code = run_with_io(&cli, env, &mut stdin, &mut stdout, &mut stderr).await;
+            ExitCode::from(code)
+        }
+        Err(ParseFailure::HelpOrVersion(text)) => {
+            let mut stdout = io::stdout().lock();
+            let _ = stdout.write_all(text.as_bytes());
+            let _ = stdout.flush();
+            ExitCode::from(CliExitCode::Success.code())
+        }
+        Err(ParseFailure::Usage { command, error }) => {
+            let mut stderr = io::stderr().lock();
+            let _ = output::write_failure(&mut stderr, &command, None, &error);
+            ExitCode::from(error.exit_code().code())
+        }
     }
 }

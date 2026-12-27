@@ -1,6 +1,6 @@
-# DSH Connect Rust Server（初始化阶段）
+# DSH Connect Rust Server
 
-`server-rs/` 是 v0.4 分支中与现有 Go Server 并行开发的 Rust workspace。当前提供工程边界、配置校验、健康检查、后台任务所有权、优雅退出、CLI、PostgreSQL migration、Connector/Mobile 凭据与 prompt 垂直能力；**尚未实现完整 v1 业务接口，也不能替代 Go Server**。默认仅健康模式，API 与 migration 必须分别显式启用。
+`server-rs/` 是 v0.4 分支中与现有 Go Server 并行开发的 Rust workspace。当前已实现 COLA crate 边界、严格 TOML 配置校验、健康检查、后台任务监督与优雅退出、PostgreSQL 18 migration、桌面配对与 Connector WS/Hub、Mobile 登录/会话/附件/语音/审批/模型/反馈与事件 WS、Bootstrap 会话与调试事件流、个人 `/v1/me/*`、Admin 管理接口、邀请生命周期与 SMTP 邮件验证、领域审计、独立 Rust preview-worker 以及 `dsh-connect` CLI；但**尚未完成完整 v1 业务兼容与生产替换验收，不能替代 Go Server 生产实现**。Go Server 仍是生产实现与差分基线；Rust 默认 `api_enabled = false` 仅健康模式（不连接数据库），API 与 migration 必须分别显式启用（`api_enabled = true` / `run_migrations = true`）。5 个退役旧 Expert 接口明确不实现（见 [TODO.md](TODO.md#当前不纳入-gov1-对齐范围)）。
 
 Rust Server 的数据库目标仅为 **PostgreSQL 18**。不引入 SQLite/MySQL/Any dialect，也不维护数据库方言抽象。现有 Go Server 的 PostgreSQL/SQLite 行为不受此约束影响。
 
@@ -13,11 +13,11 @@ Rust Server 的数据库目标仅为 **PostgreSQL 18**。不引入 SQLite/MySQL/
 | `crates/protocol` | 外部契约 | 版本化 wire DTO；事实源仍是根目录 `protocol/openapi.yaml`、AsyncAPI 和 JSON Schema |
 | `crates/domain` | Domain | 纯 Rust 值对象、枚举和状态规则；不依赖 Axum、Tokio、SQLx、Tracing |
 | `crates/app` | Application | 按业务能力组织 command/query 用例和所需 ports；不处理 HTTP/SQL |
-| `crates/adapter` | Adapter | Axum handler/router、DTO 转换和未来的 WSS 接入；不直接访问 Store |
-| `crates/infrastructure` | Infrastructure | 配置、日志、任务监督、PostgreSQL 连接/migration，以及未来文件和 SMTP 适配器 |
+| `crates/adapter` | Adapter | Axum HTTP/WebSocket handler/router、DTO 转换与 Connector/Mobile 实时 WS 接入；不直接访问 Store |
+| `crates/infrastructure` | Infrastructure | 配置、日志、任务监督、PostgreSQL 连接/migration，以及附件文件存储/预览与 SMTP 邮件适配器 |
 | `crates/server` | Start | 唯一 Server 业务 composition root；组装配置、用例、适配器和退出流程 |
 | `crates/preview-worker` | 独立隔离服务 | 无数据库的 Office-to-PDF Worker；自有 env 配置、HTTP 入口和 LibreOffice 进程组装，不依赖 Server 业务层 |
-| `crates/cli` | 独立管理入口 | 面向 AI 与运维人员的 `dsh-connect` CLI；只调用版本化 Server API |
+| `crates/cli` | 独立管理入口 | 面向 AI 与运维人员的 `dsh-connect` CLI；只调用版本化 Server API，不依赖 `app`/`domain`/`adapter`/`infrastructure`/`sqlx` |
 
 依赖方向：
 
@@ -27,7 +27,7 @@ server ──→ adapter ──→ app ──→ domain
   │           └──────→ protocol
   └──────→ infrastructure ──→ app/domain（实现 ports，不反向依赖 adapter）
 
-cli ──→ 未来的版本化 API client ──→ protocol
+cli ──→ 版本化 API client（reqwest/rustls + OS keyring）──→ protocol
 ```
 
 只有 `server` 可以跨层组装 Server 业务实现；`preview-worker` 是独立隔离服务的 composition root，不访问数据库，也不依赖 Server 的 app/domain。`app` 按真实用例定义自己需要的 port，不预先建立通用 `Repository<T>`。转换优先使用 `From/TryFrom`，CQRS 只体现为有类型的 command/query 用例，不引入 bus。
@@ -36,15 +36,15 @@ cli ──→ 未来的版本化 API client ──→ protocol
 
 ## 当前能力
 
-- `GET /healthz` 返回 `{"status":"ok"}`，只表示进程存活，不表示 PostgreSQL readiness。
+- `GET /healthz` 返回 `{"status":"ok"}`，只表示进程存活且不查 PostgreSQL；`GET /readyz` 以 2 秒上限执行 `SELECT 1`，返回 `ready` 或 `not_ready`，收到关停信号立即变为 503，且不会泄露连接串或内部错误。
 - `AppConfig` 只从 `--config` 指定的 TOML 文件加载业务配置，不读取 `.env` 或环境变量覆盖；要求非空 `bootstrap_token` 和 PostgreSQL `database_url`，SQLite URL 明确拒绝。
 - `PgDatabase` 只使用 SQLx PostgreSQL 驱动；构建门禁拒绝 `sqlx-mysql`、`sqlx-sqlite` 和 `libsqlite3-sys`。
 - `migrations/202612210001_ent_baseline.sql` 内嵌于二进制，通过 SQLx 显式版本账本执行；是否以及何时迁移由调用方决定。
 - `IdempotencyStore` 只提供按 actor+requestId 查询和原子完成；`PgIdempotencyStore` 将唯一冲突映射为 `AlreadyExists`，不在 Store 内执行命令或等待 WSS。
 - `SecretString` 与自定义 `Debug` 避免配置日志泄露 Token、数据库 URL 和凭据。
-- `TaskSupervisor` 使用 `CancellationToken + TaskTracker` 区分后台任务与单个 HTTP 请求生命周期。
+- HTTP 连接由传输层 `CancellationToken + TaskTracker` 明确持有，支持有界接入、graceful/强制关闭和真实 WS upgrade；各业务后台服务继续使用自己的任务所有权与关停路径。
 - SIGINT/SIGTERM 触发 Axum 优雅退出，随后取消并等待受监督后台任务。
-- `dsh-connect --help` 提供 CLI 入口；业务子命令、网络请求和凭据读取尚未实现。
+- `dsh-connect` CLI 已落地认证、只读查询与 17 个普通业务写命令：版本化 API client（纯 `rustls`、禁重定向、`--ca-cert`）、`DSH_CONNECT_TOKEN` > OS keyring 凭据、`auth login`/`logout`/`status`、15 个只读查询命令（`auth status` 与 14 个管理只读子命令），以及统一 `--yes`/`--dry-run`/`--request-id` 确认幂等与 CAS `--revision` 的 17 个写命令（完整用法见 [CLI.md](CLI.md)）。个人 `/v1/me/*` 自服务写命令未声明；退役 Expert 写与 Admin 代答 interaction 永不实现。
 
 ## 本地检查与运行
 
@@ -52,8 +52,10 @@ cli ──→ 未来的版本化 API client ──→ protocol
 
 ```sh
 make check-server-rs   # 格式、Clippy、PG-only 依赖检查与 workspace tests
-make run-server-rs     # 仅启动初始化骨架
+make run-server-rs     # 按 server-rs/config.toml 启动（默认 api_enabled=false 仅健康模式）
 make run-preview-worker # 启动独立 Rust Office Worker（需 LibreOffice）
+make build-cli         # 构建 release dsh-connect CLI（server-rs/target/release/dsh-connect）
+make run-cli ARGS="overview --server http://127.0.0.1:8787" # 运行 CLI（凭据取 DSH_CONNECT_TOKEN 或 keyring）
 ```
 
 也可以直接运行：
@@ -67,7 +69,7 @@ cargo test --workspace
 cargo run -p dsh-connect-cli -- --help
 ```
 
-启动健康检查骨架：
+默认仅健康模式（未设置 `api_enabled = true`）启动与探活：
 
 ```sh
 cd server-rs
@@ -82,7 +84,7 @@ curl --fail http://127.0.0.1:8787/healthz
 
 ## Docker 镜像
 
-在仓库根目录构建开发镜像（构建上下文必须包含根目录许可证与共享协议 fixture）：
+`server-rs/Dockerfile` 可在仓库根目录构建开发镜像（构建上下文必须包含根目录许可证与共享协议 fixture）：
 
 ```sh
 docker build \
@@ -90,6 +92,8 @@ docker build \
   --tag lxyapp/dsh-connect-rs:0.4.0-dev \
   .
 ```
+
+仓库根 `Dockerfile` 是发布与 Compose 使用的构建入口：默认 server 目标与 `preview-worker` 目标均构建 Rust 二进制（不含 Go 工具链或 Go Server 产物），`release-server.yml` 发布 `lxyapp/dsh-connect` 与 `lxyapp/dsh-connect-preview-worker` 镜像。CI/CD 不构建也不发布 Go Server Docker 镜像；Go 回滚只有从源码编译的 Go Server 二进制演练（见下文「Go/Rust 黑盒差分与 Go 回滚」和 [CI/CD 文档](../docs/11-ci-cd.md)），没有可用于容器回滚的官方 Go 镜像。
 
 镜像使用多阶段 Alpine 构建，运行用户为 UID/GID `10001`。最终运行阶段的 `WORKDIR` 是已归属 `app:app` 的 `/data/attachments`（由下方命令和 Compose 挂载为持久卷），而配置文件仍通过绝对路径挂载到 `/app/config.toml` 并由 `CMD` 的绝对 `--config /app/config.toml` 读取。因此 TOML 里保持相对路径 `attachment_dir = "./dsh-connect-attachments"` 时，容器内会解析到持久卷内的 `/data/attachments/dsh-connect-attachments`，而不是 root 所有的 `/app`；也可以显式写绝对路径 `attachment_dir = "/data/attachments"`。`attachment_dir` 始终相对于进程工作目录解析，裸机运行的相对路径语义不变。
 
@@ -111,7 +115,7 @@ docker compose -f docker-compose.server-rs.yml up -d
 docker compose -f docker-compose.server-rs.yml ps
 ```
 
-Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-connect-rs-attachments` 挂载到 `WORKDIR` `/data/attachments`，所以示例中的相对 `attachment_dir` 会落在该可写持久卷内。若 Linux 宿主上的 `config.toml` 权限为 `0600` 且属主不是 UID `10001`，容器内 `app` 会读不到配置，可用 `chown 10001:10001 server-rs/config.toml` 调整属主（无需放宽为全局可读）。Rust Server 不读取 `.env`。Compose 自己的 `DSH_CONNECT_HTTP_PORT` 仍控制宿主机端口，Go Server 已占用 8787 时可在根目录 `.env` 设为 8788；同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
+Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-connect-rs-attachments` 挂载到 `WORKDIR` `/data/attachments`，所以示例中的相对 `attachment_dir` 会落在该可写持久卷内。若 Linux 宿主上的 `config.toml` 权限为 `0600` 且属主不是 UID `10001`，容器内 `app` 会读不到配置，可用 `chown 10001:10001 server-rs/config.toml` 调整属主（无需放宽为全局可读）。Rust Server 不读取 `.env`（Compose 的 `env_file` / 变量插值只作用于 Compose 自身与 Nginx/Worker 容器环境）。Compose 默认将宿主端口绑定到 loopback `127.0.0.1`（Server 与 Admin Nginx 均如此）：`DSH_CONNECT_HTTP_PORT` / `DSH_CONNECT_ADMIN_HTTP_PORT` 控制宿主端口，`DSH_CONNECT_HTTP_BIND` / `DSH_CONNECT_ADMIN_HTTP_BIND` 可显式覆盖绑定地址；Go Server 已占用 8787 时可在根目录 `.env` 把 `DSH_CONNECT_HTTP_PORT` 设为 8788。同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
 
 可选 Office Worker 使用根目录 `Dockerfile` 的 `preview-worker` target，产物为 Rust 二进制：
 
@@ -123,9 +127,9 @@ docker compose -f docker-compose.server-rs.yml --profile office-preview up -d
 
 启用 Compose profile 前，在根目录 `.env` 设置独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，并在挂载的 TOML 中设置相同的 `preview_worker_token` 与 `preview_worker_url = "http://preview-worker:8788"`。Worker 不发布宿主机端口，只与 Server 加入无外网的 `preview-internal` 网络。
 
-同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；Rust API 必须显式启用后才能登录。当前 Rust Admin API 尚不完整，未实现的管理页不能视为可用。
+同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；Rust API 必须显式启用后才能登录。当前 Admin SPA 现役页面与激活/个人中心调用的管理 API（overview、users、devices、policies、sessions、approval-policy、interactions 只读投影、mobile-devices、invitations、audit、settings、`/v1/me/*` 与 `/v1/invitations/*`）均已在 `api_enabled=true` 模式挂接；旧 Expert 审核写接口与 Admin 代答 interaction 按退役/v1 边界不实现（Admin 页只读展示 pending，作答仅由 Mobile decision 完成）。`admin_origin` 提供 Go 兼容 CORS，路由级 404/405 为 Go plain text（业务 404 仍使用 v1 JSON），header/慢头/空闲连接防护由传输层执行；生产替换仍需完成 [TODO.md](TODO.md) 的真实环境验收。
 
-显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `server_url`；如需上传附件，确认 TOML 中 `attachments_mode = "readwrite"`。只有专用实例允许设置 `run_migrations=true`；不得让 Go/Rust 同时自动迁移同一数据库。该开发镜像不是生产切换或完整 v1 兼容承诺。
+显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `server_url`；如需上传附件，确认 TOML 中 `attachments_mode = "readwrite"`。只有专用实例允许设置 `run_migrations=true`；不得让 Go/Rust 同时自动迁移同一数据库。无论是开发镜像还是 `release-server.yml` 发布的 Rust 镜像，镜像构建/发布本身都不构成生产切换、Go 替换或完整 v1 兼容承诺。
 
 ## PostgreSQL 18 与 migration
 
@@ -168,7 +172,7 @@ make check-server-rs
 | shutdown | 停止新准入，等待已登记任务结算；组合入口负责设置有界 timeout |
 | 结果后持久化失败 | 返回 `internal_error`，并在当前进程保留失败终态；同 key 重试只回放错误，不再次执行 |
 
-**仍未解决的硬崩溃窗口：** Transport 已执行、持久结果尚未提交时若进程直接崩溃，当前 schema 没有 durable submitted 状态，重启不能证明首次结果。本轮只测试可注入的取消、错误和关停，不声称进程 kill 后 exactly-once。修复需要单独设计 `started/submitted/completed/outcome_unknown` 与恢复协议，不能在此暗中改变线上语义。
+**进程硬崩溃恢复边界：** `durable_command_states` sidecar 保存 `started/submitted/completed/outcome_unknown`，终态结果仍先写 `idempotency_records`，以保持 Go 回放兼容。启动恢复和同 key 遗留非终态绝不重新调用原 transport；无法证明首次结果时持久回放 `outcome_unknown`。真实 PostgreSQL 18 的 SIGKILL/SIGTERM、终态自修、Go 接管与再切回测试已通过。该协议只保证恢复路径不引入第二次提交尝试，**不宣称 PG 与 DSH Host 之间的端到端 exactly-once**；多 Rust 写者并发同库不受支持，旧 Go 接管前必须确认无非终态 sidecar 行。
 
 ## Connector WSS CommandTransport
 
@@ -182,11 +186,11 @@ make check-server-rs
 | 写成功后断线或响应超时 | `SubmittedOrUnknown` |
 | Connector result/error | 保留 result/details 原始 JSON 字节；error 属于 `SubmittedOrUnknown` |
 
-Deadline 覆盖等待写锁、写帧和等待响应。写入失败/超时会通知 driver 退出，pending guard 在超时、取消和响应后按 generation 清理，旧请求不会误删同 ID 的新 pending。未知扩展字段保持兼容，malformed result/error 不阻断后续有效响应；event 帧暂不阻塞命令关联，但事件分发尚未实现。
+Deadline 覆盖等待写锁、写帧和等待响应。写入失败/超时会通知 driver 退出，pending guard 在超时、取消和响应后按 generation 清理，旧请求不会误删同 ID 的新 pending。未知扩展字段保持兼容，malformed result/error 不阻断后续有效响应；event 帧不阻塞命令关联，校验 `v=1`、`deviceId`、`eventId`、`sessionId` 后交由 `InteractionService` 摄取审批/提问事件并经 `EventHub` 广播给 follow/debug 订阅。
 
 本地测试使用真实 Axum WebSocket 与 `tokio-tungstenite` 客户端，覆盖 command 信封、raw result、error details、响应超时、写后断线、写前离线、重复 pending 和非法参数。TLS 仍由后续部署入口终止，本测试不是公网 WSS 或真实 DSH 验收。
 
-Connector route 已在显式 Rust API 模式挂接；配对和事件/follow 仍未实现。
+Connector route（含已认证设备重连与未认证配对握手）已在显式 Rust API 模式挂接；事件帧分发与 Mobile/Bootstrap 事件 WS 已挂接（见下文「Session follow / Mobile event WS」）。
 
 ## 已认证设备 route 与单权威 Hub
 
@@ -194,20 +198,20 @@ Connector route 已在显式 Rust API 模式挂接；配对和事件/follow 仍�
 
 `adapter::connector::connector_router` 提供 `GET /v1/connector/ws`：
 
-- 仅接受 `Authorization: Bearer <device token>`，缺失或无效统一 v1 401 JSON，不实现 `pair.start`。
-- 升级后设置有界 message/frame 上限和 20 秒 heartbeat。普通协议配置为 64 KiB；为兼容 Go 对旧 Expert manifest 转义外层的现行处理，本入口默认允许最高 448 KiB，而不是提前断开再丢失明确的退役错误。
+- 携带 `Authorization: Bearer <device token>` 时校验设备凭据并升级，凭据无效统一返回 v1 401 JSON；未携带 Bearer token 时（主入口已注入 `PairingService`）进入未认证配对握手执行 `pair.start`/`pair.authorize`（见下文「桌面配对与授权」），不会放行普通未认证命令。
+- 升级后设置有界 message/frame 上限（`ConnectorRouteConfig.read_limit` 默认 448 KiB，对应 Go `6×64 KiB` manifest 转义加 64 KiB 的兼容预算）和 20 秒 heartbeat。
 - 注册 Hub 后再次复核凭据，失败则关闭连接。
 - 每设备只有一条权威连接，新代际在锁内登记，旧连接在锁外有界关闭；Ping/Pong 控制写入也有 5 秒上限并可被 close_signal 取消。
 - 认证→注册→复核与 unregister→offline 使用同一 Tokio lifecycle mutex 排序，旧 driver 再按 generation unregister；只有当前代际可以清除 Hub presence，且新认证不会被旧 offline 后置覆盖。
 
-真实 WS 测试覆盖无效凭据、替换连接、注册后复核失败、Ping 和读上限；真实 PG18 测试覆盖认证/presence、revoked/waiting、token 轮换和 revoked 终态。在线吊销后的主动断连、启动时清理陈旧 online、配对和事件/follow 尚未接入。
+真实 WS 测试覆盖无效凭据、替换连接、注册后复核失败、Ping 和读上限；真实 PG18 测试覆盖认证/presence、revoked/waiting、token 轮换和 revoked 终态。启动时已通过 `reset_all_offline` 将遗留 `online` 设备重置为 `offline`；在线吊销经 `ConnectorDeviceRevoker` 主动关闭当前权威 Connector WS 并拒绝旧 token 重连（见「在线吊销与订阅关闭」）；配对握手与事件/follow 均已接入。
 
 ## Prompt 垂直切片
 
 `PromptService` 将已认证 actor、device/workspace/session、text/mode/timeout 转换为 `session.prompt`，并通过动态 `CommandTransportProvider` 从单权威 Hub 获取当前连接。Flight 仍按 actor+requestId 全局共享，不因设备动态路由而拆开。
 
 - `PgPromptAuthorizer` 先要求设备状态可用、当前 grant 含 `prompt` 且 workspace 存在。Bootstrap 直接使用该桌面权限；Mobile 还要求账号 active，并满足 owner 派生权限或 enabled 共享策略，最后与本人 visibility 相交。无策略、只读策略、禁用账号和显式隐藏均失败关闭。
-- 当前为 text-only，不包含附件、Expert 或 Mobile HTTP 登录/策略入口。
+- 底层 `PromptService` 支持文本、附件 content parts 与 Generated Expert 引用（强制 `mode=queue` 并切换 durable method，见下文附件与 Generated Expert 节）；Mobile HTTP 登录/策略入口见下文 Mobile 节。不含退役旧 Expert 专用 prompt。
 - Params 使用有类型 serde 结构生成 `clientTimeZone=UTC、content、mode、sessionId`，字段顺序和 HTML 转义由共享 golden 固定；普通 prompt 不额外添加 `workspaceId`，真实 session→workspace 归属仍由 Connector 复核。
 - Mobile 成功结果在持久化前通过 `BTreeMap<String, RawValue>` 反映射 requestId：顶层按 Go map 排序，嵌套 raw JSON 保持原顺序；错误、缺失、异 ID、非对象和 Bootstrap 结果保持原样。
 
@@ -231,9 +235,9 @@ Connector route 已在显式 Rust API 模式挂接；配对和事件/follow 仍�
 - Refresh 在 PG 事务和设备行锁内轮换；旧 Refresh 默认 24 小时宽限，宽限重试只更新 Access 并保留客户端持有的 Refresh。零宽限并发测试只有一个成功。
 - Logout 保留审计行但吊销设备并清空所有 token hash/有效期。
 
-`adapter::mobile::mobile_router` 提供登录、刷新、登出、`/v1/mobile/me` 和 text-only `/v1/mobile/sessions/{sessionId}/prompt`。普通 REST 只接受 Authorization header，query accessToken 一律拒绝；DTO 严格拒绝未知字段，当前 attachments/Expert 不会被静默忽略。
+`adapter::mobile` 的 Mobile 路由（主入口挂接 `mobile_router_with_attachments_and_audit`）提供登录、刷新、登出、`/v1/mobile/me` 和 `/v1/mobile/sessions/{sessionId}/prompt`。prompt 支持 text、最多 6 个已上传 ready 附件（受 `attachments_mode` 约束）及 Generated Expert `expert:{name,revision}`（强制 `mode=queue`），不是 text-only。普通 REST 只接受 Authorization header，query accessToken 一律拒绝；DTO 严格拒绝未知字段，也不会把 `expert:null` 当省略静默忽略。
 
-登录限流按 ConnectInfo 来源 IP + 规范化邮箱，每分钟 5 次失败后阻断 5 分钟，最多 4096 个进程内条目。准入会原子占用 in-flight permit，失败数与进行中请求共用 5 个预算；成功、失败、内部错误和取消分别结算，避免并发突发绕过首批失败计数。零宽限 Refresh 在 SQL 查询层只匹配 current token，不接受 previous-token 分支，避免等待行锁的旧时间戳造成双成功。组合 Router 时必须使用 `into_make_service_with_connect_info::<SocketAddr>()`。
+登录限流按解析后的来源 IP（`ClientIp`/`SourceIpResolver`，默认即 ConnectInfo 直连对端 IP）+ 规范化邮箱，每分钟 5 次失败后阻断 5 分钟，最多 4096 个进程内条目。准入会原子占用 in-flight permit，失败数与进行中请求共用 5 个预算；成功、失败、内部错误和取消分别结算，避免并发突发绕过首批失败计数。零宽限 Refresh 在 SQL 查询层只匹配 current token，不接受 previous-token 分支，避免等待行锁的旧时间戳造成双成功。组合 Router 时必须使用 `into_make_service_with_connect_info::<SocketAddr>()`。
 
 真实 PG18 + HTTP + 认证 Hub + WS Connector 测试从登录响应取得 token，完成 Mobile prompt 和原 requestId 响应，验证无新帧持久重放、严格 JSON、Refresh 宽限、旧 Access 失效、query token 401 和 logout 后 401。这些 Router 已在显式 Rust API 模式挂接；logout 后的事件断流和语音清理由 `RevocationRegistry` 与 `SpeechService` 接入。
 
@@ -248,7 +252,7 @@ Connector route 已在显式 Rust API 模式挂接；配对和事件/follow 仍�
 
 核心单元测试覆盖归属隔离、canonical PCM、大帧组包、首次拉取前预取、重放淘汰失败关闭、缓冲水位暂停/恢复、完成项状态和撤权清理。真实 PostgreSQL/HTTP/Connector 与真实 DSH Host/真机验收分别按测试环境和部署条件执行，不能由这些单元测试代替。
 
-通用 HTTP 审计中间件目前不冒充 Go 的 `mobile.speech.*` actor/requestId 归因审计；该审计需在真实 Mobile actor 边界单独补齐。音频和转写文本始终不得进入审计详情。
+语音审计在真实 Mobile actor 边界按 Go 口径记录：`speech.asr.start`、`speech.asr.finish`、`speech.tts.start` 分别写入 `mobile.speech.asr.start`、`mobile.speech.asr.finish`、`mobile.speech.tts.start`（`actor=user:<userId>`，带客户端 `requestId`、`deviceId`、TTS 的 `sessionId`、结果 `result`/`errorCode` 和解析后的 `sourceIp`）。高频 `chunk`/`next`/`catalog` 与 cleanup 与 Go 一致不写审计；音频、PCM 和转写文本始终不得进入审计字段或 `details`。
 
 ## 主二进制与有界关停
 
@@ -264,13 +268,13 @@ run_migrations = true
 make run-server-rs
 ```
 
-Fresh/ent 接管后可把 `run_migrations` 改回 `false`；启动会验证 baseline。未迁移库拒绝启动，不会暗中迁移。真实进程 smoke 覆盖健康模式不连库、显式迁移、已接管重启和未迁移拒绝。主入口先成功绑定监听端口，再执行任何数据库启动副作用；地址占用失败不会迁移或清理仍在运行实例的 online presence。Rust 当前不执行 Go 的 Owner bootstrap、邀请或 Admin 初始化；fresh 数据库仍需通过现有受信管理流程准备用户与设备，不能把空库启动等同于完整产品可用。
+Fresh/ent 接管后可把 `run_migrations` 改回 `false`；启动会验证 baseline。未迁移库拒绝启动，不会暗中迁移。真实进程 smoke 覆盖健康模式不连库、显式迁移、已接管重启和未迁移拒绝。主入口先成功绑定监听端口，再执行任何数据库启动副作用；地址占用失败不会迁移或清理仍在运行实例的 online presence。Rust 当前不做完整 Admin 初始化（除显式 TOML `owner_email`/`owner_password` 的幂等 Owner 引导）；邀请管理、校验、邮件发码/确认与激活接口已按下方邀请各节实现，fresh 数据库不能把空库启动等同于完整产品可用。
 
 SIGINT/SIGTERM 后先取消 HTTP 新准入，并立即关闭 follow/prompt/Hub，再等待 HTTP 排空；每个阶段最多 10 秒。随后等待命令结果、后台任务，最后关闭 PostgreSQL。主入口始终提供 ConnectInfo，Mobile 限流可用。
 
 ## 在线吊销与订阅关闭
 
-`RevocationRegistry` 是有界（4096）的进程内订阅注册表，按 user/mobileDevice/desktop 关联关闭原因。`close_all` 是终态，关闭后拒绝新订阅，已有订阅收到 `RegistryClosed`。它是未来 Mobile follow WS 的取消 seam，不伪造尚未实现的 session 事件接口。
+`RevocationRegistry` 是有界（4096）的进程内订阅注册表，按 user/mobileDevice/desktop 关联关闭原因。`close_all` 是终态，关闭后拒绝新订阅，已有订阅收到 `RegistryClosed`。它已向挂接的 Mobile follow WS 提供撤权与关停取消信号；Server 不保存独立会话事件副本，恢复事实源仍是 DSH Session Log（由 Connector follow/page 提供）。
 
 - `PgMobileSessionRevoker` 在 revocation gate 内完成 logout 吊销，再关闭对应手机订阅；主入口的 Mobile logout 已使用该路径。
 - `PgPromptRevoker` 必须显式注入共享 Registry，在 visibility 隐藏和策略禁用后关闭相关用户订阅，在桌面 prompt scope 收窄后关闭该桌面的匹配订阅；策略成员在 UPDATE 前解析。
@@ -279,16 +283,29 @@ SIGINT/SIGTERM 后先取消 HTTP 新准入，并立即关闭 follow/prompt/Hub�
 
 真实 PG/WS 测试验证 logout 通知、策略/visibility/scope 通知、桌面吊销断连与重连拒绝。Admin 桌面 revoke/delete HTTP 已复用该撤权路径，并同时持有 `PromptRevocationGate` 写锁；同一 Registry 也通知 `SpeechService` 清理对应语音操作。
 
-## CLI 后续设计约束
+## CLI 能力、统一确认与幂等约束
 
-CLI 的目标是让 DeepSeek Harness 等 AI Agent 能安全地管理 DSH Connect，而不是新增一条绕过 Server 的管理通道。
+CLI 的目标是让 DeepSeek Harness 等 AI Agent 能安全地管理 DSH Connect，而不是新增一条绕过 Server 的管理通道。完整使用说明（参数、环境变量、端点与角色/bootstrap 矩阵、写命令 body/query、envelope schema、退出码表、安全策略）见 **[CLI.md](CLI.md)**。
+
+当前已实现（`crates/cli`，独立 lib + `dsh-connect` bin，仅依赖 `protocol` 与通用库）：
+
+- **凭据与认证**：不支持明文 `--token` / `--password`（`clap` `try_parse_from` 拒绝且不回显秘密值）；token 优先级为 `DSH_CONNECT_TOKEN` > OS keyring（`keyring` 4.2 `v1`：macOS Keychain / Windows Credential Manager / Linux `zbus` Secret Service `crypto-rust`，无 OpenSSL/`native-tls`/`aws-lc`/C `libdbus`）。keyring `service = "lxyapp.dsh-connect"`，`username = "<canonical-origin>|<account>"`（`--account` 默认 `default`）。`auth login` 默认将 `adm_` token 写 keyring 且 stdout 不含 token；显式 `--print-token` 才在 `data.token` 输出且不碰 keyring。`auth logout` 总是清理本地 keyring：仅服务端 `204`/`401`（或本地无凭据且本地清理成功）返回 `0`；服务端 `500`/网络失败仍返回真实非零退出码（stdout 空），并在 `error.details` 写 `clearedLocalCredential: true`；本地清理失败返回 `14`（`clearedLocalCredential: false`）。
+- **只读命令（15 个）**：`auth status`（查询 `/v1/admin/auth/me` 返回当前 user 与凭据来源）加 14 个管理只读子命令——`overview`（`--tz`）、`users list` / `users access-preview`、`devices list`（固定 `/v1/admin/devices`）、`mobile-devices list`、`sessions list`（固定 `/v1/admin/sessions`，`--device`/`--workspace` 仅本地精确过滤、不发 query）/ `sessions page`（固定 `/v1/sessions/{sessionId}/page`，**bootstrap token 专属**，需 `--device`）、`interactions list`、`policies list`、`approval-policy get`、`pairing-codes list`、`invitations list`、`audit list`（过滤/分页 query）、`settings get`（owner/admin 或 bootstrap）。角色与 bootstrap 边界由 Server 强制执行，CLI 透传版本化端点的 `data` 并处理 `204`（`data: null`）。
+- **普通业务写命令（17 个）**：`sessions create/prompt/cancel`（bootstrap API `/v1/sessions*`）、`users create/update/delete`、`devices rename/revoke/delete`、`mobile-devices revoke`、`policies create/update/delete`（`--revision` CAS）、`approval-policy update`（`--revision` CAS）、`pairing-codes create`、`invitations create/revoke`（create body 至少 `{}`，revoke 无 body）。统一规则（参数、body/query 与角色矩阵详见 [CLI.md](CLI.md)）：
+  - 只有显式 `--yes` 才发写请求；未带 `--yes`（且未带 `--dry-run`）exit `3`（`confirmation_required`），**零网络、零 stdin 读取、零 keyring 读取**；`--dry-run` 输出离线脱敏计划（`password` 恒 `"<redacted>"`），零请求/零 stdin/零 keyring；`--yes` 与 `--dry-run` clap 互斥（同传 exit `2`）。
+  - 稳定 `requestId` 缺省由 `getrandom` 生成一次（`req_` + 32 字节 base64url），或用 `--request-id` 显式指定；仅 session 写放进严格 JSON body（`sessionId` 在路径不在 body），非 session 写 body 不加额外字段。session 写成功 `data` 含 `requestId`；所有普通写失败在 `error.requestId` 与 `error.details.requestId` 回显原 `requestId`；`204` 一律 `data: null`。
+  - **绝不自动重试任何写请求**：超时、`command_timeout`、`outcome_unknown` exit `11`（`timeout`）；`device_offline`/`details.submitted=false` 可证未提交 exit `10`；CAS `409` exit `8`（`conflict`）。仅调用方可显式用相同 `--request-id` + 相同输入重试 session 写。
+  - 密码只经 `--password-stdin`（> `DSH_CONNECT_PASSWORD`），绝不打印；一次性配对码/邀请码默认删除明文 `code` 字段并输出 `codePrinted:false` 且启用序列化硬包含检查（含明文码则拒写 stdout），显式 `--print-code` 才在 `data.code` 输出；明文码绝不出现在 stderr。`--yes` 后才读 stdin，dry-run 与未确认都不读 stdin。
+- **机器输出与退出码**：成功时 stdout 恰好一行 JSON `{schemaVersion:1,ok:true,command,serverUrl,data}`、stderr 空；失败时 stdout 空、stderr 恰好一行 JSON `{schemaVersion:1,ok:false,command,serverUrl,error:{kind,code,message,retryable,httpStatus,details,requestId?,hint?}}`。`--help`/`--version` 输出纯文本到 stdout 且退出 `0`。退出码：`0` 成功、`2` usage、`3` confirmation（未带 `--yes`）、`4` credential、`5` auth、`6` forbidden、`7` notfound、`8` conflict、`9` rate、`10` unavailable（可证未提交）、`11` timeout/结果未知、`12` 其它 API、`13` transport/TLS/重定向拒绝、`14` local（本地 I/O/keyring/CA 文件）、`15` protocol（响应协议违约）。
+- **HTTP/TLS 与脱敏**：`reqwest` `default-features=false` + `json` + `rustls-tls-webpki-roots`（`ring` provider，无 OpenSSL/`native-tls`/`aws-lc`），`.use_rustls_tls()`、`redirect::Policy::none()`（`3xx` 一律 `13 redirect_rejected` 不跟随，不转发 token）、`--ca-cert` 追加信任根（无跳过验证开关）。`https` 直连；`http` 仅 loopback 或显式 `--allow-insecure-http`。无 `--server`/`DSH_CONNECT_URL` 默认地址（缺失 exit `2`）。错误 `message`/`details`/`hint` 对 token、密码、`Bearer` 值与 `*token` 敏感键递归脱敏，非 JSON body 不回显原文，响应体上限 16 MiB。
+- **测试边界**：当前 **65 项** CLI 测试（33 项单元 + **32 个真实进程测试函数**，基于 `env!("CARGO_BIN_EXE_dsh-connect")` 对真实本地 TCP 与 `tokio-rustls` HTTPS mock），覆盖只读与写命令的 stdout/stderr/exit code、header、method/path/query/body、无凭据零请求、`--token` 防泄密、错误映射、重定向不跟随、JSON 协议违约、TLS 自定义 CA 与超时、`auth` 凭据闭环，以及全部 17 个写命令的确认门 exit `3` 零请求零 stdin（开放空 stdin 管道验证）、dry-run 脱敏零请求、`requestId` 重放与超时/`outcome_unknown` exit `11`、CAS `409` exit `8`、一次性 code 泄漏防护与 `204`。子进程一律 `env_clear()` 清除继承的 `DSH_CONNECT_*` 并隔离 `HOME`；通过仅 `test-support` Cargo feature（默认关闭、release/`make build-cli` 不包含）下限制在隔离 `HOME` 内且权限 `0600` 的文件型 `CredentialStore` 完成进程级存取闭环，**自动化测试不触碰真实 OS 钥匙串**。
+
+长期约束与未覆盖项：
 
 - 所有能力通过 Server 的版本化 API 和既有权限模型执行；CLI 不直连 PostgreSQL，不读 DSH 文件，不调用任意 Shell。
-- 默认提供稳定 JSON 输出、结构化错误和退出码；人类可读表格只是展示层，不作为 Agent 解析契约。
-- 明确区分只读与写命令。高风险写操作需要显式参数/确认，非交互模式失败关闭，不能隐式永久授权。
-- Token 从环境或安全存储读取，不设计 `--token` 明文参数，不写入日志、shell history 或持久配置。
-- 请求超时、重试和 `requestId` 语义由具体用例定义；结果不确定时不得生成新 ID 盲目重发。
-- 首个业务子命令实现前，先定义 API client、机器输出 schema、错误码映射与测试矩阵。
+- Token 从环境或安全存储读取，永远不提供 `--token` 明文参数，不写入日志、shell history 或持久配置；生产路径不存在明文文件回退。
+- **个人 `/v1/me/*` 自服务写**留待后续阶段，当前未声明 `/v1/me` 命令（不造错误端点）；退役 Expert 写与 Admin 代答 interaction **永不实现**（详见 [CLI.md §9](CLI.md#9-剩余未实现范围与后续验收)）。
+- **CLI 真实 Server 验收**：`infrastructure/tests/cli_server.rs` 已在真实 Go/Rust Server + 独立 PostgreSQL 18 数据库上分别完成登录、只读、users/invitations/approval-policy 写命令、确认门、CAS 409 和 stdout/stderr/exit code/秘密排除验证。`make package-cli` 已在本机生成可复现 tar.gz 并校验 SHA256/`--version`/`--help`；跨平台矩阵、真实 OS keyring 读写与解锁仍留作手工/CI 验收（见 [CLI.md §9](CLI.md#9-剩余未实现范围与后续验收)）。
 
 ## Session follow / Mobile event WS
 
@@ -298,6 +315,7 @@ CLI 的目标是让 DeepSeek Harness 等 AI Agent 能安全地管理 DSH Connect
 - 订阅注册后重新认证手机；pending follow 同时响应撤权和客户端断开，opening 发送前再次确认未撤权。
 - 每订阅 64 条有界队列，慢消费者收到 `slow_consumer`，Connector 断连收到 `device_offline`。
 - `session.follow` 携带 `followId、stream=true、compact=true` 和可选 cursor；opening `follow.result` 先于实时事件。
+- `timeoutMs` 采用 Go `Atoi` 兼容的 1..=120000ms 校验，缺省为 15000ms 并同时约束 follow 等待与命令帧；鉴权、ID/cursor、read 授权和 timeout 错误均在升级前返回带 `no-store` 的 v1 JSON，重复 query 取首值，空 query token 不会绕过鉴权。
 - 只转发 display-safe 白名单：assistant.stream、snapshot/resync/connector.error/attachment.ready，以及 user/assistant message、turn start/end、model selection 等 session.event。
 - RevocationRegistry 有优先级地取消流，撤权后不再发送缓存事件。
 - 所有退出路径通过 RAII 使用原连接、原 followId 调度受跟踪 `session.unfollow`。
@@ -321,7 +339,11 @@ DSH_CONNECT_RUST_SERVER_BINARY=/absolute/path/to/dsh-connect-server \
 cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 ```
 
-测试账号需要 CREATEDB。普通 `make check-server-rs` 未提供双二进制时明确跳过该专项；跨组件 CI 构建两个二进制并强制执行。当前差分覆盖 Mobile 登录/prompt/refresh/logout 和桌面配对子集，不代表 Admin、附件、审批等未实现协议已完成。
+测试账号需要 CREATEDB。普通 `make check-server-rs` 未提供双二进制或数据库 URL 时明确跳过该专项（设置 `DSH_CONNECT_REQUIRE_DIFFERENTIAL=1` 时缺失即失败）；CI 的 `Cross-component E2E` job 从源码编译 Go（`go -C server build ... ./cmd/server`）与 Rust 两个 Server 二进制并设置 `DSH_CONNECT_REQUIRE_DIFFERENTIAL=1` 强制执行。
+
+当前双二进制差分已覆盖 Mobile 登录/prompt/refresh/logout、access/devices/workspaces/model/feedback/cancel、桌面配对与 `pair.updateGrants`、`interaction.audience` 控制请求、Bootstrap `/v1/sessions*` 与 `/v1/devices`、Admin 用户创建与登录/overview/settings/access-preview 及历史 Expert Release 只读接口、`/v1/me/*` 个人资源、附件上传/下载/抓取回传、generated-expert 目录与调用、interaction pending/decision、会话列表/transcript；此外还有邀请生命周期、邀请 SMTP 邮件验证（含假 SMTP 全流程与跨二进制 HMAC 互操作）、邀请激活与领域审计的专项双二进制差分，以及 Go 在 Rust 写入数据库上的回滚接管验证。
+
+Go 回滚只有源码二进制这一事实保持不变：上述回滚演练和 CI 都是直接用 `go build` 编译的 Go Server 二进制停止/接管同一 PostgreSQL 18 实例（非双写、非双活），CI/CD 不构建也不发布 Go Server Docker 镜像，容器部署没有官方 Go 回滚镜像 tag 可切。同时，差分覆盖上述切片不代表完整 v1 兼容或生产可替换：双二进制差分未穷尽所有管理写路径，5 个退役 Expert 接口明确不实现，Admin 代答 interaction 与实时交互 WS 推送也不在 Go/v1 对齐范围（见 [TODO.md](TODO.md)）。
 
 ## 桌面配对与授权
 
@@ -335,7 +357,7 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 
 配对码使用 15 字节 base32 分组，设备/配对/device token 使用随机 `dev_`、`dpt_`、`dct_` 值；指纹沿用 `SHA256(deviceID + "." + pairingToken)` 前 16 字节大写。数据库只保存 hash，明文只出现在创建 code、challenge 和 complete 响应中。
 
-真实 PG/WS 测试覆盖 bootstrap 鉴权、完整握手、Ping/Pong、控制帧保活、grants 落库、complete 前 Hub 注册、Hub 关闭错误与 offline、device token 重连和 code 一次性消费。Go/Rust 差分还比较 challenge/complete 结构、token 重连和 `pairing_code_used`。Admin 已提供配对码签发与最近 20 条生命周期记录；尚未提供个人自助配对码。
+真实 PG/WS 测试覆盖 bootstrap 鉴权、完整握手、Ping/Pong、控制帧保活、grants 落库、complete 前 Hub 注册、Hub 关闭错误与 offline、device token 重连和 code 一次性消费。Go/Rust 差分还比较 challenge/complete 结构、token 重连和 `pairing_code_used`。Admin 已提供配对码签发与最近 20 条生命周期记录；`GET/POST /v1/me/pairing-codes` 也允许任意 active Web 角色自助签发，按创建人隔离并绑定本人 owner，消费时 `pair.challenge.ownerAccount` 返回 Server 派生的显示名与邮箱，Bootstrap 不可管理该个人资源。
 
 认证后的 Connector `request` 通道现支持 `pair.updateGrants`：参数与嵌套 workspace 严格校验，同一连接的更新串行执行，PG 在行锁事务内替换 grants；更新与 prompt/interaction 提交 fence 共用撤权写锁，提交后通过共享 `RevocationRegistry` 关闭该桌面的 follow 与语音操作。每条连接最多 16 个并发控制请求，单个请求 15 秒超时；断连会取消未完成的 Store future，旧连接不得继续提交 grants。
 
@@ -352,7 +374,7 @@ cargo test -p dsh-connect-infrastructure --test go_differential -- --nocapture
 - bootstrap token 可使用契约 `GET/POST /v1/sessions`、`GET /v1/sessions/{sessionId}/page`、`POST /v1/sessions/{sessionId}/prompt` 和 `POST /v1/sessions/{sessionId}/cancel`。所有命令先校验桌面状态与 read/prompt/cancel scope，create 还校验 workspace grant；create/prompt 复用 PostgreSQL 持久幂等和提交 fence，授权拒绝作为可回放失败结果持久化。page/list/cancel 使用独立命令；同时保留 `/v1/debug/sessions` 与 `/v1/debug/sessions/{sessionId}/messages` 私有原始只读中继，后者不替代契约接口。
 - 单桌面 list 的 Connector RPC 失败返回 Go 兼容的 `200 + warnings`；transcript/命令错误保留 Go 的 HTTP 状态和 details，query 解析错误也使用 v1 JSON。
 
-Go/Rust 差分覆盖 access 与 owned-device 投影、省略/标准/创作 preset 创建、持久重放、异参冲突、非法 preset、桌面 preset 不匹配、新 sessionId 首条 prompt、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、旧专家只读投影、离线 warnings、timeout details、隐藏 workspace 和非法 limit；另覆盖 Bootstrap session list/create/page/prompt/cancel 及 create/prompt 无重复帧重放。尚未实现 Expert 管理。
+Go/Rust 差分覆盖 access 与 owned-device 投影、省略/标准/创作 preset 创建、持久重放、异参冲突、非法 preset、桌面 preset 不匹配、新 sessionId 首条 prompt、无过滤及单过滤器 session list、多页游标、跨页时间排序、方法、params、timeout、实际 scopes、会话过滤、device/workspace 名称、非空 transcript 与 occurredAt 尾零、旧专家只读投影、离线 warnings、timeout details、隐藏 workspace 和非法 limit；另覆盖 Bootstrap session list/create/page/prompt/cancel 及 create/prompt 无重复帧重放。退役旧 Expert 管理不在对齐范围：5 个排除接口（Admin 的 approve/reject/withdraw 与 Mobile 的旧目录 `GET /v1/mobile/devices/{deviceId}/experts`、旧专用发送 `POST /v1/mobile/sessions/{sessionId}/expert/prompt`）按 [TODO.md](TODO.md#当前不纳入-gov1-对齐范围) 不实现新业务、墓碑路由或历史 prompt 回放；本机 Generated Expert 目录/单条调用、旧会话只读状态投影与 Admin 历史 Release 只读接口继续保留。
 
 同一 Session Router 还提供 `GET/POST /v1/mobile/sessions/{sessionId}/queue`：GET 支持完整游标分页、RPC 前后 read 复核和 Mobile 原始 requestId 还原；POST 仅接受 remove/steer，复用 prompt scope、提交 fence 与 PostgreSQL 持久幂等，并校验桌面 `{accepted:true}` 确认。真实 PostgreSQL 18 + Mobile HTTP + Connector WS 闭环覆盖路由、游标、requestId 还原、严格输入、更新回放与异参冲突。
 
@@ -376,7 +398,7 @@ Go/Rust 差分覆盖 access 与 owned-device 投影、省略/标准/创作 prese
 - 输入流式写入每请求 0700 临时目录中的固定 `source.<ext>`（0600），不使用展示文件名。LibreOffice 无 Shell 执行，stdio 置空，只获得 `HOME/TMPDIR/SAL_DISABLE_OPENCL` 与可选 `PATH/LANG`；Worker Token 和其它部署秘密不会进入子进程。
 - 并发槽覆盖排队、写输入、转换和输出读取。排队与上传受统一 deadline 约束；每个占槽转换由独立有界任务持有，超时或 HTTP Future 断连取消都会终止整个 LibreOffice 进程组、等待直接子进程回收后才释放槽位和目录。Compose 与 smoke 启用 `init` 回收重托管孤儿；上传超时同时修复了 Go 慢上传可长期占槽的问题。
 - Worker 单元测试覆盖配置、鉴权、固定文件名、并发与排队、上传/转换超时和 PDF 校验。`tests/go_differential.rs` 启动真实 Go/Rust 二进制与同一假 `soffice`，比较 28 组状态码、关键响应头和响应体，包括成功、401/404/405/413/415/422/504。
-- 已知传输层差异包括 hyper/Go 的 header 读取与空闲连接超时、头部上限、路径清洗跳转和 HTTP framing；正常 Server Client 不依赖这些行为，但 Worker 仍只能部署在隔离内网，连接层防护对齐项保留在 TODO。真实 LibreOffice 镜像转换由 `scripts/ci/preview-worker-smoke.sh` 单独验收，单元测试和假 Worker 差分不代替版式或视觉验收。2026-12-26 本地 `linux/amd64` 镜像已通过真实 DOC→PDF smoke；复杂版式、中文字体和移动阅读器视觉仍需专项验收。
+- Server/Worker 均使用有连接所有权的 HTTP/1.1 hyper serve：header 慢头约 10 秒关闭、16 KiB 上限、禁 h2c、真实 WS upgrades 和 Go ServeMux 307 清洗；空闲 keep-alive 约 10 秒回收（比 Go 60 秒更保守，不宣称精确相等）。强制 Go/Rust Worker 差分、裸 TCP 边界与真实信号测试通过；Worker 仍只应部署在隔离内网。真实 LibreOffice 镜像转换由 `scripts/ci/preview-worker-smoke.sh` 单独验收，复杂版式、中文字体和移动阅读器视觉仍需专项验收。
 
 本地强制执行 Go/Rust Worker 差分：
 
@@ -406,18 +428,20 @@ Go/Rust 差分覆盖两种 catalog、selection、命令帧、响应和持久重�
 
 显式 Rust API 模式实现 TOML `attachments_mode="off"|"read"|"readwrite"`（默认 read）和 `attachment_dir`。off 关闭全部附件入口，read 仅允许下载，readwrite 才允许上传。
 
-- `POST /v1/mobile/sessions/{sessionId}/attachments` 接收 raw bytes 和 `X-DSH-Attachment-Name`，要求 Content-Length，单文件最大 20MiB；display name 禁止路径分隔符。
+- `POST /v1/mobile/sessions/{sessionId}/attachments` 接收 raw bytes 和 `X-DSH-Attachment-Name`，要求 Content-Length，单文件最大 20MiB；display name 禁止路径分隔符。`Encoding: url` 使用 Go `QueryUnescape` 兼容的 `+`/percent 解码；MIME 使用前 512 字节探测和受限扩展名回填，非法名称、空 body、超限与读取错误均返回 v1 JSON。
 - 字节按 SHA-256 内容寻址原子落盘，目录权限 0700、文件权限 0600；数据库只保存索引和 upload/mobileDevice/device/session/workspace 绑定。
-- Mobile 按记录的 device/workspace read 授权下载，Connector 按当前设备 token 下载；响应校验实际内容 hash，并带 ETag/nosniff。
+- Mobile 按记录的 device/workspace read 授权下载，Connector 按当前设备 token 下载；响应校验实际内容 hash，并带 ETag/nosniff。两条下载路由均支持 Go `ServeContent` 兼容的条件请求、HEAD、单/多段 Range、206/416；Mobile 原下载保留 inline 白名单与非 inline `Content-Disposition`。
 - prompt 最多 6 个附件，ID 必须唯一且属于同一手机、Session、device 和 workspace；只有 ready upload 可转为 image/file content part。
 - off 不影响空 attachments 的普通文本 prompt；允许空 text + 附件，且不会生成空白 text part。
 - transcript 中的附件状态由 Server 记录覆盖，桌面不能伪造 upload 的 ready/errorCode/sha256。
 - transcript 仅学习合法 `att_` 消息附件的声明元数据，不重绑 `atu_` upload；ready/fetching 不因后续声明回退，failed 也不会被普通 known 刷新掩盖。
 - Mobile 下载 known/retryable failed 附件时原子启动有界后台 `session.attachment.fetch` 并返回 `202 + Retry-After`；Connector 通过 `POST /v1/connector/attachments/{attachmentId}` 回传，Server 校验设备、Session、字节数和 SHA-256 后置 ready 并广播 `attachment.ready`。进程启动时会把遗留 fetching 恢复为可重试状态。
+- ready 行对应的磁盘 blob 丢失时，Mobile 下载将其落为 `failed/attachment_expired`，本次返回 Go 兼容的 `404 + unavailable/errorCode`，后续请求可重新触发抓取；Connector 下载手机暂存上传时仍保持原有 404，不改写上传行。
+- Mobile 成功读取原 blob（含 200/206/304/412/416/HEAD）会 best-effort 刷新 `last_used_at`，Connector 暂存下载不刷新；PDF 直出和实际 Office 转换成功也会刷新，Office 缓存命中不刷新。
 
 Go/Rust 差分覆盖 PNG 上传、Mobile/Connector 下载、空文本 prompt 附件帧、跨 Session 拒绝，以及真实 `att_ + source=message + state=known` transcript 声明经 202 抓取、Connector 回传到 200 原图的闭环。另修复 Go 上传 ID `atu_` 与下载正则 `att_` 不一致：仅 Mobile 下载接受两种前缀，Connector 上传和 transcript 学习不重绑 upload 行，但仍用现有 Server 行覆盖状态。
 
-尚未实现附件过期 GC、删除或附件审计事件。
+附件审计已接入：`attachment.upload`（`actor=mobile`，带 `deviceId`/`sessionId`，成功与失败均留痕）、`attachment.fetch`（`actor=mobile:<userId>`，带后台抓取 `requestId`、`deviceId`/`sessionId`，`started` 与 `failed`+`errorCode`）和 `attachment.ready`（Connector 回传成功，`actor=connector:<deviceId>`），与 Go 的附件审计 action/字段口径一致，不记录文件正文、文件名或 sha 内容到 details。尚未实现附件过期 GC 或 HTTP DELETE。
 
 ## Generated Expert
 
@@ -427,6 +451,8 @@ Mobile prompt 的 `expert` 字段保持 omitted/null 区分：省略为普通 pr
 
 Go/Rust 差分覆盖列表、prompt、revision 冲突、持久重放、显式 null、嵌套未知字段、`expert_changed/expert_unavailable`（409）、权限归一化和 `method_not_found → method_not_supported`（502，retryable=false，无 details）。另修复 Go 将 `expert:null` 当作 omitted 的问题，现两端均失败关闭。
 
+Mobile transcript 的消息级 `expert` 使用有类型 DTO：command/text/role/status/displayName 语义非法时仅省略该展示投影并保留原文，未知字段被剥掉，非对象或字段类型错误则按 Go 返回 `500 internal_error`；`expertRejected` 继续独立清洗。
+
 不恢复旧版专家库/版本管理；仅保留 Admin 历史 Expert Release 只读接口。
 
 ## 远程审批与提问
@@ -435,6 +461,7 @@ Go/Rust 差分覆盖列表、prompt、revision 冲突、持久重放、显式 nu
 
 - 最多 1024 个进程内 pending；reserved 项不可被重传改写或淘汰，24 小时过期上限，Connector 断连清空该设备 pending。
 - `interaction.audience` 使用与 decision 相同的有效权限公式：远程审批策略和桌面 approve grant 必须有效，再检查是否存在 active 手机设备，其 active 用户在 owner/enabled policy、当前桌面 grants 和 visibility 下具有 approve。判定不依赖手机轮询或 `last_seen_at`，成功求值返回当前策略 `ttlMs`。
+- Mobile pending 列表支持独立或组合 `deviceId`、`sessionId` query 过滤；非空非法 ID 返回 Go 兼容的 `invalid_request` 400，空值、重复参数首值和禁用策略短路保持 Go 语义。
 - Mobile 仅能看到当前 approve scope 允许的项；decision 前重新校验 allow-once/reject 或逐题答案，未知选项、重复答案和单选多答失败关闭。
 - `interaction.respond` 使用持久幂等记录和 requestId，提交 fence 持读锁到 socket 写结束并重新校验 approve scope；并发不同 requestId 只有一个决定可进入桌面。
 - decision 由 TaskTracker 后台执行，HTTP 断开不会遗留 reservation；成功项进入 decided 终态，只允许同手机同 requestId 做持久回放，不会再次下发。
@@ -449,7 +476,7 @@ TOML `owner_email`/`owner_password` 可幂等创建首个 Owner；email 入库�
 Admin 使用 bearer session，也接受配置后的 Bootstrap Bearer 并映射为 synthetic owner（`id=bootstrap`、`role=owner`）；空 token 不启用该通道，普通 Admin session 仍按原凭据表认证：
 
 - `POST /v1/admin/auth/login` 校验 active owner/admin/auditor/member 与 bcrypt，明文 token 仅返回一次，数据库只存 hash，session 默认 12 小时有效。
-- `POST /v1/admin/auth/logout` 撤销 session；`GET /v1/admin/auth/me` 返回无密码用户。auditor 可登录并只读访问管理页；active member 也可登录并仅获得个人资源身份，不获得全局 Admin 权限，个人 `/v1/me/*` 页面仍待实现。
+- `POST /v1/admin/auth/logout` 撤销 session；`GET /v1/admin/auth/me` 返回无密码用户。auditor 可登录并只读访问管理页；active member 也可登录并仅获得个人资源身份，不获得全局 Admin 权限。个人配对码、桌面设备列表/改名/吊销、workspace 可见性和手机设备列表/吊销均已实现；所有写操作以持久 owner/user_id 为边界，复用撤权 gate 和订阅清理，手机吊销会清除全部 Access/Refresh 凭据。
 - `GET /v1/admin/interactions` 返回当前 pending approval/question 的只读投影，含审批原因与题目，不含决定、答案或文件系统路径。
 - `GET /v1/admin/settings` 仅 owner/admin 可读，返回 Server URL、token/session/command/attachment TTL、附件模式与大小限制，以及真实数据库探测。
 - `GET /v1/admin/overview?tz=<IANA>` 使用真实设备、用户、审计、pending 与会话聚合；prompt trend 按 PostgreSQL 幂等完成记录和 IANA/DST 日界统计 7 天，recentActivity 最多 8 条、sessions 最多 5 条，并返回实际 warnings，不再使用占位值。
@@ -464,22 +491,104 @@ Admin 使用 bearer session，也接受配置后的 Bootstrap Bearer 并映射�
 - `GET/POST /v1/admin/policies` 与 `PATCH/DELETE /v1/admin/policies/{policyId}` 支持访问策略列表、创建、更新和删除。成员必须引用已有用户；每条桌面规则只能引用该桌面已开放的工作区和 scopes，成员与工作区去重后保留首次顺序，scopes 按协议顺序规范化。更新/删除使用 revision 乐观并发控制；权限字段变化或删除在共享提交栅栏内写入，并关闭变更前后成员的事件订阅。
 - `POST /v1/admin/pairing-codes` 由 owner/admin 签发一次性配对码并返回 `pairingId`；`GET /v1/admin/pairing-codes` 返回最近 20 条 active/waiting/used/expired 生命周期记录，不回显明文或 hash。
 
-HTTP 审计中间件与领域审计记录关键写操作的操作者、来源 IP 和结果，不记录正文、token 或会话内容。真实 PG 集成测试覆盖 Owner 幂等、Admin 登录/me/overview、并发 revision 冲突、禁用审批与在途 fence、TTL 更新、审计查询，以及配对码签发/消费、设备列表/改名/吊销/删除的完整闭环。
+领域审计记录关键操作的真实操作者、action、`requestId`/`deviceId`/`sessionId`、结果 `result` 与协议 `errorCode`（不再使用 `http.<method>.<path>` 占位，也不再把 HTTP 状态码数字写入 `errorCode`），不记录正文、token、密码、音频、转写或 Expert manifest/role text。真实 PG 集成测试覆盖 Owner 幂等、Admin 登录/me/overview、并发 revision 冲突、禁用审批与在途 fence、TTL 更新、审计查询，以及配对码签发/消费、设备列表/改名/吊销/删除的完整闭环。
 
-尚未实现 Admin 邀请管理或实时交互推送。
+## 领域审计与可信反向代理来源 IP
+
+显式 API 模式已移除通用 `http.*` 审计中间件，改为在各业务边界写入 Go/v1 兼容的领域审计：
+
+- 复用 `AdminService` / `AuditEntry` / `AdminStore::append_audit` / `PgAdminStore`，统一通过 `AdminService::record_audit` 做 best-effort 写入：空可选字符串归一化为 SQL `NULL`，写库失败只输出不含内容/令牌的 `tracing::warn`，绝不把审计失败变成业务失败（`AdminService::login` 原先成功审计的 `?` 传播也已改为 best-effort）。未新增无第二实现的审计 trait，未改变任何锁或提交 fence 语义。
+- 已覆盖 action：
+  - 认证：`admin.login`（成功 `user:<id>`；密码错/未知用户 `anonymous:<规范化邮箱>` + `unauthorized`；禁用 `user:<id>` + `forbidden`）、`admin.logout`（先校验 session 与 Go `adminAuth` 一致，actor 为 `user:<id>` 或 `bootstrap`）、`mobile.login`（成功 `user:<id>` 且 `deviceId` 为手机登录设备 `mob_...`；限流 `rate_limited`、错密码 `unauthorized` 为 `actor=anonymous`；禁用 `user:<id>` + `forbidden`）、`mobile.token.refresh`（成功 `user:<id>` + `mob_...`；无效 refresh 为 `anonymous` + `unauthorized`）、`mobile.logout`（`user:<id>` + `mob_...`，成功与失败均记录）。
+  - Mobile 会话与交互：`mobile.session.create`（成功含新建 `sessionId`，失败与 Go 一样省略）、`mobile.session.prompt`（含 Expert prompt，错误码经与响应一致的 expert 归一化）、`mobile.session.model.select`、`mobile.session.queue.remove` / `mobile.session.queue.steer`（含桌面未确认 `accepted` 的 `internal_error`）、`mobile.session.cancel`、`mobile.session.feedback.put/delete`（主入口已接好 audit store）、`mobile.interaction.decide`（reservation 建立后的 scope 拒绝、非法决定、桌面错误/幂等冲突均记录，绝不写 `answers`）。
+  - Bootstrap `/v1/sessions*`：`session.list`、`session.create`、`session.page`、`session.prompt`、`session.cancel`（`actor=bootstrap`，带 `requestId`/`deviceId`/`sessionId` 和协议 `errorCode`，与 Go `executeREST` 一致）。
+  - 配对与 grants：`pair.start`（成功为 Go 的 `result=waiting_desktop_authorization`，失败 `result=error`）、`pair.authorize`（Hub 注册与凭据复核完成且 `pair.complete` 发出后写 `success`，失败写对应 `errorCode`）、`pairing_code.create`（bootstrap REST）以及既有 `admin.pairing_code.create`/`me.pairing_code.create`；`pair.grants.update`（`actor=connector`、`deviceId` 为桌面 ID，成功与 `invalid_request`/`forbidden`/`internal_error`/`command_timeout` 等失败均记录，与 Go 一样不附正文）。
+  - 附件与语音：`attachment.upload` / `attachment.fetch` / `attachment.ready`（见上文附件节）以及 `mobile.speech.asr.start`、`mobile.speech.asr.finish`、`mobile.speech.tts.start`（见上文语音节）。
+  - 既有邀请、个人中心、访问策略、Admin 设备/用户/策略审计保持原有 action、actor、过滤与 details 兼容（例如 `admin.mobile_device.revoke` 现按 Go 写入 `deviceId` = `mob_...`）。
+- 过滤与查询：`GET /v1/admin/audit` 继续支持 `action`、`deviceId`（精确匹配）、`actor`、`result`、`from`/`to`、`limit`/`offset`；空字符串过滤参数按 Go 语义视为未指定，不会因 `?action=` 或 `?deviceId=` 查不到结果。失败操作带 `result=error` 与协议 `errorCode`（如 `unauthorized`、`forbidden`、`rate_limited`、`idempotency_conflict`、`device_offline`），可按 `action` + `result` 或 `deviceId` 查询。
+- 秘密边界：所有新增领域审计的 `details` 均为 `NULL`（既有 policy/visibility/invitation 快照只含白名单元数据），从不复制 prompt 正文、模型 prompt 内容、refresh/access/admin/device/pairing token、密码、配对码明文、`answers`、反馈 note、附件字节、音频 base64、转写文本、TTS PCM 或 Expert manifest/roleText。
+- 与 Go 的有意差异（失败留痕超集，已实测确认不破坏按 action 过滤的兼容性）：任务要求“失败操作与撤权均留痕”，因此 Rust 在以下 Go 未写审计的早退分支也会写 `result="error"` + 协议 `errorCode` 审计：`pair.grants.update` 校验/权限/存储/超时失败、`attachment.upload` 校验/权限/写入失败、`mobile.session.*` 的 scope 撤权后 `forbidden`（Go 在 `authorizeMobileSession` 返回前不写 `auditMobileSession`，Rust 在 PromptService/Cancel 边界一并记录）、`mobile.interaction.decide` reservation 建立后的权限/决定校验失败、refresh/logout 的 `internal_error`。这些失败行都使用与成功行一致的 `action` 与 `actor` 规则，查询 `result=success` 时与 Go 完全对齐。
+- 另一个已知的微小字段差异：`pair.start` 消费配对码失败时，Go 在事务前生成并记录了未落库的随机 `dev_` 到 `device_id`；Rust `PairingService::start` 在 `PairingError` 中不携带该内部生成 ID，因此 Rust 的 `pair.start` 失败审计写 `actor="connector"`、`request_id`、`result="error"`、`error_code`，`device_id` 留 `NULL`（配对码复用差分中按 `requestId`/`errorCode` 比对通过）。
+
+### 来源 IP 与严格 TOML `trusted_proxy_cidrs`
+
+- 新增顶层严格 TOML 字段 `trusted_proxy_cidrs`（默认 `[]`，`AppConfig` `deny_unknown_fields` 继续拒绝未知键）：每个元素必须是合法 CIDR 字符串（IPv4 前缀 `0..=32`，IPv6 前缀 `0..=128`，如 `"127.0.0.1/32"`、`"10.0.0.0/8"`、`"2001:db8::/32"`）。裸 IP（无 `/`）、前缀越界、`+`/负数/前导零前缀、内嵌或首尾空白、非字符串元素、非数组值一律拒绝启动。
+- 默认（省略或 `[]`）为直连模式：只信任 TCP socket 对端地址（`ConnectInfo<SocketAddr>`，主入口始终 `into_make_service_with_connect_info::<SocketAddr>()`），完全忽略 `X-Forwarded-For`，客户端伪造 XFF 不影响任何限流或审计来源 IP。
+- 配置非空后：仅当直连对端 IP 落在任一可信 CIDR 内才解析 `X-Forwarded-For`（多个同名 header 按顺序以 `", "` 合并）；任一 token 为空或不是合法 IP（含非 UTF-8 header）则失败关闭回退直连对端 IP，绝不采用客户端可控的左端伪造值；否则从右向左跳过可信代理链，取第一个非可信地址（代理自身直接透传未追加链时也兼容单 IP）。IPv4-mapped IPv6 地址（如 `::ffff:127.0.0.1`）统一规范化为 IPv4。
+- 同一 `SourceIpResolver` + `ClientIp` extractor 同时供**全部限流**（Mobile 登录 `ip+email` 限流，以及邀请 `validate:<ip>` / `email:<ip>` / `confirm:<ip>` / `activate:<ip>` 限流）与**全部 HTTP 审计 `sourceIp` 及 `admin_sessions.source_ip`** 使用，保证限流计数来源与审计留痕来源一致。Connector WS 握手审计（`pair.*`、`pair.grants.update`）与 `attachment.fetch`/`ready` 按 Go 原样不写 `sourceIp`。
+
+验证证据：真实 PostgreSQL 18 集成测试 `crates/infrastructure/tests/domain_audit.rs`（8 项：认证成功/失败/refresh/logout、session create/prompt/model/queue/cancel 成功失败与幂等冲突、撤权/grants 更新/撤权后 forbidden 留痕、pairing 与 bootstrap `/v1/sessions*` 审计、interaction decision、附件全生命周期与语音审计、action/deviceId 过滤与空过滤兼容、密码/token/配对码/音频/转写/正文秘密排除、审计表触发器注入写失败时登录/cancel 业务结果不受影响且恢复后审计恢复、直连默认拒绝 XFF 伪造与可信代理下限流和审计及 `admin_sessions.source_ip` 同源），以及 `crates/infrastructure/tests/go_differential.rs` 的 `go_rust_domain_audit_differential`：真实 Go/Rust 双二进制在独立 PG 库上逐字段比对 `mobile.session.create`、`mobile.session.prompt`（成功/失败）、`mobile.session.model.select`（成功/失败）、`mobile.session.queue.remove`、`mobile.session.cancel`、`mobile.interaction.decide`、`admin.login`（成功/失败）、`admin.logout`、`pairing_code.create`、`pair.grants.update` 全部列完全一致（排除 `id`/`occurred_at`），并比对 `mobile.login`/`mobile.token.refresh`/`mobile.logout`（仅规范化各自 `mob_` 设备 ID）与 `pair.start`/`pair.authorize`（规范化各自 `dev_` 设备 ID）及 `pair.start` 复用失败的共有字段；两端 `GET /v1/admin/audit` 过滤一致、两端库均无秘密与 `http.*` 行，最后验证 Go 在 Rust 库上回滚读取审计并认证 Rust 新登录 token、Rust 在 Go 库上读取 Go 审计一致。
+
+邀请管理、校验、邮件验证、确认与激活均已实现；尚未实现实时交互推送。
+
+## 邀请管理垂直切片
+
+显式 Rust API 模式现提供邀请生命周期第一切片（`crates/app/src/invitation.rs`、`infrastructure/src/invitation.rs`、`adapter/src/invitation.rs`、`protocol/src/invitation.rs`）：
+
+- `GET /v1/admin/invitations` 与 `POST /v1/admin/invitations`：复用 Admin `authenticate_read`（owner/admin/auditor）与 `authenticate_write`（owner/admin），接受配置后的 Bootstrap Bearer（映射 synthetic owner，`createdBy`/`revokedBy` 记为 `"bootstrap"`；session 用户记其用户 ID）。
+- `POST /v1/admin/invitations/{invitationId}/revoke`：`invitationId` 非空、`<=128` 字节且不含 NUL/CR/LF；不存在返回 `404 not_found`（`"invitation not found"`），已使用/已过期/已吊销返回 `409 invitation_used|invitation_expired|invitation_revoked`。吊销在 PG 行锁事务内完成，忽略请求体。
+- `POST /v1/invitations/validate`：公开无认证，只校验不消费邀请。规范化（trim、大写、去 `-`、`DSHC-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX` 且字符集 `A-Z2-7`）在限流之前完成；按来源 IP（`validate:<ip>`）限流，60s 窗口内 5 次存储层失败触发 300s 封禁（`429 rate_limited`），最多 4096 个条目淘汰最久未见项，成功校验清除该来源计数，封禁中失败不再增加计数。格式错误返回 `400 invalid_request`（`"a complete invitation code is required"`），未知码返回 `400 invitation_invalid`，生命周期状态返回对应 `409`。
+- 邀请码为 `DSHC-` 加 6 组 4 位 base32（15 随机字节），明文只在创建 201 响应返回一次，数据库只存规范化码的 SHA-256 hex `code_hash` 和末 4 位 `code_suffix`。`expiresInHours` 省略/0/null 默认 168h、范围 1..=720；`internalNote` 按 Go 原语义在原始值上检查 `<=256` rune 且不含 NUL/CR/LF 后 `TrimSpace` 入库。列表按 `created_at DESC` 最多 200 条，`internalNote`/`redeemedAt`/`redeemedBy`/`revokedBy`/`revokedAt` 遵循 Go `omitempty`，`redeemedBy` 仅在关联用户仍存在时投影 `{id,email,displayName}`；所有管理响应不含 `codeHash` 或明文 code。
+- 请求体严格解码：拒绝未知字段与非对象（Go 兼容 `null` 顶层按零值处理），区分多余 JSON 值（`"request body must contain one JSON value"`）与非法尾随数据（`"invalid trailing JSON data"`），64 KiB 超限返回 `413 payload_too_large`。Admin create/revoke 成功写入 `admin.invitation.create`/`admin.invitation.revoke` 审计（`actor` 为 `bootstrap` 或 `user:<id>`，`details` 仅含 `invitationId`），不记录明文、hash 或内部失败请求。
+- `/v1/invitations/email-verifications`、`.../{verificationId}/confirm` 与 `/v1/invitations/activate` 分别见下方「邀请邮件验证与确认」「邀请激活」小节。Admin 鉴权错误使用 Go 的 session/具体 role 文案。
+
+真实 PG18 集成测试在 `crates/infrastructure/tests/invitations.rs`，Go/Rust 双二进制差分与跨二进制库表互操作在 `crates/infrastructure/tests/go_differential.rs` 的 `go_rust_invitation_differential` 用例中验证。
+
+## 邀请邮件验证与确认
+
+显式 Rust API 模式提供两个公开无认证接口（`POST /v1/invitations/email-verifications` 与 `POST /v1/invitations/email-verifications/{verificationId}/confirm`）：
+
+- 严格 JSON（拒绝未知字段、多余值/非法尾随、>64 KiB `413 payload_too_large`），confirm 先解码 JSON 再校验 `verificationId` 与 6 位数字 code。邮箱按 Go `NormalizeEmail`（trim + lowercase）规范化并执行 `validEmail`（`<=254` 字节、单个 `@` 位置合法、无空白/NUL、域名含点且首尾非点）；`verificationId` 非空、`<=128` 字节、无 NUL/CR/LF。
+- `verificationId` 为确定性 HMAC：`"ivf_" + hex(HMAC-SHA256(bootstrap_token, "invitation-verification-id-v1\x00" + invitationId + "\x00" + normalizedEmail))`，同一 `(invitationId, email)` 重发固定不变；`code_hash` 为 `hex(HMAC-SHA256(bootstrap_token, "invitation-email-v1\x00" + verificationId + "\x00" + code))`。6 位验证码使用拒绝采样均匀生成（`000000..999999`），明文不持久化。
+- 发码顺序与 Go 一致：consume 限流（key `email:<ip>` 与 `email-address:<email>` 短路与，60s 窗口/5 次预算/300s 封禁/4096 有界，成功也计数、失败同样消耗预算）→ 邀请状态检查（不存在 `400 invitation_invalid`，已用/过期/已吊销对应 `409`）→ sender 未配置（disabled）返回 `503 invitation_email_unavailable`（不写 verification 行、不写审计）→ PG 事务内再次按 `invitation → verification` 锁顺序加行锁复核状态与已注册邮箱（`409 conflict` `"email is already registered"`），60s DB 冷却（`<60s` 拒绝，恰好 60s 可重发）返回 `429 rate_limited`（`"too many verification attempts; try again later"`）→ 提交 upsert（新行 `failed_attempts=0`、token/request 字段为 NULL；重发重置 `failed_attempts=0`、清空 `activation_token_hash`/`activation_expires_at`/`verified_at`/`consumed_at`/`activation_request_id` 并置空字符串到 `activation_request_hash`/`activated_user_id`）→ 提交后才发送邮件。
+- SMTP 发送失败返回 `503 invitation_email_failed`（`"could not deliver verification email; try again"`，`retryable=true`），此时 DB upsert **已提交**，立即重试会命中 60s DB 冷却；成功返回 `201 {verificationId, email, expiresAt(code 过期时间), resendAfterSeconds: 60}`。发码结果写审计 `invitation.email.send`（`actor="anonymous"`，成功 `result=success`/`error_code` NULL，失败 `result=error`/`error_code=invitation_email_failed`，`details` 仅含 `invitationId`），不记录明文码或密码。
+- confirm 使用独立 `confirm:<ip>` 限流（`allow`/`failure`/`success`：失败含未找到/锁定/过期/错码都计数，成功清零 IP 计数；格式错误不计数）。事务内 `invitation → verification` 加锁顺序后检查顺序严格为：邀请状态（redeemed/revoked/expired → 409）→ `consumed_at`（`409 invitation_used`）→ `failed_attempts >= 5`（`429 email_verification_attempts_exceeded` `"too many verification attempts; request a new code"`）→ code 过期（`409 email_verification_expired` `"email verification code has expired"`）→ code 比对。错码递增 `failed_attempts` **单独提交事务**后返回 `400 email_verification_invalid`（不存在的 `verificationId` 返回同一错误文案与状态），重发/成功确认清零计数。
+- confirm 成功返回 `200 {invitationId, email, activationToken, expiresAt(activation token 过期时间)}`，`activationToken` 为 `"iva_"` + 32 随机字节 base64url，每次 confirm 成功都轮换新 token，DB 只存 SHA-256 hex `activation_token_hash` 并写 `activation_expires_at`、`verified_at`、`failed_attempts=0`。
+- `InvitationEmailSender` port 在 `app`，SMTP 实现在 `infrastructure/src/invitation_email.rs`：窄自研异步 SMTP 客户端（基于 `tokio-rustls` + `rustls` ring provider，`default-features=false`，无 lettre、无 OpenSSL/aws-lc 依赖，`cargo tree` 不含 `openssl`/`native-tls`），支持 `starttls`/`implicit`/`off` 与 TLS≥1.2（webpki 根证书校验主机名/证书链），`starttls` 强制不降级（服务器未广播 STARTTLS 或返回非 220 直接失败、不发 MAIL FROM、不发送明文凭据），非 localhost 非 TLS 拒绝执行 `PlainAuth`，支持 `AUTH PLAIN`、超时总预算、连接取消清理 socket，固定中文 MIME（Subject RFC 2047 Q-encoding、正文 quoted-printable 76 列软换行、CRLF 与 dot-stuffing 与 Go 一致）。SMTP `password` 使用 `SecretString`，自定义 `Debug` 不输出凭据，错误不含密码或验证码。
+
+严格 TOML 配置（`AppConfig` `deny_unknown_fields` + 数值字段拒绝字符串 coercion）：
+
+```toml
+invitation_email_mode = "disabled"        # disabled（默认）或 smtp；custom 不被 TOML 接受
+invitation_code_ttl_seconds = 900         # 默认 900（15m），必须 > 0
+invitation_activation_ttl_seconds = 900   # 默认 900（15m），必须 > 0
+invitation_smtp_address = "smtp.example.com:587" # smtp 模式必填合法 host:port（1..65535）
+invitation_smtp_username = "user"         # 可选，必须与 password 成对配置
+invitation_smtp_password = "secret"       # SecretString 保存
+invitation_smtp_from = "invitations@example.com" # smtp 模式必填合法 bare mailbox
+invitation_smtp_tls = "starttls"          # 默认 starttls，可选 starttls/implicit/off
+invitation_smtp_timeout_ms = 15000        # 默认 15000（15s），必须 > 0
+```
+
+测试：app 内存 fake store/sender 单元测试；`crates/infrastructure/tests/invitation_smtp.rs` 假 SMTP 交互测试（off/starttls/implicit、STARTTLS 不降级、不可信证书拒绝、MAIL/RCPT/DATA/AUTH 失败、静默超时、收件人注入拒绝、localhost AUTH 规则）；`crates/infrastructure/tests/invitation_email.rs` 真实 PG18 集成测试（disabled 优先级与 consume 限流、fake sender、真实 `SmtpInvitationEmailSender` 失败/成功端到端、锁顺序/错码提交/5 次锁定/轮换/审计无明文）；`crates/infrastructure/tests/go_differential.rs` 的 `go_rust_invitation_email_differential`（Go/Rust 双二进制 disabled/失败路径、假 SMTP 完整发码→提取 6 位码→确认→轮换→冷却/锁定/限流、HMAC 独立校验与跨二进制 HMAC confirm 互操作）。激活接口见下节。
+
+## 邀请激活
+
+`POST /v1/invitations/activate` 已在显式 Rust API 模式挂接（公开无认证，忽略 Authorization 头；响应带 `Cache-Control: no-store` 与 `Content-Type: application/json; charset=utf-8`）：
+
+- **严格输入**：仅接受 7 个字段（`requestId`、`verificationId`、`activationToken`、`displayName`、`password`、`acceptedTerms`、`acceptedPrivacy`），拒绝未知字段（含 `role`/`invitationId`/`email` 等越权字段）与非对象/尾随多值/非法尾随（对齐 Go `decodeJSON` 三种文案）及 >64 KiB `413 payload_too_large`；顶层 `null` 或缺省/null 字段按 Go 零值进入字段校验。`displayName` 先 `trim` 后要求 1..=128 rune 且无 NUL/CR/LF，`password` 按 UTF-8 **字节**长度 8..=72，`requestId`/`verificationId`/`activationToken` 按 `validID`（非空、`<=128` 字节、无 NUL/CR/LF），`acceptedTerms` 与 `acceptedPrivacy` 必须为 `true`；违反时统一 `400 invalid_request`（`"requestId, verificationId, activationToken, displayName, an 8-72 byte password, and accepted terms/privacy are required"`），不计限流、不写审计。
+- **限流**：`activate:<sourceIP>` 使用共享进程内有界 limiter（60s 窗口、5 次失败预算、300s 封禁、4096 条目上限）的 `allow/failure/success`：仅 `InvitationStore::activate` 返回错误时增加失败计数并返回对应原错误（第 5 次仍是原错误，第 6 次才 429），封禁返回 `429 rate_limited` `"too many activation attempts; try again later"`（`retryable=false`）；bcrypt 哈希失败或 session 生成/持久化失败不增加失败计数；首次或回放 session 创建成功调用 `success` 清零该来源失败计数。
+- **`requestHash` 与持久幂等**：`requestHash` = `hex(HMAC-SHA256(bootstrap_token, "invitation-activation-v1\x00" + verificationId + "\x00" + activationToken + "\x00" + trimmedDisplayName + "\x00" + password))`（**不含 `requestId`**，displayName 为 trim 后值，password 为原始值），内置独立 Go `crypto/hmac` golden 并在差分中逐库比对。幂等状态直接持久化在 `invitation_verifications` 的 `activation_request_id`、`activation_request_hash`、`activated_user_id`、`consumed_at` 上（**不改 migration、不使用通用 `IdempotencyStore`**）。首次成功返回 `201`，同 `verificationId` + 同 `requestId` + 同输入回放返回 `200`；同 verification 下不同 `requestId` 或不同输入 hash 返回 `409 invitation_activation_conflict`（`"requestId was already used with different activation input"`）；不同 verification 可复用同一 `requestId` 字符串（无全局唯一约束）。
+- **事务与精确检查顺序**：PG 事务按 `invitation(FOR UPDATE) → verification(FOR UPDATE)` 加锁（verification 不可见 → `400 email_verification_invalid`，父 invitation 不存在 → `400 invitation_invalid`），随后顺序：①`activation_token_hash` 非空且匹配 → ②`activation_expires_at` 非空且 `now < expires`（首次与回放都先验 token 未过期）→ ③若 `activation_request_id` 已存在进入回放分支：比对 `requestId`、`requestHash` 与 `activated_user_id` 非空（不符则 `409 invitation_activation_conflict`），加载 `activated_user_id` 用户（不存在 `409 invitation_activation_invalid`、非 `active` `403 forbidden` `"account is disabled"`）→ 提交只读事务返回 `replay=true`；否则走首次分支：④`consumed_at IS NULL` 且 `verified_at IS NOT NULL`（否则 `409 invitation_activation_invalid`）→ ⑤邀请状态（redeemed/revoked/expired 对应 `409 invitation_used/invitation_revoked/invitation_expired`）→ ⑥邮箱未被占用（`users` 预查与 INSERT 唯一约束 `is_unique_violation` 都映射 `409 conflict` `"email is already registered"`，**整笔事务回滚不消费邀请也不写幂等字段**）→ ⑦同一事务内 INSERT 固定 `role='member'`、`status='active'` 的新用户（bcrypt cost 10 哈希在事务外 `spawn_blocking` 预计算，与 Go `bcrypt.DefaultCost` 一致且跨语言互验）+ 更新邀请 `redeemed_at`/`redeemed_by_user_id` + 写 verification 的 `consumed_at`/`activation_request_id`/`activation_request_hash`/`activated_user_id` 后提交。并发首激在同一 `invitation→verification` 行锁上串行，后到者在锁内重读到已写入的幂等字段后进入回放分支：同参并发只建 **1 个用户**，各自返回新 session（首请求 201、其余 200）。
+- **事务外 session 与回放保护**：`store.activate` 提交后事务外生成 `adm_` token 与 `ses_` id，向 `admin_sessions` 写 `token_hash`（SHA-256 hex）、`source_ip`、`user_agent` 并更新 `users.last_login_at`（12h 默认 session TTL，与 `AdminSettings` 一致），首次与回放都各自创建新 session；新 session 可被现有 `AdminService::authenticate` 和 `/v1/admin/auth/me` 直接验证。回放时 session 创建在同一用户行锁内重新检查 `status='active'` 并用 `bcrypt::verify` 校验当前 `password_hash` 仍与请求密码匹配：密码已改 → `409 invitation_activation_invalid`（`"activation token is invalid or expired"`）；用户 disabled/缺失 → `403 forbidden`（`"account is disabled"`）；其他 session 写入失败 → `500 internal_error`（`"could not persist session"`，`retryable=true`）。这些 session 阶段失败**不计限流失败、不写审计**；若首次激活已提交而 session 失败，之后用完全相同输入重试会走回放分支并返回 `200`（恢复成功），且不会重复建用户。成功响应为 `{token, expiresAt, user}`：`user` 是 `store.activate` 返回的用户投影（`id/email/displayName/role/status/lastLoginAt(omitempty)/createdAt/updatedAt`，`PasswordHash` 永不出现；首次 201 因加载时 `last_login_at` 尚未更新通常省略 `lastLoginAt`，正常回放加载到已更新值则包含，恢复回放视 DB 原值而定），`expiresAt` 为本次 session 过期时间。
+- **审计与脱敏**：仅在 `store.activate` 失败时写错误审计（`action="invitation.activate"`、`actor="anonymous"`、`result="error"`、`request_id=<请求 requestId>`、`error_code=<协议错误码>`、`source_ip`、`details` 为 NULL）；首次、回放或故障恢复成功（session 创建完成）后写成功审计（`actor="user:<id>"`、`result="success"`、`request_id` 相同、`error_code`/`details` 为 NULL）。审计和 DB 均只保存哈希/标识，不含明文 password、`activationToken`、`adm_` session token 或 6 位邮件验证码。
+
+真实 PG18 HTTP/Store/并发测试在 `crates/infrastructure/tests/invitation_activate.rs`（7 项：全流程 `201→200` 与 `AdminService` 验证/登录、七字段/rune/字节/413 严格边界、冲突与跨 verification 复用 requestId、token/expiry/状态顺序与不消费语义、并发首激与并发回放、密码改/禁用/PG 触发器 session 故障恢复、`activate:<ip>` 限流与成功清零）。双二进制差分在 `go_differential.rs` 的 `go_rust_invitation_activate_differential`：严格输入、HMAC 独立校验、首次/回放/冲突/跨 verification 复用、顺序/不消费、审计形状与无秘密、密码改/禁用恢复、并发首激（各端均 1×201+7×200、单用户）与并发回放、PG 触发器 session 失败同参回放恢复、激活限流序列，以及**跨二进制 HMAC 互操作与 Go 回滚回放**（Rust 在 `rust_db` 创建的激活由停止 Rust 后启动的 Go 用同输入回放为 `200` 同一用户并签发可用 `adm_` token，Go 原有的 Rust 签发 session token 也被回滚后的 Go `/v1/admin/auth/me` 接受；反向 Go 在 `go_db` 创建的激活由启动在 `go_db` 上的 Rust 回放为 `200` 同一用户且新 token 通过 `/v1/admin/auth/me`）。
 
 ## 验收报告
 
-2026-12-23 的历史结果见 [Rust Server 验收报告](../docs/24-rust-acceptance-report.md)。2026-12-26 已在真实 PostgreSQL 18 下重新通过完整 `make check-server-rs`、Go/Rust 双二进制差分与 Go 回滚；跨组件 E2E 已越过 `/v1/sessions`、Bootstrap create/prompt/page/cancel、`/v1/events/ws`、用户创建和 member 登录，当前停在明确不实现的旧 Expert 接口 `/v1/mobile/devices/{deviceId}/experts`。真实 DSH 仍只完成隔离安装与 pending 诊断，未完成真实 Agent 验收。生产不切换。
+最新实施待办、逐项验证证据与未完成加固项以 [TODO.md](TODO.md) 为准。[Rust Server 验收报告](../docs/24-rust-acceptance-report.md) 已标记为 **2026-12-23 历史快照**，仅保留当日测试数字与失败位置，不回填新数字。2026-12-27 已在隔离原生 PostgreSQL 18.3 下通过强制 PG/差分的完整 `make check-server-rs`、Go 回滚、CLI 双 Server E2E 和 Rust 现役跨组件 E2E；真实 DSH Agent、真机与公网验收仍未完成。Go Server 仍是生产实现与差分基线，生产不切换。
 
 ## 后续顺序
 
-已建立 `protocol/fixtures/v1/server_compat.json`，由 Go 和 Rust 共同验证 requestHash、Mobile wire requestId 与 Go JSON 编码。`DurableMethod` 固定当前六类持久幂等方法；新增持久参数形状前先扩展 golden。
+已建立 `protocol/fixtures/v1/server_compat.json`，由 Go 和 Rust 共同验证 requestHash、Mobile wire requestId 与 Go JSON 编码。`DurableMethod` 固定当前七类持久幂等方法；新增持久参数形状前先扩展 golden。
 
-跨组件 E2E 已支持通过 `DSH_CONNECT_E2E_SERVER_BINARY` 选择预编译 Server，但 Rust 尚未通过完整业务 E2E；当前停在明确排除实现的退役 Expert 接口。分项实施状态见 [TODO.md](TODO.md)。
+跨组件 E2E 已支持通过 `DSH_CONNECT_E2E_SERVER_BINARY` 选择预编译 Server。Rust 二进制 + PostgreSQL 18 + 可控 Host 的现役 E2E 在 `DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1` 下已连续 11 次通过，仅显式跳过 2 个退役 Mobile Expert 端点并打印名单；该结果已接入 CI，且不等于真实 DSH Agent 或生产替换验收。分项实施状态见 [TODO.md](TODO.md)。
 
-下一步：
+生产切换前剩余边界（详见 [TODO.md](TODO.md)「生产运行加固与验收」）：
 
-1. 进行完整 Go/Rust 验收与真实 DSH 安装态验证，再决定生产切换边界。
+- Nginx 反代已完成本地 `nginx -t`、自签 CA 的 HTTPS health 与 WSS echo；真实公网域名、受信 CA、ACME 续期和长稳仍需验收。原生 Rust TLS listener 不是当前选择的终止路径。
+- Rust 现役跨组件 E2E、CLI 双 Server E2E、强制 PG/差分、传输/关停/durable 恢复已在本地通过；独立 Colima 中的真实 Compose 构建、健康、Admin/Worker 代理及 358ms 优雅停机冒烟也已通过。真实 GitHub Actions 首次运行仍需观察。
+- 真实 DSH Host/Agent（含所需挂载服务与模型凭据）、真实 Mobile/鸿蒙、公网 HTTPS/WSS、长稳与故障演练尚未完成；完成这些及 Go 回滚演练前，不决定生产切换，也不宣称完整 v1 兼容或端到端 exactly-once。
 
-本阶段只提供 `0.4.0-dev` 开发镜像，不提供生产发布、Go 替换或业务兼容承诺。
+根 `Dockerfile` 默认主镜像与 `preview-worker` 目标以及 `release-server.yml` 发布的 `lxyapp/dsh-connect`、`lxyapp/dsh-connect-preview-worker` 镜像均已使用 Rust 产物（`server-rs/Dockerfile` 另提供 `0.4.0-dev` 开发镜像构建方式）；CI/CD 不构建也不发布 Go Server 镜像，Go 回滚仅有源码编译二进制的同库接管验证。Docker 发布物采用 Rust 不等于生产实现基线已切换：Go Server 仍是生产与差分基线，在上述验收与加固完成前不宣称 Rust 可生产替换 Go。

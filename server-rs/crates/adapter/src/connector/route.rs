@@ -10,7 +10,9 @@ use axum::{
     response::{IntoResponse, Json, Response},
     routing::get,
 };
-use dsh_connect_app::{DesktopGrantService, DeviceStore, PairingService, device_token_hash};
+use dsh_connect_app::{
+    AdminService, AuditEntry, DesktopGrantService, DeviceStore, PairingService, device_token_hash,
+};
 use dsh_connect_protocol::{ApiError, ApiErrorResponse, EventErrorFrame, PairComplete};
 use time::OffsetDateTime;
 
@@ -32,6 +34,7 @@ struct ConnectorState {
     pairing: Option<PairingService>,
     interactions: Option<InteractionService>,
     grants: Option<DesktopGrantService>,
+    audit: Option<AdminService>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +71,7 @@ pub fn connector_router_with_events(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -86,6 +90,7 @@ pub fn connector_router_with_pairing(
         },
         events,
         Some(pairing),
+        None,
         None,
         None,
     )
@@ -110,6 +115,31 @@ pub fn connector_router_with_interactions(
         Some(pairing),
         Some(interactions),
         Some(grants),
+        None,
+    )
+}
+
+pub fn connector_router_with_interactions_and_audit(
+    store: Arc<dyn DeviceStore>,
+    hub: ConnectorHub,
+    events: EventHub,
+    pairing: PairingService,
+    interactions: InteractionService,
+    grants: DesktopGrantService,
+    audit: AdminService,
+) -> Router {
+    connector_router_with_config_and_events_and_pairing(
+        store,
+        hub,
+        ConnectorRouteConfig {
+            read_limit: CONNECTOR_READ_LIMIT,
+            heartbeat: HEARTBEAT_INTERVAL,
+        },
+        events,
+        Some(pairing),
+        Some(interactions),
+        Some(grants),
+        Some(audit),
     )
 }
 
@@ -126,9 +156,11 @@ pub(crate) fn connector_router_with_config(
         None,
         None,
         None,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn connector_router_with_config_and_events_and_pairing(
     store: Arc<dyn DeviceStore>,
     hub: ConnectorHub,
@@ -137,6 +169,7 @@ fn connector_router_with_config_and_events_and_pairing(
     pairing: Option<PairingService>,
     interactions: Option<InteractionService>,
     grants: Option<DesktopGrantService>,
+    audit: Option<AdminService>,
 ) -> Router {
     Router::new()
         .route("/v1/connector/ws", get(connector_ws))
@@ -148,6 +181,7 @@ fn connector_router_with_config_and_events_and_pairing(
             pairing,
             interactions,
             grants,
+            audit,
         })
 }
 
@@ -164,11 +198,13 @@ async fn connector_ws(
             let events = state.events;
             let interactions = state.interactions;
             let grants = state.grants;
+            let audit = state.audit;
             return websocket
                 .max_message_size(config.read_limit)
                 .max_frame_size(config.read_limit)
                 .on_upgrade(move |mut socket| async move {
-                    let Some(success) = pair_handshake(&mut socket, pairing).await else {
+                    let Some(success) = pair_handshake(&mut socket, pairing, audit.clone()).await
+                    else {
                         return;
                     };
                     let device_id = success.device_id.clone();
@@ -188,6 +224,10 @@ async fn connector_ws(
                             events.clone(),
                         ),
                     };
+                    let driver = match &audit {
+                        Some(admin) => driver.with_control_audit(admin.clone()),
+                        None => driver,
+                    };
                     if let Some(interactions) = &interactions {
                         interactions.drop_device(&device_id);
                     }
@@ -196,6 +236,14 @@ async fn connector_ws(
                         Ok(registration) => registration,
                         Err(_) => {
                             let _ = store.mark_offline(&device_id, now_utc_millis()).await;
+                            audit_pair_authorize(
+                                &audit,
+                                &success.request_id,
+                                device_id.as_str(),
+                                "error",
+                                Some("internal_error"),
+                            )
+                            .await;
                             send_pairing_error(
                                 &transport,
                                 &success.request_id,
@@ -227,11 +275,20 @@ async fn connector_ws(
                             false,
                         )
                         .await;
+                        audit_pair_authorize(
+                            &audit,
+                            &success.request_id,
+                            device_id.as_str(),
+                            "error",
+                            Some("pairing_challenge_invalid"),
+                        )
+                        .await;
                         transport.close().await;
                         return;
                     }
+                    let pair_request_id = success.request_id.clone();
                     let complete = PairComplete::new(
-                        success.request_id,
+                        pair_request_id.clone(),
                         device_id.as_str().to_owned(),
                         success.device_token,
                         success.fingerprint,
@@ -249,6 +306,14 @@ async fn connector_ws(
                         }
                         return;
                     }
+                    audit_pair_authorize(
+                        &audit,
+                        &pair_request_id,
+                        device_id.as_str(),
+                        "success",
+                        None,
+                    )
+                    .await;
                     drop(transition);
                     driver.run_with_heartbeat(config.heartbeat).await;
                     let _transition = hub.lock_transition().await;
@@ -279,6 +344,7 @@ async fn connector_ws(
     let events = state.events;
     let interactions = state.interactions;
     let grants = state.grants;
+    let audit = state.audit;
     websocket
         .max_message_size(config.read_limit)
         .max_frame_size(config.read_limit)
@@ -298,6 +364,10 @@ async fn connector_ws(
                     device_id.clone(),
                     events.clone(),
                 ),
+            };
+            let driver = match &audit {
+                Some(admin) => driver.with_control_audit(admin.clone()),
+                None => driver,
             };
             if let Some(interactions) = &interactions {
                 interactions.drop_device(&device_id);
@@ -384,6 +454,25 @@ async fn send_pairing_error(
     if let Ok(text) = serde_json::to_string(&frame) {
         let _ = transport.send_text(text).await;
     }
+}
+
+async fn audit_pair_authorize(
+    admin: &Option<AdminService>,
+    request_id: &str,
+    device_id: &str,
+    result: &str,
+    error_code: Option<&str>,
+) {
+    let Some(admin) = admin else {
+        return;
+    };
+    let mut entry = AuditEntry::new("pair.authorize", "connector", result)
+        .request_id(request_id)
+        .device_id(device_id);
+    if let Some(code) = error_code {
+        entry = entry.error_code(code);
+    }
+    admin.record_audit(entry).await;
 }
 
 fn now_utc_millis() -> OffsetDateTime {

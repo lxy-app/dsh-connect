@@ -2,11 +2,11 @@ use std::error::Error;
 
 use async_trait::async_trait;
 use dsh_connect_app::{
-    AdminDevice, CommandActor, DesktopGrantError, DesktopGrantStore, EventAuthorizer,
-    PromptAccessError, PromptAuthorizer, PromptRevocationGate, RevocationRegistry,
-    SpeechAuthorizer, Workspace,
+    AdminDevice, CommandActor, DesktopGrantError, DesktopGrantStore, DeviceStoreError,
+    EventAuthorizer, MobileVisibilityRevoker, PromptAccessError, PromptAuthorizer,
+    PromptRevocationGate, RevocationRegistry, SpeechAuthorizer, Workspace,
 };
-use dsh_connect_domain::{DeviceId, Scope, WorkspaceId};
+use dsh_connect_domain::{DeviceId, Scope, UserId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -405,6 +405,24 @@ impl PgPromptRevoker {
         workspace_id: &WorkspaceId,
         visible: bool,
     ) -> Result<(), PromptRevocationError> {
+        self.set_workspace_visibility_at(
+            user_id,
+            device_id,
+            workspace_id,
+            visible,
+            OffsetDateTime::now_utc(),
+        )
+        .await
+    }
+
+    async fn set_workspace_visibility_at(
+        &self,
+        user_id: &str,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+        visible: bool,
+        now: OffsetDateTime,
+    ) -> Result<(), PromptRevocationError> {
         let _guard = self.gate.lock_revocation().await;
         sqlx::query(
             "INSERT INTO mobile_workspace_preferences
@@ -417,7 +435,7 @@ impl PgPromptRevoker {
         .bind(device_id.as_str())
         .bind(workspace_id.as_str())
         .bind(visible)
-        .bind(OffsetDateTime::now_utc())
+        .bind(now)
         .execute(self.database.pool())
         .await
         .map_err(PromptRevocationError::storage)?;
@@ -573,6 +591,26 @@ impl<'a> From<&'a Workspace> for StoredWorkspace<'a> {
             path: &workspace.path,
             mobile_visible: workspace.mobile_visible,
         }
+    }
+}
+
+#[async_trait]
+impl MobileVisibilityRevoker for PgPromptRevoker {
+    async fn set_workspace_visibility(
+        &self,
+        user_id: &UserId,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+        visible: bool,
+        now: OffsetDateTime,
+    ) -> Result<(), DeviceStoreError> {
+        self.set_workspace_visibility_at(user_id.as_str(), device_id, workspace_id, visible, now)
+            .await
+            .map_err(DeviceStoreError::storage)?;
+        if visible {
+            self.events.close_user(user_id);
+        }
+        Ok(())
     }
 }
 

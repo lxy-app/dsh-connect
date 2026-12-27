@@ -10,10 +10,12 @@ mod attachment;
 mod desktop_grants;
 mod device;
 mod durable_command;
+mod durable_state;
 mod event;
 mod health;
 mod idempotency;
 mod idempotency_store;
+mod invitation;
 mod mobile_auth;
 mod pairing;
 mod prompt;
@@ -33,11 +35,18 @@ pub use attachment::{
     AttachmentStore,
 };
 pub use desktop_grants::{DesktopGrantError, DesktopGrantService, DesktopGrantStore};
-pub use device::{AdminDevice, DeviceIdentity, DeviceStore, DeviceStoreError, device_token_hash};
+pub use device::{
+    AdminDevice, DeviceIdentity, DeviceStore, DeviceStoreError, MobileVisibilityRevoker,
+    device_token_hash,
+};
 pub use durable_command::{
     CommandAuthorization, CommandEnvelope, CommandFailure, CommandIdentity, CommandRequest,
     CommandResult, CommandServiceError, CommandTransport, CommandTransportProvider,
     DurableCommandService, Submission, SubmissionFence, SubmissionPermit,
+};
+pub use durable_state::{
+    DurableClaim, DurableCommandRecord, DurableCommandState, DurableStateStore,
+    MemoryDurableStateStore,
 };
 pub use event::{CancelAuthorizer, EventAuthorizer, SpeechAuthorizer};
 pub use health::{HealthReport, HealthService, HealthStatus};
@@ -45,6 +54,14 @@ pub use idempotency::{mobile_wire_request_id, request_hash, restore_mobile_reque
 pub use idempotency_store::{
     CommandActor, Completion, IdempotencyKey, IdempotencyRecord, IdempotencyStore,
     IdempotencyStoreError, PromptRequestIdStore, StoredCommandError, StoredOutcome,
+};
+pub use invitation::{
+    ActivateInvitationInput, ActivateRequestInput, ActivatedInvitationUser, ActivatedSession,
+    ActivationSessionInput, ConfirmEmailVerification, ConfirmedEmailVerification,
+    CreatedEmailVerification, CreatedInvitation, EmailVerificationInfo, Invitation,
+    InvitationAuditEntry, InvitationEmailSendError, InvitationEmailSender, InvitationError,
+    InvitationService, InvitationStatus, InvitationStore, InvitationUserView, NewEmailVerification,
+    NewInvitation,
 };
 pub use mobile_auth::{
     MobileActor, MobileAuthConfig, MobileAuthError, MobileAuthService, MobileAuthStore,

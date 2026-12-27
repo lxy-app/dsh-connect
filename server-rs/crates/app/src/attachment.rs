@@ -69,6 +69,8 @@ pub struct AttachmentPart {
 #[async_trait]
 pub trait AttachmentStore: Send + Sync {
     async fn put_blob(&self, blob: &AttachmentBlob) -> Result<(), AttachmentError>;
+    /// Refreshes retention metadata after a successful mobile blob read.
+    async fn touch_blob(&self, sha256: &str, now: OffsetDateTime) -> Result<(), AttachmentError>;
     async fn create_upload(
         &self,
         record: &AttachmentRecord,

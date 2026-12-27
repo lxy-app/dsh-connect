@@ -158,12 +158,12 @@ async fn preview_attachment(
     headers: HeaderMap,
 ) -> Response {
     // 1. Identical enabled/auth/id/row lookup/read authorization gates as download.
-    let record = match service
+    let (record, actor) = match service
         .attachments
         .authorize_mobile_attachment(&auth, &headers, &attachment_id)
         .await
     {
-        Ok(record) => record,
+        Ok(value) => value,
         Err(response) => return response,
     };
 
@@ -200,7 +200,7 @@ async fn preview_attachment(
     // 3. Shared known→fetching→ready state machine (pending uses preview shape).
     let record = match service
         .attachments
-        .ensure_mobile_attachment_ready(record, preview_fetching)
+        .ensure_mobile_attachment_ready(record, actor.user.id.as_str(), preview_fetching)
         .await
     {
         Ok(record) => record,
@@ -315,6 +315,7 @@ async fn serve_original_pdf(
             false,
         );
     }
+    attachments.touch_blob(sha256).await;
     serve_inline_pdf(bytes, &sha256.to_ascii_lowercase(), headers)
 }
 

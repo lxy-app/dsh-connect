@@ -1,0 +1,13 @@
+# Private keys and issued certificates must never be committed to git.
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+tls-certs/
+certs/
+private/
+
+# Keep documented example files trackable even if a suffix above matches.
+!*.example

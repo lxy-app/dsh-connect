@@ -1,9 +1,13 @@
 use std::{fmt, net::SocketAddr, path::Path, str::FromStr};
 
 use config::{Config, File, FileFormat};
+use dsh_connect_app::MobileAuthConfig;
+use dsh_connect_domain::{IpCidr, SourceIpResolver};
 use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
+
+use crate::postgres::PgPoolConfig;
 
 pub struct AppConfig {
     listen_addr: SocketAddr,
@@ -12,6 +16,7 @@ pub struct AppConfig {
     api_enabled: bool,
     run_migrations: bool,
     server_url: String,
+    admin_origin: String,
     attachment_dir: std::path::PathBuf,
     attachments_mode: String,
     owner_email: Option<String>,
@@ -21,6 +26,21 @@ pub struct AppConfig {
     preview_worker_token: Option<SecretString>,
     preview_timeout_ms: u64,
     max_preview_bytes: usize,
+    max_attachment_bytes: usize,
+    attachment_ttl: std::time::Duration,
+    mobile_auth: MobileAuthConfig,
+    pg_max_connections: u32,
+    pg_acquire_timeout_ms: u64,
+    invitation_email_mode: String,
+    invitation_code_ttl: time::Duration,
+    invitation_activation_ttl: time::Duration,
+    invitation_smtp_address: String,
+    invitation_smtp_username: String,
+    invitation_smtp_password: SecretString,
+    invitation_smtp_from: String,
+    invitation_smtp_tls: String,
+    invitation_smtp_timeout_ms: u64,
+    source_ip_resolver: SourceIpResolver,
 }
 
 #[derive(Deserialize)]
@@ -35,6 +55,8 @@ struct RawAppConfig {
     #[serde(default, deserialize_with = "strict_bool")]
     run_migrations: bool,
     server_url: Option<String>,
+    #[serde(default)]
+    admin_origin: String,
     attachment_dir: Option<String>,
     #[serde(default = "default_attachments_mode")]
     attachments_mode: String,
@@ -43,10 +65,77 @@ struct RawAppConfig {
     owner_name: Option<String>,
     preview_worker_url: Option<String>,
     preview_worker_token: Option<String>,
-    #[serde(default = "default_preview_timeout_ms")]
+    #[serde(
+        default = "default_preview_timeout_ms",
+        deserialize_with = "strict_u64"
+    )]
     preview_timeout_ms: u64,
-    #[serde(default = "default_max_preview_bytes")]
-    max_preview_bytes: usize,
+    #[serde(default = "default_max_preview_bytes", deserialize_with = "strict_u64")]
+    max_preview_bytes: u64,
+    #[serde(
+        default = "default_max_attachment_bytes",
+        deserialize_with = "strict_u64"
+    )]
+    max_attachment_bytes: u64,
+    #[serde(
+        default = "default_attachment_ttl_seconds",
+        deserialize_with = "strict_u64"
+    )]
+    attachment_ttl_seconds: u64,
+    #[serde(
+        default = "default_mobile_access_ttl_seconds",
+        deserialize_with = "strict_u64"
+    )]
+    mobile_access_ttl_seconds: u64,
+    #[serde(
+        default = "default_mobile_refresh_ttl_seconds",
+        deserialize_with = "strict_u64"
+    )]
+    mobile_refresh_ttl_seconds: u64,
+    #[serde(
+        default = "default_mobile_refresh_reuse_grace_seconds",
+        deserialize_with = "strict_u64"
+    )]
+    mobile_refresh_reuse_grace_seconds: u64,
+    #[serde(
+        default = "default_pg_max_connections",
+        deserialize_with = "strict_u64"
+    )]
+    pg_max_connections: u64,
+    #[serde(
+        default = "default_pg_acquire_timeout_ms",
+        deserialize_with = "strict_u64"
+    )]
+    pg_acquire_timeout_ms: u64,
+    #[serde(default = "default_invitation_email_mode")]
+    invitation_email_mode: String,
+    #[serde(
+        default = "default_invitation_ttl_seconds",
+        deserialize_with = "strict_u64"
+    )]
+    invitation_code_ttl_seconds: u64,
+    #[serde(
+        default = "default_invitation_ttl_seconds",
+        deserialize_with = "strict_u64"
+    )]
+    invitation_activation_ttl_seconds: u64,
+    #[serde(default)]
+    invitation_smtp_address: String,
+    #[serde(default)]
+    invitation_smtp_username: String,
+    #[serde(default)]
+    invitation_smtp_password: String,
+    #[serde(default)]
+    invitation_smtp_from: String,
+    #[serde(default = "default_invitation_smtp_tls")]
+    invitation_smtp_tls: String,
+    #[serde(
+        default = "default_invitation_smtp_timeout_ms",
+        deserialize_with = "strict_u64"
+    )]
+    invitation_smtp_timeout_ms: u64,
+    #[serde(default)]
+    trusted_proxy_cidrs: Vec<String>,
 }
 
 impl AppConfig {
@@ -74,6 +163,9 @@ impl AppConfig {
 
     fn from_raw(raw: RawAppConfig) -> Result<Self, ConfigError> {
         let bootstrap_token = required(raw.bootstrap_token, "bootstrap_token")?;
+        if !is_bearer_safe_token(&bootstrap_token) {
+            return Err(ConfigError::InvalidBootstrapToken);
+        }
         let database_url = required(raw.database_url, "database_url")?;
         if !database_url.starts_with("postgres://") && !database_url.starts_with("postgresql://") {
             return Err(ConfigError::UnsupportedDatabase);
@@ -84,6 +176,17 @@ impl AppConfig {
             .server_url
             .filter(|url| !url.is_empty())
             .unwrap_or_else(|| format!("http://{listen_addr}"));
+        let parsed_server_url =
+            url::Url::parse(&server_url).map_err(|_| ConfigError::InvalidServerUrl)?;
+        if !matches!(parsed_server_url.scheme(), "http" | "https")
+            || parsed_server_url.host_str().is_none_or(str::is_empty)
+            || !parsed_server_url.username().is_empty()
+            || parsed_server_url.password().is_some()
+            || parsed_server_url.query().is_some()
+            || parsed_server_url.fragment().is_some()
+        {
+            return Err(ConfigError::InvalidServerUrl);
+        }
         let attachment_dir = raw
             .attachment_dir
             .filter(|value| !value.is_empty())
@@ -103,10 +206,17 @@ impl AppConfig {
         if raw.run_migrations && !raw.api_enabled {
             return Err(ConfigError::MigrationRequiresApi);
         }
+        if raw
+            .preview_worker_token
+            .as_deref()
+            .is_some_and(|token| !is_bearer_safe_token(token))
+        {
+            return Err(ConfigError::InvalidPreviewWorker);
+        }
         if let Some(worker_url) = &raw.preview_worker_url {
             let parsed =
                 url::Url::parse(worker_url).map_err(|_| ConfigError::InvalidPreviewWorker)?;
-            if !matches!(parsed.scheme(), "http" | "https")
+            if parsed.scheme() != "http"
                 || parsed.host_str().is_none()
                 || !parsed.username().is_empty()
                 || parsed.password().is_some()
@@ -118,14 +228,96 @@ impl AppConfig {
             if raw
                 .preview_worker_token
                 .as_deref()
-                .is_none_or(str::is_empty)
+                .is_none_or(|token| !is_bearer_safe_token(token))
             {
                 return Err(ConfigError::InvalidPreviewWorker);
             }
         }
-        if raw.preview_timeout_ms == 0 || raw.max_preview_bytes == 0 {
+        let max_preview_bytes = usize::try_from(raw.max_preview_bytes)
+            .map_err(|_| ConfigError::InvalidPreviewWorker)?;
+        if raw.preview_timeout_ms == 0 || max_preview_bytes == 0 {
             return Err(ConfigError::InvalidPreviewWorker);
         }
+
+        if raw.max_attachment_bytes == 0 || i64::try_from(raw.max_attachment_bytes).is_err() {
+            return Err(ConfigError::InvalidAttachmentLimits);
+        }
+        let max_attachment_bytes = usize::try_from(raw.max_attachment_bytes)
+            .map_err(|_| ConfigError::InvalidAttachmentLimits)?;
+        let attachment_ttl = positive_duration(raw.attachment_ttl_seconds)
+            .map_err(|()| ConfigError::InvalidAttachmentLimits)?;
+
+        let access_ttl = positive_duration(raw.mobile_access_ttl_seconds)
+            .map_err(|()| ConfigError::InvalidMobileAuthTtl)?;
+        let refresh_ttl = positive_duration(raw.mobile_refresh_ttl_seconds)
+            .map_err(|()| ConfigError::InvalidMobileAuthTtl)?;
+        let refresh_reuse_grace = non_negative_duration(raw.mobile_refresh_reuse_grace_seconds)
+            .map_err(|()| ConfigError::InvalidMobileAuthTtl)?;
+        let mobile_auth = MobileAuthConfig {
+            access_ttl,
+            refresh_ttl,
+            refresh_reuse_grace,
+        };
+
+        let pg_max_connections =
+            u32::try_from(raw.pg_max_connections).map_err(|_| ConfigError::InvalidPgPool)?;
+        let pool_config = PgPoolConfig::new(
+            pg_max_connections,
+            std::time::Duration::from_millis(raw.pg_acquire_timeout_ms),
+        )
+        .map_err(|_| ConfigError::InvalidPgPool)?;
+
+        if !matches!(raw.invitation_email_mode.as_str(), "disabled" | "smtp") {
+            return Err(ConfigError::InvalidInvitationEmail);
+        }
+        if raw.invitation_code_ttl_seconds == 0 || raw.invitation_activation_ttl_seconds == 0 {
+            return Err(ConfigError::InvalidInvitationEmail);
+        }
+        let invitation_code_ttl = time::Duration::try_from(std::time::Duration::from_secs(
+            raw.invitation_code_ttl_seconds,
+        ))
+        .map_err(|_| ConfigError::InvalidInvitationEmail)?;
+        let invitation_activation_ttl = time::Duration::try_from(std::time::Duration::from_secs(
+            raw.invitation_activation_ttl_seconds,
+        ))
+        .map_err(|_| ConfigError::InvalidInvitationEmail)?;
+        if invitation_code_ttl <= time::Duration::ZERO
+            || invitation_activation_ttl <= time::Duration::ZERO
+        {
+            return Err(ConfigError::InvalidInvitationEmail);
+        }
+        if !matches!(
+            raw.invitation_smtp_tls.as_str(),
+            "starttls" | "implicit" | "off"
+        ) {
+            return Err(ConfigError::InvalidInvitationEmail);
+        }
+        if raw.invitation_smtp_timeout_ms == 0 {
+            return Err(ConfigError::InvalidInvitationEmail);
+        }
+        let invitation_smtp_timeout =
+            std::time::Duration::from_millis(raw.invitation_smtp_timeout_ms);
+        let smtp_config = crate::invitation_email::SmtpEmailConfig {
+            address: raw.invitation_smtp_address.clone(),
+            username: raw.invitation_smtp_username.clone(),
+            password: SecretString::from(raw.invitation_smtp_password.clone()),
+            from: raw.invitation_smtp_from.clone(),
+            tls_mode: raw.invitation_smtp_tls.clone(),
+            timeout: invitation_smtp_timeout,
+        };
+        if raw.invitation_email_mode == "smtp" {
+            crate::invitation_email::validate_smtp_config(&smtp_config)
+                .map_err(|_| ConfigError::InvalidInvitationEmail)?;
+        } else if raw.invitation_smtp_username.is_empty() != raw.invitation_smtp_password.is_empty()
+        {
+            return Err(ConfigError::InvalidInvitationEmail);
+        }
+
+        let mut proxy_cidrs = Vec::with_capacity(raw.trusted_proxy_cidrs.len());
+        for cidr in &raw.trusted_proxy_cidrs {
+            proxy_cidrs.push(IpCidr::from_str(cidr).map_err(|_| ConfigError::InvalidTrustedProxy)?);
+        }
+        let source_ip_resolver = SourceIpResolver::new(proxy_cidrs);
 
         Ok(Self {
             listen_addr,
@@ -134,6 +326,7 @@ impl AppConfig {
             api_enabled: raw.api_enabled,
             run_migrations: raw.run_migrations,
             server_url: server_url.trim_end_matches('/').to_owned(),
+            admin_origin: raw.admin_origin,
             attachment_dir: attachment_dir.into(),
             attachments_mode: raw.attachments_mode,
             owner_email,
@@ -142,7 +335,22 @@ impl AppConfig {
             preview_worker_url: raw.preview_worker_url,
             preview_worker_token: raw.preview_worker_token.map(SecretString::from),
             preview_timeout_ms: raw.preview_timeout_ms,
-            max_preview_bytes: raw.max_preview_bytes,
+            max_preview_bytes,
+            max_attachment_bytes,
+            attachment_ttl,
+            mobile_auth,
+            pg_max_connections: pool_config.max_connections,
+            pg_acquire_timeout_ms: raw.pg_acquire_timeout_ms,
+            invitation_email_mode: raw.invitation_email_mode,
+            invitation_code_ttl,
+            invitation_activation_ttl,
+            invitation_smtp_address: raw.invitation_smtp_address,
+            invitation_smtp_username: raw.invitation_smtp_username,
+            invitation_smtp_password: SecretString::from(raw.invitation_smtp_password),
+            invitation_smtp_from: raw.invitation_smtp_from,
+            invitation_smtp_tls: raw.invitation_smtp_tls,
+            invitation_smtp_timeout_ms: raw.invitation_smtp_timeout_ms,
+            source_ip_resolver,
         })
     }
 
@@ -164,6 +372,11 @@ impl AppConfig {
 
     pub fn server_url(&self) -> &str {
         &self.server_url
+    }
+
+    /// Raw TOML `admin_origin`; empty means the loopback development defaults.
+    pub fn admin_origin(&self) -> &str {
+        &self.admin_origin
     }
 
     pub fn attachment_dir(&self) -> &std::path::Path {
@@ -206,6 +419,61 @@ impl AppConfig {
         self.max_preview_bytes
     }
 
+    pub const fn max_attachment_bytes(&self) -> usize {
+        self.max_attachment_bytes
+    }
+
+    pub const fn attachment_ttl_seconds(&self) -> u64 {
+        self.attachment_ttl.as_secs()
+    }
+
+    pub const fn attachment_ttl(&self) -> std::time::Duration {
+        self.attachment_ttl
+    }
+
+    pub const fn mobile_auth_config(&self) -> MobileAuthConfig {
+        self.mobile_auth
+    }
+
+    pub const fn pg_max_connections(&self) -> u32 {
+        self.pg_max_connections
+    }
+
+    pub const fn pg_acquire_timeout_ms(&self) -> u64 {
+        self.pg_acquire_timeout_ms
+    }
+
+    pub fn invitation_email_mode(&self) -> &str {
+        &self.invitation_email_mode
+    }
+
+    pub const fn invitation_code_ttl(&self) -> time::Duration {
+        self.invitation_code_ttl
+    }
+
+    pub const fn invitation_activation_ttl(&self) -> time::Duration {
+        self.invitation_activation_ttl
+    }
+
+    pub fn source_ip_resolver(&self) -> SourceIpResolver {
+        self.source_ip_resolver.clone()
+    }
+
+    pub fn trusted_proxy_cidrs(&self) -> &[IpCidr] {
+        self.source_ip_resolver.cidrs()
+    }
+
+    pub fn invitation_smtp_config(&self) -> crate::invitation_email::SmtpEmailConfig {
+        crate::invitation_email::SmtpEmailConfig {
+            address: self.invitation_smtp_address.clone(),
+            username: self.invitation_smtp_username.clone(),
+            password: self.invitation_smtp_password.clone(),
+            from: self.invitation_smtp_from.clone(),
+            tls_mode: self.invitation_smtp_tls.clone(),
+            timeout: std::time::Duration::from_millis(self.invitation_smtp_timeout_ms),
+        }
+    }
+
     #[cfg(test)]
     fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
         let path = Path::new("<inline>");
@@ -244,8 +512,52 @@ fn default_preview_timeout_ms() -> u64 {
     90_000
 }
 
-fn default_max_preview_bytes() -> usize {
+fn default_max_preview_bytes() -> u64 {
     50 * 1024 * 1024
+}
+
+fn default_max_attachment_bytes() -> u64 {
+    20 * 1024 * 1024
+}
+
+fn default_attachment_ttl_seconds() -> u64 {
+    7 * 24 * 60 * 60
+}
+
+fn default_mobile_access_ttl_seconds() -> u64 {
+    MobileAuthConfig::default().access_ttl.as_secs()
+}
+
+fn default_mobile_refresh_ttl_seconds() -> u64 {
+    MobileAuthConfig::default().refresh_ttl.as_secs()
+}
+
+fn default_mobile_refresh_reuse_grace_seconds() -> u64 {
+    MobileAuthConfig::default().refresh_reuse_grace.as_secs()
+}
+
+fn default_pg_max_connections() -> u64 {
+    25
+}
+
+fn default_pg_acquire_timeout_ms() -> u64 {
+    30_000
+}
+
+fn default_invitation_email_mode() -> String {
+    "disabled".to_owned()
+}
+
+fn default_invitation_ttl_seconds() -> u64 {
+    15 * 60
+}
+
+fn default_invitation_smtp_tls() -> String {
+    "starttls".to_owned()
+}
+
+fn default_invitation_smtp_timeout_ms() -> u64 {
+    15_000
 }
 
 fn strict_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -269,6 +581,58 @@ where
     deserializer.deserialize_any(StrictBoolVisitor)
 }
 
+fn strict_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct StrictU64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for StrictU64Visitor {
+        type Value = u64;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a non-negative integer")
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+            Ok(value)
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            u64::try_from(value).map_err(|_| E::custom("integer must be non-negative"))
+        }
+    }
+
+    deserializer.deserialize_any(StrictU64Visitor)
+}
+
+fn is_bearer_safe_token(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        && reqwest::header::HeaderValue::from_str(&format!("Bearer {value}")).is_ok()
+}
+
+fn positive_duration(seconds: u64) -> Result<std::time::Duration, ()> {
+    if seconds == 0 {
+        return Err(());
+    }
+    non_negative_duration(seconds)
+}
+
+fn non_negative_duration(seconds: u64) -> Result<std::time::Duration, ()> {
+    let duration = std::time::Duration::from_secs(seconds);
+    let signed = time::Duration::try_from(duration).map_err(|_| ())?;
+    time::OffsetDateTime::now_utc()
+        .checked_add(signed)
+        .ok_or(())?;
+    Ok(duration)
+}
+
 fn required(value: String, name: &'static str) -> Result<String, ConfigError> {
     if value.is_empty() {
         Err(ConfigError::MissingValue(name))
@@ -281,6 +645,12 @@ fn required(value: String, name: &'static str) -> Result<String, ConfigError> {
 pub enum ConfigError {
     #[error("bootstrap owner email and password must be configured together")]
     OwnerConfigIncomplete,
+    #[error("bootstrap_token must be non-empty and contain no whitespace or control characters")]
+    InvalidBootstrapToken,
+    #[error(
+        "server_url must be an absolute http:// or https:// URL with a host and without userinfo, query, or fragment"
+    )]
+    InvalidServerUrl,
     #[error("attachments_mode must be off, read, or readwrite")]
     InvalidAttachmentsMode,
     #[error("{0} must be set and non-empty")]
@@ -297,9 +667,27 @@ pub enum ConfigError {
     #[error("run_migrations = true requires api_enabled = true")]
     MigrationRequiresApi,
     #[error(
-        "preview Worker requires an absolute HTTP(S) URL without credentials/query/fragment, a non-empty token, and positive timeout/size limits"
+        "preview Worker requires an absolute HTTP URL without credentials/query/fragment, a non-whitespace header-safe token, and positive timeout/size limits"
     )]
     InvalidPreviewWorker,
+    #[error(
+        "max_attachment_bytes and attachment_ttl_seconds must be > 0 and within supported range"
+    )]
+    InvalidAttachmentLimits,
+    #[error(
+        "mobile_access_ttl_seconds and mobile_refresh_ttl_seconds must be > 0, mobile_refresh_reuse_grace_seconds must be >= 0, and all must be within supported range"
+    )]
+    InvalidMobileAuthTtl,
+    #[error("pg_max_connections must be in 1..=1000 and pg_acquire_timeout_ms must be > 0")]
+    InvalidPgPool,
+    #[error(
+        "invalid invitation email/SMTP configuration: invitation_email_mode must be disabled or smtp, TTLs and SMTP timeout must be > 0, and SMTP mode requires valid address/from/TLS and paired credentials"
+    )]
+    InvalidInvitationEmail,
+    #[error(
+        "trusted_proxy_cidrs must be an array of valid CIDR strings (IPv4/prefix 0..=32 or IPv6/prefix 0..=128, e.g. \"127.0.0.1/32\" or \"10.0.0.0/8\")"
+    )]
+    InvalidTrustedProxy,
     #[error("failed to load TOML configuration from {path}")]
     Load {
         path: std::path::PathBuf,
@@ -337,6 +725,8 @@ database_url = "postgres://user:password@localhost:5432/dsh_connect"
             Some("dsh-connect-attachments")
         );
         assert_eq!(config.owner_name(), "Owner");
+        assert!(config.trusted_proxy_cidrs().is_empty());
+        assert!(config.source_ip_resolver().cidrs().is_empty());
         let debug = format!("{config:?}");
         assert!(!debug.contains("test-secret"));
         assert!(!debug.contains("password"));
@@ -469,5 +859,344 @@ database_url = "sqlite://./data/server.db"
             AppConfig::from_toml_str(&zero_timeout),
             Err(ConfigError::InvalidPreviewWorker)
         ));
+    }
+
+    #[test]
+    fn invitation_email_config_defaults_and_strict_validation() {
+        let defaults = AppConfig::from_toml_str(base_config()).expect("defaults");
+        assert_eq!(defaults.invitation_email_mode(), "disabled");
+        assert_eq!(defaults.invitation_code_ttl(), time::Duration::minutes(15));
+        assert_eq!(
+            defaults.invitation_activation_ttl(),
+            time::Duration::minutes(15)
+        );
+        assert_eq!(defaults.invitation_smtp_config().tls_mode, "starttls");
+        assert_eq!(
+            defaults.invitation_smtp_config().timeout.as_millis(),
+            15_000
+        );
+
+        let valid_smtp = format!(
+            "{}\ninvitation_email_mode = \"smtp\"\ninvitation_smtp_address = \"127.0.0.1:2525\"\ninvitation_smtp_from = \"invites@example.com\"\ninvitation_smtp_tls = \"off\"\ninvitation_smtp_username = \"smtp-user\"\ninvitation_smtp_password = \"smtp-super-secret-pw\"\ninvitation_code_ttl_seconds = 600\ninvitation_activation_ttl_seconds = 1200\n",
+            base_config()
+        );
+        let config = AppConfig::from_toml_str(&valid_smtp).expect("valid smtp config");
+        assert_eq!(config.invitation_email_mode(), "smtp");
+        assert_eq!(config.invitation_code_ttl(), time::Duration::seconds(600));
+        assert_eq!(
+            config.invitation_activation_ttl(),
+            time::Duration::seconds(1200)
+        );
+        let debug = format!("{config:?}");
+        let smtp = config.invitation_smtp_config();
+        let smtp_debug = format!("{smtp:?}");
+        assert!(!debug.contains("smtp-super-secret-pw"));
+        assert!(!smtp_debug.contains("smtp-super-secret-pw"));
+
+        let invalid_cases = [
+            "invitation_email_mode = \"custom\"",
+            "invitation_email_mode = \"SMTP\"",
+            "invitation_code_ttl_seconds = 0",
+            "invitation_activation_ttl_seconds = 0",
+            "invitation_smtp_timeout_ms = 0",
+            "invitation_smtp_tls = \"tls\"",
+            "invitation_smtp_tls = \"STARTTLS\"",
+            "invitation_email_mode = \"smtp\"",
+            "invitation_email_mode = \"smtp\"\ninvitation_smtp_address = \"localhost\"",
+            "invitation_email_mode = \"smtp\"\ninvitation_smtp_address = \"127.0.0.1:2525\"\ninvitation_smtp_from = \"Invites <invites@example.com>\"",
+            "invitation_email_mode = \"smtp\"\ninvitation_smtp_address = \"127.0.0.1:2525\"\ninvitation_smtp_from = \"invites@example.com\"\ninvitation_smtp_username = \"u\"",
+            "invitation_smtp_username = \"u\"",
+            "invitation_smtp_password = \"p\"",
+            "invitation_code_ttl_seconds = \"900\"",
+            "invitation_ttl = 900",
+        ];
+        for case in invalid_cases {
+            let toml = format!("{}\n{case}", base_config());
+            assert!(
+                AppConfig::from_toml_str(&toml).is_err(),
+                "expected rejection for {case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_proxy_cidrs_strict_toml_validation() {
+        let valid = format!(
+            "{}\ntrusted_proxy_cidrs = [\"127.0.0.1/32\", \"10.0.0.0/8\", \"2001:db8::/32\"]",
+            base_config()
+        );
+        let config = AppConfig::from_toml_str(&valid).expect("valid proxy cidrs");
+        assert_eq!(config.trusted_proxy_cidrs().len(), 3);
+        assert_eq!(
+            config.source_ip_resolver().resolve(
+                "127.0.0.1".parse::<std::net::IpAddr>().expect("ip"),
+                &["203.0.113.5"]
+            ),
+            "203.0.113.5".parse::<std::net::IpAddr>().expect("ip")
+        );
+
+        for case in [
+            "trusted_proxy_cidrs = \"127.0.0.1/32\"",
+            "trusted_proxy_cidrs = [127]",
+            "trusted_proxy_cidrs = [\"127.0.0.1\"]",
+            "trusted_proxy_cidrs = [\"10.0.0.0/33\"]",
+            "trusted_proxy_cidrs = [\"2001:db8::/129\"]",
+            "trusted_proxy_cidrs = [\"10.0.0.0/8 \" ]",
+            "trusted_proxy_cidrs = [\"10.0.0.0/+8\"]",
+            "trusted_proxy_cidrs = [\"\"]",
+            "trusted_proxy_cidrs = [] \ntrusted_proxy = \"x\"",
+        ] {
+            let toml = format!("{}\n{case}", base_config());
+            assert!(
+                AppConfig::from_toml_str(&toml).is_err(),
+                "expected rejection for {case:?}"
+            );
+        }
+        let wrong_error = AppConfig::from_toml_str(&format!(
+            "{}\ntrusted_proxy_cidrs = [\"bad/24\"]",
+            base_config()
+        ))
+        .expect_err("bad cidr must fail");
+        assert!(matches!(wrong_error, ConfigError::InvalidTrustedProxy));
+    }
+
+    #[test]
+    fn hardened_defaults_match_go_and_application_defaults() {
+        let config = AppConfig::from_toml_str(base_config()).expect("defaults");
+        assert_eq!(config.max_attachment_bytes(), 20 * 1024 * 1024);
+        assert_eq!(config.attachment_ttl_seconds(), 604_800);
+        assert_eq!(
+            config.attachment_ttl(),
+            std::time::Duration::from_secs(604_800)
+        );
+        let mobile_auth_default = dsh_connect_app::MobileAuthConfig::default();
+        let mobile_auth = config.mobile_auth_config();
+        assert_eq!(mobile_auth.access_ttl, mobile_auth_default.access_ttl);
+        assert_eq!(mobile_auth.refresh_ttl, mobile_auth_default.refresh_ttl);
+        assert_eq!(
+            mobile_auth.refresh_reuse_grace,
+            mobile_auth_default.refresh_reuse_grace
+        );
+        assert_eq!(config.mobile_auth_config().access_ttl.as_secs(), 900);
+        assert_eq!(
+            config.mobile_auth_config().refresh_ttl.as_secs(),
+            30 * 24 * 60 * 60
+        );
+        assert_eq!(
+            config.mobile_auth_config().refresh_reuse_grace.as_secs(),
+            24 * 60 * 60
+        );
+        assert_eq!(config.pg_max_connections(), 25);
+        assert_eq!(config.pg_acquire_timeout_ms(), 30_000);
+    }
+
+    #[test]
+    fn admin_origin_defaults_to_empty_and_preserves_configured_string() {
+        let defaults = AppConfig::from_toml_str(base_config()).expect("defaults");
+        assert_eq!(defaults.admin_origin(), "");
+
+        let configured = format!(
+            "{}\nadmin_origin = \" https://admin.example.com , HTTPS://Ops.Example.com \"\n",
+            base_config()
+        );
+        let config = AppConfig::from_toml_str(&configured).expect("admin_origin");
+        assert_eq!(
+            config.admin_origin(),
+            " https://admin.example.com , HTTPS://Ops.Example.com "
+        );
+
+        let whitespace_only = format!("{}\nadmin_origin = \"  \"\n", base_config());
+        let config = AppConfig::from_toml_str(&whitespace_only).expect("whitespace admin_origin");
+        assert_eq!(config.admin_origin(), "  ");
+
+        let unknown_plural = format!("{}\nadmin_origins = \"https://a.example\"\n", base_config());
+        assert!(AppConfig::from_toml_str(&unknown_plural).is_err());
+    }
+
+    #[test]
+    fn numeric_limits_reject_coercion_and_non_positive_values() {
+        for field in [
+            "preview_timeout_ms",
+            "max_preview_bytes",
+            "max_attachment_bytes",
+            "attachment_ttl_seconds",
+            "mobile_access_ttl_seconds",
+            "mobile_refresh_ttl_seconds",
+            "mobile_refresh_reuse_grace_seconds",
+            "pg_max_connections",
+            "pg_acquire_timeout_ms",
+        ] {
+            for value in ["\"1000\"", "1.5", "1000.0", "true", "false", "-1", "[]"] {
+                let toml = format!("{}\n{field} = {value}", base_config());
+                assert!(
+                    AppConfig::from_toml_str(&toml).is_err(),
+                    "expected {field} = {value} to be rejected"
+                );
+            }
+        }
+
+        for case in [
+            "preview_timeout_ms = 0",
+            "max_preview_bytes = 0",
+            "max_attachment_bytes = 0",
+            "attachment_ttl_seconds = 0",
+            "mobile_access_ttl_seconds = 0",
+            "mobile_refresh_ttl_seconds = 0",
+            "pg_max_connections = 0",
+            "pg_max_connections = 1001",
+            "pg_acquire_timeout_ms = 0",
+        ] {
+            let toml = format!("{}\n{case}", base_config());
+            assert!(
+                AppConfig::from_toml_str(&toml).is_err(),
+                "expected rejection for {case}"
+            );
+        }
+
+        let valid = format!(
+            "{}\nmax_attachment_bytes = 4096\nattachment_ttl_seconds = 60\nmobile_access_ttl_seconds = 120\nmobile_refresh_ttl_seconds = 3600\nmobile_refresh_reuse_grace_seconds = 0\npg_max_connections = 1000\npg_acquire_timeout_ms = 5000\npreview_timeout_ms = 1000\nmax_preview_bytes = 1024",
+            base_config()
+        );
+        let config = AppConfig::from_toml_str(&valid).expect("custom positive limits");
+        assert_eq!(config.max_attachment_bytes(), 4096);
+        assert_eq!(config.attachment_ttl_seconds(), 60);
+        assert_eq!(config.mobile_auth_config().access_ttl.as_secs(), 120);
+        assert_eq!(config.mobile_auth_config().refresh_ttl.as_secs(), 3600);
+        assert_eq!(
+            config.mobile_auth_config().refresh_reuse_grace,
+            std::time::Duration::ZERO
+        );
+        assert_eq!(config.pg_max_connections(), 1000);
+        assert_eq!(config.pg_acquire_timeout_ms(), 5000);
+        assert_eq!(config.preview_timeout_ms(), 1000);
+        assert_eq!(config.max_preview_bytes(), 1024);
+    }
+
+    #[test]
+    fn bearer_tokens_reject_whitespace_and_control_characters() {
+        for bad_token in [
+            "\" secret\"",
+            "\"secret \"",
+            "\"se cret\"",
+            "\"se\\tcret\"",
+            "\"se\\ncret\"",
+            "\"se\\rcret\"",
+            "\"se\\u0000cret\"",
+            "\"secret\\u00A0value\"",
+        ] {
+            let toml = format!(
+                "{}\n",
+                base_config().replace(
+                    "bootstrap_token = \"test-secret\"",
+                    &format!("bootstrap_token = {bad_token}")
+                )
+            );
+            assert!(
+                matches!(
+                    AppConfig::from_toml_str(&toml),
+                    Err(ConfigError::InvalidBootstrapToken)
+                ),
+                "expected bootstrap_token {bad_token} to be rejected"
+            );
+
+            let preview_toml = format!(
+                "{}\npreview_worker_url = \"http://127.0.0.1:8788\"\npreview_worker_token = {bad_token}",
+                base_config()
+            );
+            assert!(
+                matches!(
+                    AppConfig::from_toml_str(&preview_toml),
+                    Err(ConfigError::InvalidPreviewWorker)
+                ),
+                "expected preview_worker_token {bad_token} to be rejected"
+            );
+        }
+
+        let orphan_token = format!("{}\npreview_worker_token = \"bad token\"", base_config());
+        assert!(matches!(
+            AppConfig::from_toml_str(&orphan_token),
+            Err(ConfigError::InvalidPreviewWorker)
+        ));
+
+        let valid = format!(
+            "{}\npreview_worker_url = \"http://127.0.0.1:8788\"\npreview_worker_token = \"preview_~!token-123\"",
+            base_config()
+        );
+        let config = AppConfig::from_toml_str(&valid).expect("header-safe tokens");
+        assert_eq!(config.preview_worker_url(), Some("http://127.0.0.1:8788"));
+    }
+
+    #[test]
+    fn server_url_requires_http_https_host_and_no_credentials_query_or_fragment() {
+        for url in [
+            "https://connect.example.com",
+            "http://127.0.0.1:8787",
+            "https://connect.example.com/nested/base",
+        ] {
+            let toml = format!("{}\nserver_url = \"{url}\"", base_config());
+            let config = AppConfig::from_toml_str(&toml).expect("valid server_url");
+            assert_eq!(config.server_url(), url);
+        }
+
+        for url in [
+            "ftp://connect.example.com",
+            "ws://connect.example.com",
+            "wss://connect.example.com",
+            "connect.example.com",
+            "/relative/path",
+            "http://",
+            "http://user:pass@connect.example.com",
+            "http://user@connect.example.com",
+            "https://connect.example.com?tenant=a",
+            "https://connect.example.com#section",
+            "not a url",
+            "https://connect.example.com:99999",
+            "file:///tmp/server",
+        ] {
+            let toml = format!("{}\nserver_url = \"{url}\"", base_config());
+            assert!(
+                matches!(
+                    AppConfig::from_toml_str(&toml),
+                    Err(ConfigError::InvalidServerUrl)
+                ),
+                "expected server_url {url:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_worker_url_requires_plain_http_for_main_server() {
+        let https = format!(
+            "{}\npreview_worker_url = \"https://127.0.0.1:8788\"\npreview_worker_token = \"preview-secret\"",
+            base_config()
+        );
+        assert!(matches!(
+            AppConfig::from_toml_str(&https),
+            Err(ConfigError::InvalidPreviewWorker)
+        ));
+
+        let http = format!(
+            "{}\npreview_worker_url = \"http://127.0.0.1:8788/\"",
+            base_config()
+        ) + "\npreview_worker_token = \"preview-secret\"";
+        assert!(AppConfig::from_toml_str(&http).is_ok());
+    }
+
+    #[test]
+    fn debug_never_leaks_configured_tokens_or_passwords() {
+        let toml = format!(
+            "{}\nowner_email = \"owner@example.com\"\nowner_password = \"owner-super-secret\"\npreview_worker_url = \"http://127.0.0.1:8788\"\npreview_worker_token = \"worker-super-secret\"",
+            base_config().replace("test-secret", "bootstrap-super-secret")
+        );
+        let config = AppConfig::from_toml_str(&toml).expect("valid config with secrets");
+        let debug = format!("{config:?}");
+        for secret in [
+            "bootstrap-super-secret",
+            "owner-super-secret",
+            "worker-super-secret",
+            "password",
+        ] {
+            assert!(!debug.contains(secret), "Debug leaked {secret}: {debug}");
+        }
     }
 }

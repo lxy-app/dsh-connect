@@ -68,6 +68,27 @@ const binary = configuredServerBinary
 if (serverUsesTomlConfig && (!configuredServerBinary || databaseDialect !== 'postgres')) {
   throw new Error('DSH_CONNECT_E2E_SERVER_TOML=1 requires a prebuilt Server binary and PostgreSQL');
 }
+const skipRetiredExpertOption = process.env.DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT ?? '';
+if (skipRetiredExpertOption !== '' && skipRetiredExpertOption !== '1') {
+  throw new Error('DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT must be unset or 1');
+}
+const skipRetiredExpert = skipRetiredExpertOption === '1';
+if (skipRetiredExpert && !serverUsesTomlConfig) {
+  throw new Error('DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1 is only allowed in Rust TOML mode (DSH_CONNECT_E2E_SERVER_TOML=1)');
+}
+// The retired endpoints exercised below come from the 5 excluded interfaces in
+// server-rs/TODO.md ("用户明确排除的 5 个退役 Expert 接口"): Rust registers neither
+// business handlers nor tombstone routes, whereas Go keeps method_not_supported tombstones.
+const retiredExpertExclusions = [
+  'GET /v1/mobile/devices/{deviceId}/experts',
+  'POST /v1/mobile/sessions/{sessionId}/expert/prompt',
+] as const;
+if (skipRetiredExpert) {
+  console.log([
+    'Skipping retired Expert E2E assertions excluded by server-rs/TODO.md (DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1):',
+    ...retiredExpertExclusions.map((item) => `  - ${item}`),
+  ].join('\n'));
+}
 const serverConfigPath = join(temp, 'server.toml');
 let server: ChildProcess | null = null;
 let runtime: ConnectorRuntime | null = null;
@@ -318,16 +339,18 @@ async function main(): Promise<void> {
 
     // Retired legacy Expert calls never fall back to ordinary session.prompt.
     const priorOrdinaryPrompts = host.promptCalls;
-    await assert.rejects(mobileRequest(`/v1/mobile/devices/${deviceId}/experts?workspaceId=ws-1`, phone.accessToken),
-      /method_not_supported/);
-    const retiredBody = {
-      requestId: `mobile-expert-retired-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1',
-      expertSelection: { expertId: 'old-expert', version: '1', sha256: 'a'.repeat(64) }, text: 'do not send',
-    };
-    const retiredURL = `/v1/mobile/sessions/${existingSessionId}/expert/prompt`;
-    await assert.rejects(mobileRequest(retiredURL, phone.accessToken, { method: 'POST', body: retiredBody }),
-      /method_not_supported/);
-    assert.equal(host.promptCalls, priorOrdinaryPrompts, 'retired Expert cannot issue ordinary prompt');
+    if (!skipRetiredExpert) {
+      await assert.rejects(mobileRequest(`/v1/mobile/devices/${deviceId}/experts?workspaceId=ws-1`, phone.accessToken),
+        /method_not_supported/);
+      const retiredBody = {
+        requestId: `mobile-expert-retired-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1',
+        expertSelection: { expertId: 'old-expert', version: '1', sha256: 'a'.repeat(64) }, text: 'do not send',
+      };
+      const retiredURL = `/v1/mobile/sessions/${existingSessionId}/expert/prompt`;
+      await assert.rejects(mobileRequest(retiredURL, phone.accessToken, { method: 'POST', body: retiredBody }),
+        /method_not_supported/);
+      assert.equal(host.promptCalls, priorOrdinaryPrompts, 'retired Expert cannot issue ordinary prompt');
+    }
 
     // Mobile selects a local AI-created expert by exact name/revision; the
     // Connector builds the command and Host admission still sees the raw token.
@@ -625,6 +648,9 @@ async function main(): Promise<void> {
       phone.accessToken,
     );
     await mobileEvents.open();
+    // WS upgrade only acknowledges HTTP 101; wait for follow.result so Host follow
+    // and snapshot baseline exist before model.select emits live events.
+    await mobileEvents.waitFor((message) => message.type === 'follow.result');
 
     const modelUrl = `/v1/mobile/sessions/${existingSessionId}/model?deviceId=${deviceId}&workspaceId=ws-1`;
     const initialCatalog = await mobileRequest<ModelCatalogResponse>(modelUrl, phone.accessToken);
@@ -1000,7 +1026,7 @@ async function main(): Promise<void> {
         'mobile model catalog + Session-only selection + model/selection event',
         'mobile generated expert directory + exact-revision prompt + replay and changed-revision rejection',
         'device token reconnect',
-        'retired mobile Expert list and dedicated prompt reject without ordinary prompt fallback',
+        ...(skipRetiredExpert ? [] : ['retired mobile Expert list and dedicated prompt reject without ordinary prompt fallback']),
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
@@ -1014,6 +1040,7 @@ async function main(): Promise<void> {
         'present attachment → Host bytes → upload → mobile download + attachment.ready',
         'offline fast failure',
       ],
+      skippedRetiredExpert: skipRetiredExpert ? retiredExpertExclusions : [],
       host: 'controlled Host simulation; real DSH smoke test remains separate',
     }, null, 2));
   } catch (error) {

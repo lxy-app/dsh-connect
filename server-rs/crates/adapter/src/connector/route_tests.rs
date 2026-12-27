@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use dsh_connect_app::{
     AdminDevice, DeviceIdentity, DeviceStore, DeviceStoreError, device_token_hash,
 };
-use dsh_connect_domain::DeviceId;
+use dsh_connect_domain::{DeviceId, UserId};
 use futures_util::{SinkExt, StreamExt};
 use time::OffsetDateTime;
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinHandle};
@@ -302,6 +302,15 @@ impl DeviceStore for MemoryDeviceStore {
         Ok(records.len() != before)
     }
 
+    async fn revoke_for_owner(
+        &self,
+        _: &DeviceId,
+        _: &UserId,
+        _: OffsetDateTime,
+    ) -> Result<bool, DeviceStoreError> {
+        Ok(false)
+    }
+
     async fn list(&self) -> Result<Vec<AdminDevice>, DeviceStoreError> {
         Ok(Vec::new())
     }
@@ -309,6 +318,16 @@ impl DeviceStore for MemoryDeviceStore {
     async fn rename(
         &self,
         _: &DeviceId,
+        _: &str,
+        _: OffsetDateTime,
+    ) -> Result<Option<AdminDevice>, DeviceStoreError> {
+        Ok(None)
+    }
+
+    async fn rename_for_owner(
+        &self,
+        _: &DeviceId,
+        _: &UserId,
         _: &str,
         _: OffsetDateTime,
     ) -> Result<Option<AdminDevice>, DeviceStoreError> {

@@ -10,10 +10,25 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 
+#[cfg(unix)]
+#[allow(dead_code)] // Shared by `durable_recovery`, `go_differential` and other test targets.
+pub mod durable_recovery;
+
 static NEXT_DATABASE: AtomicU64 = AtomicU64::new(1);
 
 pub fn configured_postgres() -> Option<PgConnectOptions> {
     let url = match env::var("DSH_CONNECT_TEST_DATABASE_URL") {
+        Ok(url) if url.trim().is_empty() => {
+            if env::var("DSH_CONNECT_REQUIRE_PG").as_deref() == Ok("1") {
+                panic!(
+                    "DSH_CONNECT_TEST_DATABASE_URL must not be empty when DSH_CONNECT_REQUIRE_PG=1"
+                );
+            }
+            eprintln!(
+                "PostgreSQL 18 integration test skipped; DSH_CONNECT_TEST_DATABASE_URL is empty"
+            );
+            return None;
+        }
         Ok(url) => url,
         Err(error) if env::var("DSH_CONNECT_REQUIRE_PG").as_deref() == Ok("1") => {
             panic!(

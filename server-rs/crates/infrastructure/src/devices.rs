@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use dsh_connect_app::{AdminDevice, DeviceIdentity, DeviceStore, DeviceStoreError, Workspace};
-use dsh_connect_domain::{DeviceId, WorkspaceId};
+use dsh_connect_domain::{DeviceId, UserId, WorkspaceId};
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
@@ -136,6 +136,26 @@ impl DeviceStore for PgDeviceStore {
         Ok(result.rows_affected() == 1)
     }
 
+    async fn revoke_for_owner(
+        &self,
+        device_id: &DeviceId,
+        owner_user_id: &UserId,
+        now: OffsetDateTime,
+    ) -> Result<bool, DeviceStoreError> {
+        let result = sqlx::query(
+            "UPDATE devices SET status = 'revoked', device_token_hash = '',
+             pairing_token_hash = '', pairing_expires_at = NULL, updated_at = $3
+             WHERE id = $1 AND owner_user_id = $2",
+        )
+        .bind(device_id.as_str())
+        .bind(owner_user_id.as_str())
+        .bind(now)
+        .execute(self.database.pool())
+        .await
+        .map_err(DeviceStoreError::storage)?;
+        Ok(result.rows_affected() == 1)
+    }
+
     async fn list(&self) -> Result<Vec<AdminDevice>, DeviceStoreError> {
         let rows = sqlx::query(
             "SELECT id, device_name, fingerprint, connector_version, owner_user_id, status,
@@ -162,6 +182,30 @@ impl DeviceStore for PgDeviceStore {
                        last_seen_at",
         )
         .bind(device_id.as_str())
+        .bind(device_name)
+        .bind(now)
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(DeviceStoreError::storage)?;
+        row.map(admin_device).transpose()
+    }
+
+    async fn rename_for_owner(
+        &self,
+        device_id: &DeviceId,
+        owner_user_id: &UserId,
+        device_name: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<AdminDevice>, DeviceStoreError> {
+        let row = sqlx::query(
+            "UPDATE devices SET device_name = $3, updated_at = $4
+             WHERE id = $1 AND owner_user_id = $2
+             RETURNING id, device_name, fingerprint, connector_version, owner_user_id, status,
+                       workspaces::text, scopes::text, device_token_hash, created_at, updated_at,
+                       last_seen_at",
+        )
+        .bind(device_id.as_str())
+        .bind(owner_user_id.as_str())
         .bind(device_name)
         .bind(now)
         .fetch_optional(self.database.pool())

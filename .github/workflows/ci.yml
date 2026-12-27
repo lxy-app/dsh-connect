@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, develop, v0.4]
   push:
-    branches: [main]
+    branches: [main, develop, v0.4]
   workflow_dispatch:
 
 permissions:
@@ -69,6 +69,8 @@ jobs:
               - 'server/cmd/preview-worker/**'
               - 'server/internal/preview/**'
               - 'protocol/**'
+              - 'Dockerfile'
+              - '.dockerignore'
             connector:
               - 'connector/dsh-plugin/**'
               - 'protocol/**'
@@ -77,6 +79,8 @@ jobs:
               - 'server-rs/**'
               - 'connector/dsh-plugin/**'
               - 'protocol/**'
+              - 'Dockerfile'
+              - '.dockerignore'
             admin:
               - 'apps/admin/**'
               - 'protocol/**'
@@ -287,6 +291,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      DSH_CONNECT_REQUIRE_PG: '1'
       DSH_CONNECT_E2E_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/dsh_connect_e2e?sslmode=disable
       GOCACHE: /home/runner/.cache/go-build
       GOMODCACHE: /home/runner/go/pkg/mod
@@ -329,6 +334,30 @@ jobs:
           DSH_CONNECT_TEST_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 test --manifest-path server-rs/Cargo.toml -p dsh-connect-infrastructure --test go_differential -- --nocapture
+
+      - name: Run CLI process E2E against Go/Rust Server and PostgreSQL 18
+        env:
+          REQUIRE_DIFFERENTIAL: '1'
+          DSH_CONNECT_REQUIRE_DIFFERENTIAL: '1'
+          DSH_CONNECT_REQUIRE_PG: '1'
+          DSH_CONNECT_GO_SERVER_BINARY: ${{ runner.temp }}/dsh-connect-go
+          DSH_CONNECT_RUST_SERVER_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect-server
+          DSH_CONNECT_CLI_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect
+          DSH_CONNECT_TEST_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-cli
+          CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 test --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-infrastructure --test cli_server -- --nocapture
+
+      - name: Run Rust cross-component E2E (active surface)
+        env:
+          DSH_CONNECT_TEST_DATABASE_DIALECT: 'postgres'
+          DSH_CONNECT_E2E_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/dsh_connect_e2e_rust?sslmode=disable
+          DSH_CONNECT_E2E_SERVER_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect-server
+          DSH_CONNECT_E2E_SERVER_TOML: '1'
+          DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT: '1'
+        run: |
+          PGPASSWORD=dsh psql -h 127.0.0.1 -p 5432 -U dsh -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE dsh_connect_e2e_rust"
+          npm --prefix connector/dsh-plugin run test:e2e
 
   admin:
     name: Admin
@@ -452,12 +481,27 @@ jobs:
   docker:
     name: Docker Smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     needs: changes
     if: ${{ needs.changes.outputs.full == 'true' || needs.changes.outputs.docker == 'true' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate Compose configurations
+        run: |
+          set -euo pipefail
+          if [[ -e .env || -L .env ]]; then
+            echo 'Unexpected .env in CI workspace; refusing to overwrite it.' >&2
+            exit 1
+          fi
+          empty_env="$(mktemp)"
+          trap 'rm -f "$empty_env" .env' EXIT
+          : > .env
+          for compose_file in docker-compose.server.yml docker-compose.server-rs.yml; do
+            docker compose --env-file "$empty_env" -f "$compose_file" config -q
+            docker compose --env-file "$empty_env" -f "$compose_file" --profile office-preview config -q
+          done
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -474,6 +518,14 @@ jobs:
           docker build --target preview-worker --platform "$PLATFORM" -t "$image" .
           IMAGE="$image" PREVIEW_SMOKE_CONTAINER=dsh-connect-preview-worker-ci \
             bash scripts/ci/preview-worker-smoke.sh
+        env:
+          PLATFORM: linux/amd64
+          BUILDPLATFORM: linux/amd64
+
+      # Runs after the step above so Compose can reuse the already-built
+      # LibreOffice preview-worker image instead of building it a second time.
+      - name: Smoke test the Compose stack and graceful shutdown
+        run: bash scripts/ci/compose-smoke.sh
         env:
           PLATFORM: linux/amd64
           BUILDPLATFORM: linux/amd64

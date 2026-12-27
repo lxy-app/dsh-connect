@@ -948,6 +948,15 @@ mod tests {
             unimplemented!()
         }
 
+        async fn revoke_for_owner(
+            &self,
+            _: &DeviceId,
+            _: &UserId,
+            _: OffsetDateTime,
+        ) -> Result<bool, DeviceStoreError> {
+            unimplemented!()
+        }
+
         async fn list(&self) -> Result<Vec<AdminDevice>, DeviceStoreError> {
             Ok(self.devices.clone())
         }
@@ -955,6 +964,16 @@ mod tests {
         async fn rename(
             &self,
             _: &DeviceId,
+            _: &str,
+            _: OffsetDateTime,
+        ) -> Result<Option<AdminDevice>, DeviceStoreError> {
+            unimplemented!()
+        }
+
+        async fn rename_for_owner(
+            &self,
+            _: &DeviceId,
+            _: &UserId,
             _: &str,
             _: OffsetDateTime,
         ) -> Result<Option<AdminDevice>, DeviceStoreError> {

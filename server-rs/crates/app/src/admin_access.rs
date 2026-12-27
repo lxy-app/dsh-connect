@@ -36,6 +36,23 @@ pub struct AccessPreviewWorkspace {
     pub scopes: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessibleDesktopWorkspace {
+    pub id: String,
+    pub name: String,
+    pub scopes: Vec<String>,
+}
+
+/// Effective owner/policy access intersected with current desktop grants and,
+/// optionally, visibility. Keeps the full `AdminDevice` for personal device
+/// views; `scopes` is the canonical-ordered union of workspace scopes.
+#[derive(Debug, Clone)]
+pub struct AccessibleDesktop {
+    pub device: AdminDevice,
+    pub workspaces: Vec<AccessibleDesktopWorkspace>,
+    pub scopes: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpertReleaseStatus {
     Submitted,
@@ -134,14 +151,74 @@ impl AdminAccessService {
         if !self.store.user_exists(user_id).await? {
             return Err(AdminAccessError::UserNotFound);
         }
+        let (policy_ids, accessible) = self.accessible_core(user_id, true).await?;
+        let desktops = accessible
+            .into_iter()
+            .map(|desktop| {
+                let online = self
+                    .transports
+                    .transport_for(&desktop.device.device_id)
+                    .is_some();
+                AccessPreviewDesktop {
+                    device_id: desktop.device.device_id.as_str().to_owned(),
+                    device_name: desktop.device.device_name,
+                    online,
+                    workspaces: desktop
+                        .workspaces
+                        .into_iter()
+                        .map(|workspace| AccessPreviewWorkspace {
+                            id: workspace.id,
+                            name: workspace.name,
+                            scopes: workspace.scopes,
+                        })
+                        .collect(),
+                    scopes: desktop.scopes,
+                }
+            })
+            .collect();
+
+        Ok(AccessPreview {
+            user_id: user_id.as_str().to_owned(),
+            policy_ids,
+            desktops,
+        })
+    }
+
+    /// Owner/enabled policy access union intersected with current desktop
+    /// grants, mirroring Go `mobileUserDesktopsWithVisibility`. When
+    /// `apply_visibility` is false, hidden workspaces remain accessible so
+    /// visibility preferences can be listed or restored. Does not check
+    /// `user_exists` or Hub `online`; callers listing personal devices must
+    /// still deduplicate against their owned device IDs.
+    pub async fn accessible_desktops(
+        &self,
+        user_id: &UserId,
+        apply_visibility: bool,
+    ) -> Result<Vec<AccessibleDesktop>, AdminAccessError> {
+        let (_, desktops) = self.accessible_core(user_id, apply_visibility).await?;
+        Ok(desktops)
+    }
+
+    /// `(device_id, workspace_id)` pairs explicitly hidden by this user.
+    pub async fn hidden_workspaces(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<(String, String)>, AdminAccessError> {
+        self.store.hidden_workspaces(user_id).await
+    }
+
+    async fn accessible_core(
+        &self,
+        user_id: &UserId,
+        apply_visibility: bool,
+    ) -> Result<(Vec<String>, Vec<AccessibleDesktop>), AdminAccessError> {
         let policies = self.store.enabled_policies().await?;
         let devices = self.store.devices().await?;
-        let hidden: HashSet<(String, String)> = self
-            .store
-            .hidden_workspaces(user_id)
-            .await?
-            .into_iter()
-            .collect();
+        let hidden: HashSet<(String, String)> = if apply_visibility {
+            self.hidden_workspaces(user_id).await?.into_iter().collect()
+        } else {
+            HashSet::new()
+        };
 
         let mut policy_ids = Vec::new();
         let mut allowed: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
@@ -203,7 +280,9 @@ impl AdminAccessService {
                 let Some(allowed_scopes) = allowed_workspaces.get(workspace_id) else {
                     continue;
                 };
-                if hidden.contains(&(device_id.to_owned(), workspace_id.to_owned())) {
+                if apply_visibility
+                    && hidden.contains(&(device_id.to_owned(), workspace_id.to_owned()))
+                {
                     continue;
                 }
                 let effective = order_scopes(
@@ -222,7 +301,7 @@ impl AdminAccessService {
                     }
                 }
                 let name = workspace_summary_name(workspace);
-                workspaces.push(AccessPreviewWorkspace {
+                workspaces.push(AccessibleDesktopWorkspace {
                     id: workspace_id.to_owned(),
                     name,
                     scopes: effective,
@@ -231,21 +310,14 @@ impl AdminAccessService {
             if workspaces.is_empty() {
                 continue;
             }
-            let online = self.transports.transport_for(&device.device_id).is_some();
-            desktops.push(AccessPreviewDesktop {
-                device_id: device_id.to_owned(),
-                device_name: device.device_name.clone(),
-                online,
+            desktops.push(AccessibleDesktop {
+                device: device.clone(),
                 workspaces,
                 scopes: order_scopes(&desktop_scopes),
             });
         }
 
-        Ok(AccessPreview {
-            user_id: user_id.as_str().to_owned(),
-            policy_ids,
-            desktops,
-        })
+        Ok((policy_ids, desktops))
     }
 
     pub async fn expert_submissions(
@@ -696,6 +768,360 @@ mod tests {
             .access_preview(&user_id("usr_missing"))
             .await
             .expect_err("missing user must fail");
+        assert!(matches!(error, AdminAccessError::UserNotFound));
+    }
+
+    #[tokio::test]
+    async fn accessible_desktops_visibility_modes_and_shared_semantics() {
+        let store = FakeAccessStore {
+            users: vec!["usr_1".to_owned()],
+            policies: vec![
+                policy(
+                    "ap_b",
+                    true,
+                    &["usr_1"],
+                    vec![
+                        rule(
+                            "dev_shared",
+                            &["ws_2", "ws_1", "ws_hidden"],
+                            &["cancel", "read", "approve"],
+                        ),
+                        rule(
+                            "dev_policy_narrowed",
+                            &["ws_1"],
+                            &["read", "prompt", "approve"],
+                        ),
+                        rule("dev_hidden_only", &["ws_1"], &["read"]),
+                        rule("dev_ungranted_ws", &["ws_other"], &["read"]),
+                        rule("dev_revoked", &["ws_1"], &["read"]),
+                    ],
+                ),
+                policy(
+                    "ap_a",
+                    true,
+                    &["usr_1"],
+                    vec![rule("dev_shared", &["ws_1"], &["prompt", "custom_scope"])],
+                ),
+                policy(
+                    "ap_disabled",
+                    false,
+                    &["usr_1"],
+                    vec![rule("dev_shared", &["ws_1"], &["speech"])],
+                ),
+                policy(
+                    "ap_other",
+                    true,
+                    &["usr_other"],
+                    vec![rule("dev_unrelated", &["ws_1"], &["read"])],
+                ),
+            ],
+            devices: vec![
+                device(
+                    "dev_shared",
+                    Some("usr_owner"),
+                    "offline",
+                    &[
+                        ("ws_2", "Two"),
+                        ("ws_1", ""),
+                        ("ws_1", "Duplicate Name"),
+                        ("ws_hidden", "Hidden WS"),
+                        ("ws_no_scope", "Not granted"),
+                    ],
+                    &["read", "prompt", "cancel", "custom_scope"],
+                ),
+                device(
+                    "dev_policy_narrowed",
+                    None,
+                    "online",
+                    &[("ws_1", "Narrowed")],
+                    &["read"],
+                ),
+                device(
+                    "dev_hidden_only",
+                    None,
+                    "online",
+                    &[("ws_1", "Only Hidden")],
+                    &["read"],
+                ),
+                device(
+                    "dev_ungranted_ws",
+                    None,
+                    "online",
+                    &[("ws_ungranted", "Ungranted")],
+                    &["read"],
+                ),
+                device(
+                    "dev_owned",
+                    Some("usr_1"),
+                    "offline",
+                    &[("ws_o2", "Owned 2"), ("ws_o1", "")],
+                    &["prompt", "read"],
+                ),
+                device(
+                    "dev_revoked",
+                    Some("usr_1"),
+                    "revoked",
+                    &[("ws_1", "Revoked")],
+                    &["read"],
+                ),
+                device(
+                    "dev_waiting",
+                    Some("usr_1"),
+                    "waiting_desktop_authorization",
+                    &[("ws_1", "Waiting")],
+                    &["read"],
+                ),
+            ],
+            hidden: vec![
+                (
+                    "usr_1".to_owned(),
+                    "dev_shared".to_owned(),
+                    "ws_hidden".to_owned(),
+                ),
+                (
+                    "usr_1".to_owned(),
+                    "dev_hidden_only".to_owned(),
+                    "ws_1".to_owned(),
+                ),
+                (
+                    "usr_1".to_owned(),
+                    "dev_owned".to_owned(),
+                    "ws_o2".to_owned(),
+                ),
+                (
+                    "usr_other".to_owned(),
+                    "dev_shared".to_owned(),
+                    "ws_2".to_owned(),
+                ),
+            ],
+            ..FakeAccessStore::default()
+        };
+        let service = service(store, &["dev_shared", "dev_policy_narrowed"]);
+
+        let without_visibility = service
+            .accessible_desktops(&user_id("usr_1"), false)
+            .await
+            .expect("accessible without visibility");
+        assert_eq!(
+            without_visibility
+                .iter()
+                .map(|desktop| desktop.device.device_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "dev_shared",
+                "dev_policy_narrowed",
+                "dev_hidden_only",
+                "dev_owned"
+            ]
+        );
+
+        let shared = &without_visibility[0];
+        assert_eq!(shared.device.owner_user_id.as_deref(), Some("usr_owner"));
+        assert_eq!(shared.device.status, "offline");
+        assert_eq!(shared.device.connector_version, "0.4.0");
+        assert_eq!(shared.device.fingerprint, "f".repeat(32));
+        assert!(
+            shared.device.workspaces.len() == 5
+                && shared.device.workspaces[0].path == "/private/ws_2",
+            "full AdminDevice including all raw workspaces must be preserved"
+        );
+        assert_eq!(
+            shared
+                .workspaces
+                .iter()
+                .map(|ws| (ws.id.as_str(), ws.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("ws_2", "Two"),
+                ("ws_1", "ws_1"),
+                ("ws_hidden", "Hidden WS")
+            ],
+            "first-occurrence order, dedup, and empty-name fallback to id"
+        );
+        assert_eq!(
+            shared.workspaces[0].scopes,
+            vec!["read".to_owned(), "cancel".to_owned()]
+        );
+        assert_eq!(
+            shared.workspaces[1].scopes,
+            vec![
+                "read".to_owned(),
+                "prompt".to_owned(),
+                "cancel".to_owned(),
+                "custom_scope".to_owned(),
+            ]
+        );
+        assert_eq!(
+            shared.scopes,
+            vec![
+                "read".to_owned(),
+                "prompt".to_owned(),
+                "cancel".to_owned(),
+                "custom_scope".to_owned(),
+            ]
+        );
+
+        assert_eq!(
+            without_visibility[1].workspaces[0].scopes,
+            vec!["read".to_owned()],
+            "policy scopes must be intersected with current desktop grants"
+        );
+        assert_eq!(
+            without_visibility[2].device.device_id.as_str(),
+            "dev_hidden_only"
+        );
+        assert_eq!(
+            without_visibility[3]
+                .workspaces
+                .iter()
+                .map(|ws| ws.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ws_o2", "ws_o1"],
+            "hidden workspace is retained when apply_visibility=false"
+        );
+        assert_eq!(
+            without_visibility[3].scopes,
+            vec!["read".to_owned(), "prompt".to_owned()]
+        );
+
+        let with_visibility = service
+            .accessible_desktops(&user_id("usr_1"), true)
+            .await
+            .expect("accessible with visibility");
+        assert_eq!(
+            with_visibility
+                .iter()
+                .map(|desktop| desktop.device.device_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["dev_shared", "dev_policy_narrowed", "dev_owned"]
+        );
+        assert_eq!(
+            with_visibility[0]
+                .workspaces
+                .iter()
+                .map(|ws| ws.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ws_2", "ws_1"]
+        );
+        assert_eq!(
+            with_visibility[2]
+                .workspaces
+                .iter()
+                .map(|ws| ws.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ws_o1"]
+        );
+
+        // access_preview keeps the visibility=true view plus Hub online status.
+        let preview = service
+            .access_preview(&user_id("usr_1"))
+            .await
+            .expect("preview");
+        assert_eq!(
+            preview.policy_ids,
+            vec!["ap_a".to_owned(), "ap_b".to_owned()]
+        );
+        assert_eq!(preview.desktops.len(), with_visibility.len());
+        for (preview_desktop, accessible) in preview.desktops.iter().zip(&with_visibility) {
+            assert_eq!(
+                preview_desktop.device_id,
+                accessible.device.device_id.as_str()
+            );
+            assert_eq!(preview_desktop.device_name, accessible.device.device_name);
+            assert_eq!(preview_desktop.scopes, accessible.scopes);
+            assert_eq!(
+                preview_desktop.workspaces.len(),
+                accessible.workspaces.len()
+            );
+            for (preview_ws, accessible_ws) in preview_desktop
+                .workspaces
+                .iter()
+                .zip(&accessible.workspaces)
+            {
+                assert_eq!(preview_ws.id, accessible_ws.id);
+                assert_eq!(preview_ws.name, accessible_ws.name);
+                assert_eq!(preview_ws.scopes, accessible_ws.scopes);
+            }
+        }
+        assert!(preview.desktops[0].online);
+        assert!(preview.desktops[1].online);
+        assert!(
+            !preview.desktops[2].online,
+            "Hub decides online, not DB status"
+        );
+    }
+
+    #[tokio::test]
+    async fn accessible_desktops_and_hidden_workspaces_skip_user_exists() {
+        let store = FakeAccessStore {
+            users: Vec::new(),
+            policies: vec![policy(
+                "ap_1",
+                true,
+                &["usr_missing"],
+                vec![rule("dev_public", &["ws_1"], &["read"])],
+            )],
+            devices: vec![device(
+                "dev_public",
+                None,
+                "offline",
+                &[("ws_1", "")],
+                &["read"],
+            )],
+            hidden: vec![
+                (
+                    "usr_missing".to_owned(),
+                    "dev_public".to_owned(),
+                    "ws_1".to_owned(),
+                ),
+                (
+                    "usr_missing".to_owned(),
+                    "dev_other".to_owned(),
+                    "ws_2".to_owned(),
+                ),
+            ],
+            ..FakeAccessStore::default()
+        };
+        let service = service(store, &[]);
+
+        assert!(
+            service
+                .accessible_desktops(&user_id("usr_missing"), true)
+                .await
+                .expect("no user_exists gate")
+                .is_empty()
+        );
+        let retained = service
+            .accessible_desktops(&user_id("usr_missing"), false)
+            .await
+            .expect("no user_exists gate without visibility");
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].workspaces[0].name, "ws_1");
+
+        let mut hidden = service
+            .hidden_workspaces(&user_id("usr_missing"))
+            .await
+            .expect("hidden workspaces delegate");
+        hidden.sort();
+        assert_eq!(
+            hidden,
+            vec![
+                ("dev_other".to_owned(), "ws_2".to_owned()),
+                ("dev_public".to_owned(), "ws_1".to_owned()),
+            ]
+        );
+        assert!(
+            service
+                .hidden_workspaces(&user_id("usr_other"))
+                .await
+                .expect("other user hidden")
+                .is_empty()
+        );
+
+        let error = service
+            .access_preview(&user_id("usr_missing"))
+            .await
+            .expect_err("access_preview still checks user_exists");
         assert!(matches!(error, AdminAccessError::UserNotFound));
     }
 

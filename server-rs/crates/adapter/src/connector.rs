@@ -10,8 +10,8 @@ use std::{
 use async_trait::async_trait;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use dsh_connect_app::{
-    CommandEnvelope, CommandFailure, CommandTransport, DesktopGrantService, StoredCommandError,
-    Submission,
+    AdminService, AuditEntry, CommandEnvelope, CommandFailure, CommandTransport,
+    DesktopGrantService, StoredCommandError, Submission,
 };
 use dsh_connect_domain::{DeviceId, RequestId};
 use dsh_connect_protocol::{
@@ -44,7 +44,7 @@ pub use hub::{ConnectorHub, HubError, HubRegistration};
 pub use revoke::ConnectorDeviceRevoker;
 pub use route::{
     connector_router, connector_router_with_events, connector_router_with_interactions,
-    connector_router_with_pairing,
+    connector_router_with_interactions_and_audit, connector_router_with_pairing,
 };
 
 type PendingResult = Result<Vec<u8>, StoredCommandError>;
@@ -116,6 +116,7 @@ impl ConnectorTransport {
                 event_hub,
                 interactions,
                 control,
+                audit: None,
                 request_slots: Arc::new(Semaphore::new(MAX_CONNECTOR_REQUESTS)),
                 request_tasks: TaskTracker::new(),
                 request_cancellation: CancellationToken::new(),
@@ -314,6 +315,7 @@ pub struct ConnectorDriver {
     event_hub: Option<EventHub>,
     interactions: Option<InteractionService>,
     control: Option<ConnectorControlService>,
+    audit: Option<AdminService>,
     request_slots: Arc<Semaphore>,
     request_tasks: TaskTracker,
     request_cancellation: CancellationToken,
@@ -321,6 +323,11 @@ pub struct ConnectorDriver {
 }
 
 impl ConnectorDriver {
+    pub fn with_control_audit(mut self, audit: AdminService) -> Self {
+        self.audit = Some(audit);
+        self
+    }
+
     pub async fn run(self) {
         self.run_inner(None).await;
     }
@@ -510,6 +517,8 @@ impl ConnectorDriver {
         let request_id = request.request_id.clone();
         let grant_lock = self.grant_lock.clone();
         let cancellation = self.request_cancellation.clone();
+        let audit = self.audit.clone();
+        let audit_device_id = device_id.as_str().to_owned();
         let _task = self.request_tasks.spawn(async move {
             let _permit = permit;
             let update_grants = request.method == "pair.updateGrants";
@@ -524,6 +533,19 @@ impl ConnectorDriver {
                     control.execute(&device_id, request).await
                 }) => result,
             };
+            if update_grants && let Some(admin) = &audit {
+                let (result_label, error_code) = match &result {
+                    Ok(Ok(_)) => ("success", None),
+                    Ok(Err(error)) => ("error", Some(error.code.clone())),
+                    Err(_) => ("error", Some("command_timeout".to_owned())),
+                };
+                let mut entry = AuditEntry::new("pair.grants.update", "connector", result_label)
+                    .device_id(&audit_device_id);
+                if let Some(code) = error_code {
+                    entry = entry.error_code(code);
+                }
+                admin.record_audit(entry).await;
+            }
             if transport.is_closed() {
                 return;
             }

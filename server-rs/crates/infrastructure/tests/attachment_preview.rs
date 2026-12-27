@@ -183,6 +183,7 @@ impl Drop for HttpServer {
 struct MemoryAttachmentStore {
     records: Mutex<HashMap<String, AttachmentRecord>>,
     blobs: Mutex<HashMap<String, AttachmentBlob>>,
+    touches: Mutex<Vec<(String, OffsetDateTime)>>,
 }
 
 impl MemoryAttachmentStore {
@@ -199,12 +200,24 @@ impl MemoryAttachmentStore {
             .map(|record| record.state)
             .unwrap_or_default()
     }
+
+    fn touch_count(&self, sha256: &str) -> usize {
+        lock(&self.touches)
+            .iter()
+            .filter(|(id, _)| id == sha256)
+            .count()
+    }
 }
 
 #[async_trait]
 impl AttachmentStore for MemoryAttachmentStore {
     async fn put_blob(&self, blob: &AttachmentBlob) -> Result<(), AttachmentError> {
         lock(&self.blobs).insert(blob.sha256.clone(), blob.clone());
+        Ok(())
+    }
+
+    async fn touch_blob(&self, sha256: &str, now: OffsetDateTime) -> Result<(), AttachmentError> {
+        lock(&self.touches).push((sha256.to_owned(), now));
         Ok(())
     }
 
@@ -332,6 +345,13 @@ impl MobileAuthStore for FakeMobileAuthStore {
         Ok(Vec::new())
     }
 
+    async fn list_devices_for_user(
+        &self,
+        _user_id: &UserId,
+    ) -> Result<Vec<MobileDevice>, MobileStoreError> {
+        Ok(Vec::new())
+    }
+
     async fn authenticate_access(
         &self,
         token_hash: &str,
@@ -352,6 +372,15 @@ impl MobileAuthStore for FakeMobileAuthStore {
 
     async fn revoke_device(
         &self,
+        _device_id: &MobileDeviceId,
+        _now: OffsetDateTime,
+    ) -> Result<bool, MobileStoreError> {
+        Ok(false)
+    }
+
+    async fn revoke_device_for_user(
+        &self,
+        _user_id: &UserId,
         _device_id: &MobileDeviceId,
         _now: OffsetDateTime,
     ) -> Result<bool, MobileStoreError> {
@@ -475,6 +504,15 @@ impl DeviceStore for FakeDeviceStore {
         Ok(false)
     }
 
+    async fn revoke_for_owner(
+        &self,
+        _device_id: &DeviceId,
+        _owner_user_id: &UserId,
+        _now: OffsetDateTime,
+    ) -> Result<bool, DeviceStoreError> {
+        Ok(false)
+    }
+
     async fn list(&self) -> Result<Vec<AdminDevice>, DeviceStoreError> {
         Ok(Vec::new())
     }
@@ -482,6 +520,16 @@ impl DeviceStore for FakeDeviceStore {
     async fn rename(
         &self,
         _device_id: &DeviceId,
+        _device_name: &str,
+        _now: OffsetDateTime,
+    ) -> Result<Option<AdminDevice>, DeviceStoreError> {
+        Ok(None)
+    }
+
+    async fn rename_for_owner(
+        &self,
+        _device_id: &DeviceId,
+        _owner_user_id: &UserId,
         _device_name: &str,
         _now: OffsetDateTime,
     ) -> Result<Option<AdminDevice>, DeviceStoreError> {
@@ -697,15 +745,18 @@ impl Harness {
             options.mode,
         );
 
-        let core = CorePreviewService::new(CorePreviewConfig::new(
-            options.worker_url.clone(),
-            options
-                .worker_token
-                .map(|token| SecretString::from(token.to_owned())),
-            options.timeout,
-            options.max_preview_bytes,
-            temp.path().to_path_buf(),
-        ))
+        let core = CorePreviewService::new(
+            CorePreviewConfig::new(
+                options.worker_url.clone(),
+                options
+                    .worker_token
+                    .map(|token| SecretString::from(token.to_owned())),
+                options.timeout,
+                options.max_preview_bytes,
+                temp.path().to_path_buf(),
+            )
+            .with_attachment_store(store.clone()),
+        )
         .expect("valid preview config");
 
         let port =
@@ -1495,6 +1546,7 @@ async fn office_fetch_lifecycle_singleflight_cache_304_and_original_state() {
     let key = expected_preview_key(&sha);
     assert_eq!(key, harness.core.cache_key(&sha));
     assert_pdf_response(&done, &converted, &key);
+    assert_eq!(harness.store.touch_count(&sha), 1);
 
     let cached_path = harness
         .temp
@@ -1530,6 +1582,7 @@ async fn office_fetch_lifecycle_singleflight_cache_304_and_original_state() {
     assert_eq!(not_modified.0, StatusCode::NOT_MODIFIED);
     assert!(not_modified.2.is_empty());
     assert_eq!(worker_state.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.store.touch_count(&sha), 1);
 
     let row = harness.store.get_sync(id).expect("row exists");
     assert_eq!(row.state, "ready");
@@ -1548,6 +1601,7 @@ async fn office_fetch_lifecycle_singleflight_cache_304_and_original_state() {
         original_download.bytes().await.expect("bytes").as_ref(),
         office.as_slice()
     );
+    assert_eq!(harness.store.touch_count(&sha), 2);
     worker.stop().await;
 }
 
@@ -2040,4 +2094,204 @@ async fn original_download_lifecycle_response_is_unchanged_by_shared_helpers() {
         Some(format!("\"{sha}\"").as_str())
     );
     assert_eq!(done.bytes().await.expect("bytes").as_ref(), data.as_slice());
+}
+
+#[tokio::test]
+async fn original_download_missing_blob_marks_expired_and_refetches() {
+    let mut harness = Harness::new(HarnessOptions::default()).await;
+    let id = "att_goneorig111111";
+    let data = b"\x89PNG\r\n\x1a\nmissing-then-refetch".to_vec();
+    let sha = harness.seed_ready(id, "gone.png", "image/png", &data).await;
+    tokio::fs::remove_file(harness.blob_path(&sha))
+        .await
+        .expect("remove ready blob");
+    let url = harness.server.url(&format!("/v1/mobile/attachments/{id}"));
+
+    let expired = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .header("If-None-Match", format!("\"{sha}\""))
+        .send()
+        .await
+        .expect("expired response");
+    assert_eq!(expired.status(), StatusCode::NOT_FOUND);
+    assert_eq!(expired.headers()["Cache-Control"], "no-store");
+    assert_eq!(
+        expired
+            .json::<serde_json::Value>()
+            .await
+            .expect("expired JSON"),
+        serde_json::json!({"state": "unavailable", "errorCode": "attachment_expired"})
+    );
+    let row = harness.store.get_sync(id).expect("expired row");
+    assert_eq!(row.state, "failed");
+    assert_eq!(row.error_code.as_deref(), Some("attachment_expired"));
+    assert_eq!(row.sha256.as_deref(), Some(sha.as_str()));
+    assert!(harness.started_rx.try_recv().is_err());
+    assert!(lock(&harness.transport.commands).is_empty());
+
+    let retry = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .send()
+        .await
+        .expect("retry response");
+    assert_eq!(retry.status(), StatusCode::ACCEPTED);
+    assert_eq!(retry.headers()["Retry-After"], "1");
+    assert_eq!(
+        retry.json::<serde_json::Value>().await.expect("retry JSON"),
+        serde_json::json!({"state": "fetching", "retryAfterMs": 800})
+    );
+    let row = harness.store.get_sync(id).expect("fetching row");
+    assert_eq!(row.state, "fetching");
+    assert!(row.error_code.is_none());
+    let started = tokio::time::timeout(Duration::from_secs(2), harness.started_rx.recv())
+        .await
+        .expect("refetch started")
+        .expect("refetch id");
+    assert_eq!(started, id);
+
+    harness.connector_upload(id, &data).await;
+    assert_eq!(
+        tokio::fs::read(harness.blob_path(&sha))
+            .await
+            .expect("restored blob"),
+        data
+    );
+    harness.transport.gate.add_permits(1);
+    let restored = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .send()
+        .await
+        .expect("restored response");
+    assert_eq!(restored.status(), StatusCode::OK);
+    assert_eq!(restored.headers()["ETag"], format!("\"{sha}\""));
+    assert_eq!(restored.bytes().await.expect("restored bytes"), data);
+    let row = harness.store.get_sync(id).expect("ready row");
+    assert_eq!(row.state, "ready");
+    assert!(row.error_code.is_none());
+}
+
+#[tokio::test]
+async fn successful_mobile_blob_reads_touch_but_connector_reads_do_not() {
+    let harness = Harness::new(HarnessOptions::default()).await;
+    let id = "att_touchread11111";
+    let data = b"\x89PNG\r\n\x1a\nretention-read".to_vec();
+    let sha = harness.seed_ready(id, "read.png", "image/png", &data).await;
+    let url = harness.server.url(&format!("/v1/mobile/attachments/{id}"));
+    let etag = format!("\"{sha}\"");
+    let cases = [
+        (reqwest::Method::GET, None, StatusCode::OK),
+        (
+            reqwest::Method::GET,
+            Some(("Range", "bytes=0-3".to_owned())),
+            StatusCode::PARTIAL_CONTENT,
+        ),
+        (
+            reqwest::Method::GET,
+            Some(("If-None-Match", etag.clone())),
+            StatusCode::NOT_MODIFIED,
+        ),
+        (
+            reqwest::Method::GET,
+            Some(("Range", "bytes=99-".to_owned())),
+            StatusCode::RANGE_NOT_SATISFIABLE,
+        ),
+        (
+            reqwest::Method::GET,
+            Some(("If-Match", "\"other\"".to_owned())),
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (reqwest::Method::HEAD, None, StatusCode::OK),
+    ];
+    for (index, (method, header, expected)) in cases.into_iter().enumerate() {
+        let mut request = harness
+            .client
+            .request(method, &url)
+            .bearer_auth(PHONE_TOKEN_A);
+        if let Some((name, value)) = header {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.expect("mobile read");
+        assert_eq!(response.status(), expected);
+        assert_eq!(harness.store.touch_count(&sha), index + 1);
+    }
+
+    let mut upload = harness.store.get_sync(id).expect("record");
+    upload.source = "upload".to_owned();
+    harness.store.insert(upload);
+    let connector_url = harness.server.url(&format!("/v1/connector/uploads/{id}"));
+    for headers in [None, Some(etag.clone())] {
+        let mut request = harness.client.get(&connector_url).bearer_auth(DEVICE_TOKEN);
+        if let Some(etag) = headers {
+            request = request.header("If-None-Match", etag);
+        }
+        let response = request.send().await.expect("connector read");
+        assert!(response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED);
+        assert_eq!(harness.store.touch_count(&sha), 6);
+    }
+    tokio::fs::remove_file(harness.blob_path(&sha))
+        .await
+        .expect("remove blob");
+    let missing = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .send()
+        .await
+        .expect("missing read");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.store.touch_count(&sha), 6);
+}
+
+#[tokio::test]
+async fn pdf_preview_reads_touch_on_success_and_304_only() {
+    let harness = Harness::new(HarnessOptions::default()).await;
+    let id = "att_touchpdf111111";
+    let data = b"%PDF-1.7\nretention-preview".to_vec();
+    let sha = harness
+        .seed_ready(id, "read.pdf", "application/pdf", &data)
+        .await;
+    let url = harness
+        .server
+        .url(&format!("/v1/mobile/attachments/{id}/preview"));
+    let response = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .send()
+        .await
+        .expect("PDF preview");
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response.headers()["ETag"]
+        .to_str()
+        .expect("ETag")
+        .to_owned();
+    assert_eq!(harness.store.touch_count(&sha), 1);
+    let cached = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .header("If-None-Match", etag)
+        .send()
+        .await
+        .expect("PDF 304");
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(harness.store.touch_count(&sha), 2);
+    tokio::fs::remove_file(harness.blob_path(&sha))
+        .await
+        .expect("remove PDF blob");
+    let missing = harness
+        .client
+        .get(&url)
+        .bearer_auth(PHONE_TOKEN_A)
+        .send()
+        .await
+        .expect("missing PDF");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(harness.store.touch_count(&sha), 2);
 }

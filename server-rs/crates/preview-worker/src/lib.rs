@@ -6,6 +6,8 @@
 
 mod config;
 mod converter;
+pub mod shutdown;
+pub mod transport;
 mod worker;
 
 pub use config::{ConfigError, WorkerConfig};

@@ -11,6 +11,22 @@ database_url = "postgres://dsh:dsh@127.0.0.1:5432/dsh_connect?sslmode=disable"
 listen_addr = "127.0.0.1:8787"
 server_url = "http://127.0.0.1:8787"
 
+# Optional comma-separated exact Origins for a separately hosted Admin SPA.
+# Empty keeps the Go-compatible loopback development defaults. All OPTIONS
+# requests are answered before routing; disallowed Origins receive no CORS headers.
+# admin_origin = "https://admin.example.com"
+
+# Trusted reverse proxy CIDRs for client IP resolution (rate limiters + audit).
+# Default [] trusts NO forwarding headers: X-Forwarded-For is ignored and the
+# direct socket peer address is always used, preventing client XFF spoofing.
+# When non-empty, entries must be strict IPv4/IPv6 CIDRs (prefix 0..=32 / 0..=128),
+# and X-Forwarded-For is only honored when the direct peer matches one of these
+# CIDRs, walking the chain right-to-left past trusted proxies. Configure this only
+# behind proxies that overwrite or append the real client IP.
+trusted_proxy_cidrs = []
+# Example behind a local reverse proxy:
+# trusted_proxy_cidrs = ["127.0.0.1/32", "::1/128"]
+
 # Health-only mode by default. run_migrations = true requires api_enabled = true.
 # Never let Go and Rust automatically migrate the same database concurrently.
 api_enabled = false
@@ -21,6 +37,19 @@ run_migrations = false
 # directory on bare metal, or /data/attachments (app-owned volume) in Docker.
 attachments_mode = "read"
 attachment_dir = "./dsh-connect-attachments"
+# Maximum one uploaded blob (20 MiB default) and upload TTL (7 days default).
+# The 30-day metadata retention window is separate and is not changed by this TTL.
+# max_attachment_bytes = 20971520
+# attachment_ttl_seconds = 604800
+
+# Mobile Access/Refresh credentials. TTLs must be positive; refresh grace may be 0.
+# mobile_access_ttl_seconds = 900
+# mobile_refresh_ttl_seconds = 2592000
+# mobile_refresh_reuse_grace_seconds = 86400
+
+# PostgreSQL pool sizing (1..=1000) and connection checkout timeout (> 0).
+# pg_max_connections = 25
+# pg_acquire_timeout_ms = 30000
 
 # Optional first-Owner bootstrap. Email and password must be configured together.
 # owner_email = "owner@example.com"
@@ -31,7 +60,24 @@ attachment_dir = "./dsh-connect-attachments"
 # Office preview returns preview_unavailable when preview_worker_url is absent.
 # Start locally with `make run-preview-worker` (requires LibreOffice), or use the
 # Compose office-preview profile and set the URL to http://preview-worker:8788.
+# Worker URL is internal HTTP only. Numeric values are strict integers, not strings,
+# booleans or floats. Bearer tokens must not contain whitespace/control characters.
 # preview_worker_url = "http://127.0.0.1:8788"
 # preview_worker_token = "replace-with-a-long-random-token"
 # preview_timeout_ms = 90000
 # max_preview_bytes = 52428800
+
+# Invitation email verification delivery. Default "disabled" returns 503 on email-verifications
+# (validate/create/list/revoke still work). Allowed modes: "disabled" or "smtp".
+invitation_email_mode = "disabled"
+# invitation_code_ttl_seconds = 900       # 15m, must be > 0
+# invitation_activation_ttl_seconds = 900 # 15m, must be > 0
+# When mode = "smtp": tls must be "starttls", "implicit", or "off"; timeout_ms must be > 0.
+# starttls never falls back to plaintext and refuses servers without STARTTLS. TLS min version is 1.2.
+# Username and password must be set together (omit both for unauthenticated local SMTP).
+# invitation_smtp_address = "smtp.example.com:587"
+# invitation_smtp_username = "smtp-user"
+# invitation_smtp_password = "replace-with-smtp-password"
+# invitation_smtp_from = "invitations@example.com"
+# invitation_smtp_tls = "starttls"
+# invitation_smtp_timeout_ms = 15000

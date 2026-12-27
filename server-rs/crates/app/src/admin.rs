@@ -76,6 +76,54 @@ pub struct AuditEntry {
     pub details: Option<Vec<u8>>,
 }
 
+impl AuditEntry {
+    pub fn new(action: impl Into<String>, actor: impl Into<String>, result: &str) -> Self {
+        Self {
+            id: None,
+            occurred_at: OffsetDateTime::now_utc(),
+            actor: actor.into(),
+            action: action.into(),
+            request_id: None,
+            device_id: None,
+            session_id: None,
+            result: result.to_owned(),
+            error_code: None,
+            source_ip: None,
+            details: None,
+        }
+    }
+
+    pub fn request_id(mut self, value: impl Into<String>) -> Self {
+        self.request_id = Some(value.into());
+        self
+    }
+
+    pub fn device_id(mut self, value: impl Into<String>) -> Self {
+        self.device_id = Some(value.into());
+        self
+    }
+
+    pub fn session_id(mut self, value: impl Into<String>) -> Self {
+        self.session_id = Some(value.into());
+        self
+    }
+
+    pub fn error_code(mut self, value: impl Into<String>) -> Self {
+        self.error_code = Some(value.into());
+        self
+    }
+
+    pub fn source_ip(mut self, value: impl Into<String>) -> Self {
+        self.source_ip = Some(value.into());
+        self
+    }
+
+    pub fn details(mut self, value: Vec<u8>) -> Self {
+        self.details = Some(value);
+        self
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AuditOverview {
     pub devices_total: i64,
@@ -194,13 +242,33 @@ impl AdminService {
         user_agent: &str,
     ) -> Result<AdminSession, AdminError> {
         let normalized = normalize_mobile_email(email);
+        let login_failure = |actor: String, code: &str| {
+            AuditEntry::new("admin.login", actor, "error")
+                .error_code(code)
+                .source_ip(source_ip)
+        };
         let Some((user, password_hash)) = self.store.user_for_login(&normalized).await? else {
+            self.record_audit(login_failure(
+                format!("anonymous:{normalized}"),
+                "unauthorized",
+            ))
+            .await;
             return Err(AdminError::Unauthorized);
         };
         if !bcrypt::verify(password, &password_hash).unwrap_or(false) {
+            self.record_audit(login_failure(
+                format!("anonymous:{normalized}"),
+                "unauthorized",
+            ))
+            .await;
             return Err(AdminError::Unauthorized);
         }
         if user.status != "active" {
+            self.record_audit(login_failure(
+                format!("user:{}", user.id.as_str()),
+                "forbidden",
+            ))
+            .await;
             return Err(AdminError::Forbidden);
         }
         let token = random_token("adm_")?;
@@ -216,14 +284,15 @@ impl AdminService {
                 user_agent,
             )
             .await?;
-        self.audit(
-            "admin.login",
-            &format!("user:{user_id}", user_id = user.id.as_str()),
-            "success",
-            None,
-            source_ip,
+        self.record_audit(
+            AuditEntry::new(
+                "admin.login",
+                format!("user:{}", user.id.as_str()),
+                "success",
+            )
+            .source_ip(source_ip),
         )
-        .await?;
+        .await;
         Ok(AdminSession {
             token,
             expires_at,
@@ -367,6 +436,29 @@ impl AdminService {
                 details,
             })
             .await
+    }
+
+    pub async fn append_audit(&self, entry: &AuditEntry) -> Result<(), AdminError> {
+        self.store.append_audit(entry).await
+    }
+
+    /// Best-effort domain audit persistence: empty optional strings are stored
+    /// as NULL, and write failures are logged without failing the business flow.
+    pub async fn record_audit(&self, mut entry: AuditEntry) {
+        fn non_empty(value: Option<String>) -> Option<String> {
+            value.filter(|text| !text.is_empty())
+        }
+        entry.request_id = non_empty(entry.request_id);
+        entry.device_id = non_empty(entry.device_id);
+        entry.session_id = non_empty(entry.session_id);
+        entry.error_code = non_empty(entry.error_code);
+        entry.source_ip = non_empty(entry.source_ip);
+        if entry.details.as_ref().is_some_and(Vec::is_empty) {
+            entry.details = None;
+        }
+        if let Err(error) = self.store.append_audit(&entry).await {
+            tracing::warn!(action = %entry.action, %error, "failed to persist audit entry");
+        }
     }
 
     pub async fn overview(&self) -> Result<AuditOverview, AdminError> {
@@ -746,5 +838,189 @@ mod tests {
             }
             assert_eq!(store.session_queries().len(), 2);
         }
+    }
+
+    struct LoginAuditStore {
+        user: Option<(AdminUser, String)>,
+        fail_audit: bool,
+        audits: Mutex<Vec<AuditEntry>>,
+    }
+
+    #[async_trait]
+    impl AdminStore for LoginAuditStore {
+        async fn list_users(&self) -> Result<Vec<AdminUser>, AdminError> {
+            Ok(Vec::new())
+        }
+        async fn user_for_login(
+            &self,
+            _email: &str,
+        ) -> Result<Option<(AdminUser, String)>, AdminError> {
+            Ok(self.user.clone())
+        }
+        async fn create_session(
+            &self,
+            _token_hash: &str,
+            _session_id: &str,
+            _user_id: &UserId,
+            _expires_at: OffsetDateTime,
+            _source_ip: &str,
+            _user_agent: &str,
+        ) -> Result<(), AdminError> {
+            Ok(())
+        }
+        async fn session_user(
+            &self,
+            _token_hash: &str,
+            _now: OffsetDateTime,
+        ) -> Result<Option<AdminUser>, AdminError> {
+            Ok(None)
+        }
+        async fn revoke_session(
+            &self,
+            _token_hash: &str,
+            _now: OffsetDateTime,
+        ) -> Result<bool, AdminError> {
+            Ok(true)
+        }
+        async fn append_audit(&self, entry: &AuditEntry) -> Result<(), AdminError> {
+            if self.fail_audit {
+                return Err(AdminError::Internal);
+            }
+            self.audits.lock().expect("audits").push(entry.clone());
+            Ok(())
+        }
+        async fn audit_page(&self, _query: &AuditQuery) -> Result<AuditPage, AdminError> {
+            unimplemented!()
+        }
+        async fn audit_overview(&self) -> Result<AuditOverview, AdminError> {
+            unimplemented!()
+        }
+        async fn approval_policy(&self) -> Result<Option<ApprovalPolicy>, AdminError> {
+            Ok(None)
+        }
+        async fn update_approval_policy(
+            &self,
+            _expected_revision: i64,
+            _remote_enabled: Option<bool>,
+            _ttl_seconds: Option<i32>,
+        ) -> Result<ApprovalPolicy, AdminError> {
+            unimplemented!()
+        }
+        async fn create_user(
+            &self,
+            _: &UserId,
+            _: CreateUserInput,
+        ) -> Result<AdminUser, AdminError> {
+            unimplemented!()
+        }
+        async fn update_user(
+            &self,
+            _: &UserId,
+            _: UpdateUserInput,
+            _: bool,
+        ) -> Result<UserUpdateOutcome, AdminError> {
+            unimplemented!()
+        }
+        async fn delete_user(&self, _: &UserId) -> Result<Vec<DeviceId>, AdminError> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn admin_login_audits_failures_and_never_fails_on_audit_storage_error() {
+        let password = "correct-password";
+        let hash = bcrypt::hash(password, bcrypt::DEFAULT_COST).expect("hash");
+        let mut active = sample_user("usr_login", Role::Owner);
+        active.status = "active".to_owned();
+
+        let wrong = Arc::new(LoginAuditStore {
+            user: Some((active.clone(), hash.clone())),
+            fail_audit: false,
+            audits: Mutex::new(Vec::new()),
+        });
+        let service = AdminService::new(wrong.clone());
+        assert!(matches!(
+            service
+                .login(
+                    "Owner@Example.Test",
+                    "super-secret-wrong-pw",
+                    "203.0.113.7",
+                    "ua"
+                )
+                .await,
+            Err(AdminError::Unauthorized)
+        ));
+        {
+            let audits = wrong.audits.lock().expect("audits");
+            assert_eq!(audits.len(), 1);
+            assert_eq!(audits[0].action, "admin.login");
+            assert_eq!(audits[0].actor, "anonymous:owner@example.test");
+            assert_eq!(audits[0].result, "error");
+            assert_eq!(audits[0].error_code.as_deref(), Some("unauthorized"));
+            assert_eq!(audits[0].source_ip.as_deref(), Some("203.0.113.7"));
+            assert!(audits[0].request_id.is_none());
+            assert!(audits[0].details.is_none());
+            assert!(!format!("{audits:?}").contains("super-secret-wrong-pw"));
+        }
+
+        let mut disabled = active.clone();
+        disabled.status = "disabled".to_owned();
+        let disabled_store = Arc::new(LoginAuditStore {
+            user: Some((disabled, hash.clone())),
+            fail_audit: false,
+            audits: Mutex::new(Vec::new()),
+        });
+        let service = AdminService::new(disabled_store.clone());
+        assert!(matches!(
+            service
+                .login("owner@example.test", password, "203.0.113.7", "ua")
+                .await,
+            Err(AdminError::Forbidden)
+        ));
+        {
+            let audits = disabled_store.audits.lock().expect("audits");
+            assert_eq!(audits.len(), 1);
+            assert_eq!(audits[0].actor, "user:usr_login");
+            assert_eq!(audits[0].error_code.as_deref(), Some("forbidden"));
+        }
+
+        let flaky = Arc::new(LoginAuditStore {
+            user: Some((active, hash)),
+            fail_audit: true,
+            audits: Mutex::new(Vec::new()),
+        });
+        let service = AdminService::new(flaky);
+        let session = service
+            .login("owner@example.test", password, "203.0.113.7", "ua")
+            .await
+            .expect("audit storage failure must not fail login");
+        assert!(session.token.starts_with("adm_"));
+    }
+
+    #[tokio::test]
+    async fn record_audit_normalizes_empty_optional_fields() {
+        let store = Arc::new(LoginAuditStore {
+            user: None,
+            fail_audit: false,
+            audits: Mutex::new(Vec::new()),
+        });
+        let service = AdminService::new(store.clone());
+        service
+            .record_audit(
+                AuditEntry::new("pair.grants.update", "connector", "success")
+                    .device_id("dev-1")
+                    .request_id("")
+                    .session_id("")
+                    .error_code("")
+                    .source_ip(""),
+            )
+            .await;
+        let audits = store.audits.lock().expect("audits");
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].device_id.as_deref(), Some("dev-1"));
+        assert!(audits[0].request_id.is_none());
+        assert!(audits[0].session_id.is_none());
+        assert!(audits[0].error_code.is_none());
+        assert!(audits[0].source_ip.is_none());
     }
 }

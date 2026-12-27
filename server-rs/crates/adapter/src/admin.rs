@@ -1,9 +1,9 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Router,
     body::Bytes,
-    extract::{ConnectInfo, Path, Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header::CACHE_CONTROL},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -11,7 +11,7 @@ use axum::{
 use dsh_connect_app::{
     AdminDevice, AdminError, AdminService, AdminUser, ApprovalPolicy, AuditEntry, AuditQuery,
     DeviceStore, DeviceStoreError, MobileAuthService, MobileDevice, MobileSessionRevoker,
-    PairingService,
+    PairingCodeView, PairingService,
 };
 use dsh_connect_domain::{DeviceId, MobileDeviceId, Role};
 use dsh_connect_protocol::ApiErrorResponse;
@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
+use crate::source_ip::ClientIp;
 use crate::{connector::ConnectorDeviceRevoker, interactions::InteractionService};
 
 #[derive(Clone)]
@@ -101,49 +102,9 @@ pub fn admin_mobile_device_router(
         })
 }
 
-pub async fn audit_requests(
-    State(service): State<AdminService>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response {
-    let path = request.uri().path().to_owned();
-    let method = request.method().as_str().to_owned();
-    let audited = matches!(method.as_str(), "POST" | "PUT")
-        && (path.starts_with("/v1/mobile/sessions/")
-            || path == "/v1/mobile/auth/login"
-            || path == "/v1/pairing/desktop-codes"
-            || path == "/v1/admin/interactions/settings");
-    if !audited {
-        return next.run(request).await;
-    }
-    let response = next.run(request).await;
-    let status = response.status();
-    let result = if status.is_success() {
-        "success"
-    } else {
-        "error"
-    };
-    let error_code = if status.is_success() {
-        None
-    } else {
-        Some(status.as_str())
-    };
-    let _ = service
-        .audit(
-            &format!("http.{method}.{path}"),
-            "http",
-            result,
-            error_code,
-            &address.ip().to_string(),
-        )
-        .await;
-    response
-}
-
 async fn login(
     State((service, _)): State<(AdminService, InteractionService)>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -172,7 +133,7 @@ async fn login(
         .login(
             &request.email,
             &request.password,
-            &address.ip().to_string(),
+            &client_ip.to_string(),
             user_agent,
         )
         .await
@@ -188,6 +149,7 @@ async fn login(
 
 async fn logout(
     State((service, _)): State<(AdminService, InteractionService)>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
 ) -> Response {
     let Some(token) = bearer_token(&headers) else {
@@ -198,9 +160,33 @@ async fn logout(
             false,
         );
     };
+    let user = match authenticate(&service, &headers).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let actor = admin_actor_label(&user);
+    let source_ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
     match service.logout(token).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => admin_error(error),
+        Ok(()) => {
+            audit_management(&service, &user, "admin.logout", &source_ip).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(error) => {
+            let code = match &error {
+                AdminError::Unauthorized => "unauthorized",
+                AdminError::Forbidden => "forbidden",
+                AdminError::InvalidRequest => "invalid_request",
+                _ => "internal_error",
+            };
+            service
+                .record_audit(
+                    AuditEntry::new("admin.logout", &actor, "error")
+                        .error_code(code)
+                        .source_ip(&source_ip),
+                )
+                .await;
+            admin_error(error)
+        }
     }
 }
 
@@ -248,7 +234,7 @@ struct UpdateApprovalPolicyRequest {
 
 async fn update_approval_policy(
     State((service, interactions)): State<(AdminService, InteractionService)>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -282,10 +268,10 @@ async fn update_approval_policy(
             let _ = service
                 .audit(
                     "admin.approval_policy.update",
-                    &format!("user:{}", user.id.as_str()),
+                    &admin_actor_label(&user),
                     "success",
                     None,
-                    &address.ip().to_string(),
+                    &client_ip.to_string(),
                 )
                 .await;
             json_response(policy_json(policy))
@@ -347,10 +333,10 @@ async fn audit(
     };
     match service
         .audit_page(&AuditQuery {
-            actor: query.actor,
-            action: query.action,
-            device_id: query.device_id,
-            result: query.result,
+            actor: query.actor.filter(|value| !value.is_empty()),
+            action: query.action.filter(|value| !value.is_empty()),
+            device_id: query.device_id.filter(|value| !value.is_empty()),
+            result: query.result.filter(|value| !value.is_empty()),
             from,
             to,
             limit,
@@ -437,7 +423,7 @@ async fn list_mobile_devices(
 
 async fn revoke_mobile_device(
     State(state): State<AdminMobileDeviceState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(mobile_device_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -455,13 +441,18 @@ async fn revoke_mobile_device(
     };
     match state.revoker.revoke_device(&mobile_device_id).await {
         Ok(true) => {
-            audit_management(
-                &state.admin,
-                &user,
-                "admin.mobile_device.revoke",
-                &address.ip().to_string(),
-            )
-            .await;
+            state
+                .admin
+                .record_audit(
+                    AuditEntry::new(
+                        "admin.mobile_device.revoke",
+                        admin_actor_label(&user),
+                        "success",
+                    )
+                    .device_id(mobile_device_id.as_str())
+                    .source_ip(client_ip.to_string()),
+                )
+                .await;
             json_response(json!({"status":"revoked"}))
         }
         Ok(false) => error_response(
@@ -488,7 +479,7 @@ struct RenameDeviceRequest {
 
 async fn rename_device(
     State(state): State<AdminDeviceState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(device_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -530,7 +521,7 @@ async fn rename_device(
                 &state.admin,
                 &user,
                 "admin.device.update",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
             )
             .await;
             json_response(device_json(&device))
@@ -542,7 +533,7 @@ async fn rename_device(
 
 async fn revoke_device(
     State(state): State<AdminDeviceState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(device_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -559,7 +550,7 @@ async fn revoke_device(
                 &state.admin,
                 &user,
                 "admin.device.revoke",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
             )
             .await;
             json_response(json!({"status":"revoked"}))
@@ -571,7 +562,7 @@ async fn revoke_device(
 
 async fn delete_device(
     State(state): State<AdminDeviceState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(device_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -588,7 +579,7 @@ async fn delete_device(
                 &state.admin,
                 &user,
                 "admin.device.delete",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
             )
             .await;
             StatusCode::NO_CONTENT.into_response()
@@ -600,7 +591,7 @@ async fn delete_device(
 
 async fn create_pairing_code(
     State(state): State<AdminDeviceState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     headers: HeaderMap,
 ) -> Response {
     let user = match authenticate_write(&state.admin, &headers).await {
@@ -613,7 +604,7 @@ async fn create_pairing_code(
                 &state.admin,
                 &user,
                 "admin.pairing_code.create",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
             )
             .await;
             let mut response = (
@@ -639,7 +630,7 @@ async fn create_pairing_code(
                     &format!("user:{}", user.id.as_str()),
                     "error",
                     Some("internal_error"),
-                    &address.ip().to_string(),
+                    &client_ip.to_string(),
                 )
                 .await;
             error_response(
@@ -658,21 +649,7 @@ async fn list_pairing_codes(State(state): State<AdminDeviceState>, headers: Head
     }
     match state.pairing.list_codes().await {
         Ok(codes) => json_response(json!({
-            "codes": codes.into_iter().map(|code| {
-                let mut value = json!({
-                    "pairingId": code.pairing_id,
-                    "state": code.state,
-                    "createdAt": code.created_at.format(&Rfc3339).expect("timestamp"),
-                    "expiresAt": code.expires_at.format(&Rfc3339).expect("timestamp"),
-                });
-                if let Some(used_at) = code.used_at {
-                    insert_string(&mut value, "usedAt", used_at.format(&Rfc3339).expect("timestamp"));
-                }
-                if let Some(device_id) = code.device_id {
-                    insert_string(&mut value, "deviceId", device_id);
-                }
-                value
-            }).collect::<Vec<_>>(),
+            "codes": codes.into_iter().map(pairing_code_view_json).collect::<Vec<_>>(),
         })),
         Err(_) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -683,6 +660,34 @@ async fn list_pairing_codes(State(state): State<AdminDeviceState>, headers: Head
     }
 }
 
+pub(crate) fn pairing_code_view_json(code: PairingCodeView) -> Value {
+    let mut value = json!({
+        "pairingId": code.pairing_id,
+        "state": code.state,
+        "createdAt": code.created_at.format(&Rfc3339).expect("timestamp"),
+        "expiresAt": code.expires_at.format(&Rfc3339).expect("timestamp"),
+    });
+    if let Some(used_at) = code.used_at {
+        insert_string(
+            &mut value,
+            "usedAt",
+            used_at.format(&Rfc3339).expect("timestamp"),
+        );
+    }
+    if let Some(device_id) = code.device_id {
+        insert_string(&mut value, "deviceId", device_id);
+    }
+    value
+}
+
+pub(crate) fn admin_actor_label(user: &AdminUser) -> String {
+    if user.id.as_str() == "bootstrap" {
+        "bootstrap".to_owned()
+    } else {
+        format!("user:{}", user.id.as_str())
+    }
+}
+
 pub(crate) async fn audit_management(
     service: &AdminService,
     user: &AdminUser,
@@ -690,21 +695,11 @@ pub(crate) async fn audit_management(
     source_ip: &str,
 ) {
     let _ = service
-        .audit(
-            action,
-            &if user.id.as_str() == "bootstrap" {
-                "bootstrap".to_owned()
-            } else {
-                format!("user:{}", user.id.as_str())
-            },
-            "success",
-            None,
-            source_ip,
-        )
+        .audit(action, &admin_actor_label(user), "success", None, source_ip)
         .await;
 }
 
-fn device_json(device: &AdminDevice) -> Value {
+pub(crate) fn device_json(device: &AdminDevice) -> Value {
     let mut value = json!({
         "deviceId": device.device_id.as_str(),
         "deviceName": device.device_name,
@@ -739,7 +734,7 @@ fn device_json(device: &AdminDevice) -> Value {
     value
 }
 
-fn mobile_device_json(device: &MobileDevice) -> Value {
+pub(crate) fn mobile_device_json(device: &MobileDevice) -> Value {
     let mut value = json!({
         "mobileDeviceId": device.id.as_str(),
         "userId": device.user_id.as_str(),
@@ -857,23 +852,14 @@ async fn authenticate(service: &AdminService, headers: &HeaderMap) -> Result<Adm
             false,
         ));
     };
-    service
-        .authenticate(token)
-        .await
-        .map_err(|error| match error {
-            AdminError::Unauthorized => error_response(
-                StatusCode::UNAUTHORIZED,
-                "unauthorized",
-                "admin session is invalid or expired",
-                false,
-            ),
-            _ => error_response(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                "admin access is required",
-                false,
-            ),
-        })
+    service.authenticate(token).await.map_err(|_| {
+        error_response(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "session token is invalid or expired",
+            false,
+        )
+    })
 }
 
 pub(crate) async fn authenticate_read(
@@ -884,7 +870,7 @@ pub(crate) async fn authenticate_read(
     if matches!(user.role, Role::Owner | Role::Admin | Role::Auditor) {
         Ok(user)
     } else {
-        Err(forbidden())
+        Err(forbidden(&user))
     }
 }
 
@@ -896,7 +882,7 @@ pub(crate) async fn authenticate_write(
     if matches!(user.role, Role::Owner | Role::Admin) {
         Ok(user)
     } else {
-        Err(forbidden())
+        Err(forbidden(&user))
     }
 }
 
@@ -908,15 +894,15 @@ pub(crate) async fn authenticate_owner(
     if user.role == Role::Owner {
         Ok(user)
     } else {
-        Err(forbidden())
+        Err(forbidden(&user))
     }
 }
 
-fn forbidden() -> Response {
+fn forbidden(user: &AdminUser) -> Response {
     error_response(
         StatusCode::FORBIDDEN,
         "forbidden",
-        "role cannot perform this action",
+        &format!("role {} cannot perform this action", user.role.as_str()),
         false,
     )
 }

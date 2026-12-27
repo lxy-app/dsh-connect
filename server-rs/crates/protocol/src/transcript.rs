@@ -1,5 +1,4 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::value::RawValue;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Debug, Deserialize)]
@@ -133,8 +132,12 @@ pub struct MobileMessage {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub attachments: Vec<crate::MobileAttachment>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expert: Option<Box<RawValue>>,
+    #[serde(
+        default,
+        deserialize_with = "expert_display",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expert: Option<MobileExpertDisplay>,
     #[serde(
         default,
         deserialize_with = "null_default",
@@ -151,11 +154,42 @@ pub struct MobileMessage {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+pub struct MobileExpertDisplay {
+    #[serde(default, deserialize_with = "null_default")]
+    pub command: String,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        rename = "displayName",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub display_name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct MobileExpertRejection {
     #[serde(default, deserialize_with = "null_default")]
     pub reason: String,
     #[serde(default, deserialize_with = "null_default")]
     pub at: i64,
+}
+
+fn expert_display<'de, D>(deserializer: D) -> Result<Option<MobileExpertDisplay>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Object(object)) => {
+            serde_json::from_value(serde_json::Value::Object(object))
+                .map(Some)
+                .map_err(serde::de::Error::custom)
+        }
+        Some(_) => Err(serde::de::Error::custom("expert must be an object")),
+    }
 }
 
 fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>

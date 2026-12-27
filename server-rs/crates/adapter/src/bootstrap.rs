@@ -10,19 +10,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use dsh_connect_app::{AdminDevice, DeviceStore, PairingService};
+use dsh_connect_app::{AdminDevice, AdminService, AuditEntry, DeviceStore, PairingService};
 use dsh_connect_protocol::DesktopCodeResponse;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
-use crate::admin::{error_response, json_response};
+use crate::{
+    admin::{error_response, json_response},
+    source_ip::ClientIp,
+};
 
 #[derive(Clone)]
 struct BootstrapState {
     pairing: PairingService,
     token: SecretString,
     server_url: String,
+    audit: Option<AdminService>,
 }
 
 #[derive(Clone)]
@@ -36,12 +40,31 @@ pub fn bootstrap_pairing_router(
     token: SecretString,
     server_url: String,
 ) -> Router {
+    bootstrap_pairing_router_inner(pairing, token, server_url, None)
+}
+
+pub fn bootstrap_pairing_router_with_audit(
+    pairing: PairingService,
+    token: SecretString,
+    server_url: String,
+    admin: AdminService,
+) -> Router {
+    bootstrap_pairing_router_inner(pairing, token, server_url, Some(admin))
+}
+
+fn bootstrap_pairing_router_inner(
+    pairing: PairingService,
+    token: SecretString,
+    server_url: String,
+    audit: Option<AdminService>,
+) -> Router {
     Router::new()
         .route("/v1/pairing/desktop-codes", post(create_pairing_code))
         .with_state(BootstrapState {
             pairing,
             token,
             server_url,
+            audit,
         })
 }
 
@@ -51,12 +74,25 @@ pub fn bootstrap_device_router(devices: Arc<dyn DeviceStore>, token: SecretStrin
         .with_state(BootstrapDeviceState { devices, token })
 }
 
-async fn create_pairing_code(State(state): State<BootstrapState>, headers: HeaderMap) -> Response {
+async fn create_pairing_code(
+    State(state): State<BootstrapState>,
+    client_ip: Option<ClientIp>,
+    headers: HeaderMap,
+) -> Response {
+    let source_ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
     if bearer_token(&headers) != Some(state.token.expose_secret()) {
         return bootstrap_unauthorized();
     }
     match state.pairing.create_code().await {
         Ok(code) => {
+            if let Some(admin) = &state.audit {
+                admin
+                    .record_audit(
+                        AuditEntry::new("pairing_code.create", "bootstrap", "success")
+                            .source_ip(&source_ip),
+                    )
+                    .await;
+            }
             let expires_at = code.expires_at.format(&Rfc3339).expect("timestamp");
             let response = DesktopCodeResponse {
                 code: code.code,
@@ -69,12 +105,23 @@ async fn create_pairing_code(State(state): State<BootstrapState>, headers: Heade
                 .insert(CACHE_CONTROL, "no-store".parse().expect("header"));
             response
         }
-        Err(_) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "could not create pairing code",
-            true,
-        ),
+        Err(_) => {
+            if let Some(admin) = &state.audit {
+                admin
+                    .record_audit(
+                        AuditEntry::new("pairing_code.create", "bootstrap", "error")
+                            .error_code("internal_error")
+                            .source_ip(&source_ip),
+                    )
+                    .await;
+            }
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not create pairing code",
+                true,
+            )
+        }
     }
 }
 

@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dsh_connect_app::AttachmentStore;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -47,6 +48,7 @@ pub struct PreviewConfig {
     pub timeout: Duration,
     pub max_bytes: usize,
     pub directory: PathBuf,
+    attachments: Option<Arc<dyn AttachmentStore>>,
 }
 
 impl PreviewConfig {
@@ -63,7 +65,14 @@ impl PreviewConfig {
             timeout,
             max_bytes,
             directory,
+            attachments: None,
         }
+    }
+
+    /// Refresh the source blob only after a real conversion, not a cache hit.
+    pub fn with_attachment_store(mut self, store: Arc<dyn AttachmentStore>) -> Self {
+        self.attachments = Some(store);
+        self
     }
 }
 
@@ -150,6 +159,7 @@ struct Inner {
     timeout: Duration,
     max_bytes: usize,
     directory: PathBuf,
+    attachments: Option<Arc<dyn AttachmentStore>>,
     registry: Mutex<Registry>,
     convert_permits: Arc<Semaphore>,
     tasks: TaskTracker,
@@ -231,6 +241,7 @@ impl PreviewService {
                 timeout: config.timeout,
                 max_bytes: config.max_bytes,
                 directory: config.directory,
+                attachments: config.attachments,
                 registry: Mutex::new(Registry {
                     accepting: true,
                     next_generation: 0,
@@ -543,6 +554,12 @@ async fn run_conversion(
         write_cache_atomic(&target, &pdf)
             .await
             .map_err(|_| PreviewError::Failed)?;
+        if let Some(attachments) = &inner.attachments {
+            attachments
+                .touch_blob(&original_sha256, time::OffsetDateTime::now_utc())
+                .await
+                .ok();
+        }
         Ok(())
     };
     let outcome = tokio::select! {

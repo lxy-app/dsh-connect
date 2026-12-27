@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dsh_connect_app::{DeviceStore, DeviceStoreError, PromptRevocationGate, RevocationRegistry};
-use dsh_connect_domain::DeviceId;
+use dsh_connect_domain::{DeviceId, UserId};
 
 use super::ConnectorHub;
 
@@ -34,6 +34,26 @@ impl ConnectorDeviceRevoker {
         let revoked = self
             .store
             .revoke(device_id, time::OffsetDateTime::now_utc())
+            .await?;
+        if revoked {
+            if let Some(transport) = self.hub.get(device_id) {
+                transport.close().await;
+            }
+            self.events.close_desktop(device_id);
+        }
+        Ok(revoked)
+    }
+
+    pub async fn revoke_for_owner(
+        &self,
+        device_id: &DeviceId,
+        owner_user_id: &UserId,
+    ) -> Result<bool, DeviceStoreError> {
+        let _transition = self.hub.lock_transition().await;
+        let _revocation = self.revocation_gate.lock_revocation().await;
+        let revoked = self
+            .store
+            .revoke_for_owner(device_id, owner_user_id, time::OffsetDateTime::now_utc())
             .await?;
         if revoked {
             if let Some(transport) = self.hub.get(device_id) {

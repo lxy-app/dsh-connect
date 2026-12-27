@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -24,9 +24,10 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use dsh_connect_app::{
-    CommandEnvelope, CommandTransportProvider, MobileActor, MobileAuthService,
-    PromptRevocationGate, RevocationRegistry, SpeechAuthorizer, StoredCommandError,
-    SubmissionFence, SubmissionPermit, mobile_wire_request_id, restore_mobile_request_id,
+    AdminService, AuditEntry, CommandEnvelope, CommandTransportProvider, MobileActor,
+    MobileAuthService, PromptRevocationGate, RevocationRegistry, SpeechAuthorizer,
+    StoredCommandError, SubmissionFence, SubmissionPermit, mobile_wire_request_id,
+    restore_mobile_request_id,
 };
 use dsh_connect_domain::{CommandMethod, DeviceId, MobileDeviceId, RequestId, UserId, WorkspaceId};
 use dsh_connect_protocol::{
@@ -44,6 +45,8 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::{sync::watch, task::AbortHandle};
 use tokio_util::task::TaskTracker;
+
+use crate::source_ip::ClientIp;
 
 const BODY_LIMIT: usize = 64 * 1024;
 const MAX_CHUNK_BYTES: usize = 16 * 1024;
@@ -76,6 +79,7 @@ struct Inner {
     operations: Mutex<HashMap<OperationKey, RegisteredOperation>>,
     tasks: TaskTracker,
     accepting: AtomicBool,
+    audit: OnceLock<AdminService>,
 }
 
 struct RegisteredOperation {
@@ -161,8 +165,14 @@ impl SpeechService {
                 operations: Mutex::new(HashMap::new()),
                 tasks: TaskTracker::new(),
                 accepting: AtomicBool::new(true),
+                audit: OnceLock::new(),
             }),
         }
+    }
+
+    pub fn with_audit(self, admin: AdminService) -> Self {
+        let _ = self.inner.audit.set(admin);
+        self
     }
 
     pub async fn revoke_user(&self, user_id: &UserId) {
@@ -1325,6 +1335,7 @@ async fn speech_catalog(
 
 async fn asr_start(
     State((service, auth)): State<(SpeechService, MobileAuthService)>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1334,6 +1345,13 @@ async fn asr_start(
         headers,
         body,
         |service, actor, request| async move { service.start_asr(&actor, request).await },
+        Some(SpeechAudit {
+            action: "mobile.speech.asr.start",
+            source_ip: client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
+            target: |request: &MobileSpeechAsrStartRequest| {
+                (request.device_id.clone(), None, request.request_id.clone())
+            },
+        }),
     )
     .await
 }
@@ -1349,12 +1367,14 @@ async fn asr_chunk(
         headers,
         body,
         |service, actor, request| async move { service.chunk_asr(&actor, request).await },
+        None,
     )
     .await
 }
 
 async fn asr_finish(
     State((service, auth)): State<(SpeechService, MobileAuthService)>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1364,6 +1384,13 @@ async fn asr_finish(
         headers,
         body,
         |service, actor, request| async move { service.finish_asr(&actor, request).await },
+        Some(SpeechAudit {
+            action: "mobile.speech.asr.finish",
+            source_ip: client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
+            target: |request: &MobileSpeechAsrFinishRequest| {
+                (request.device_id.clone(), None, request.request_id.clone())
+            },
+        }),
     )
     .await
 }
@@ -1385,6 +1412,7 @@ async fn asr_cancel(
 
 async fn tts_start(
     State((service, auth)): State<(SpeechService, MobileAuthService)>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1394,6 +1422,17 @@ async fn tts_start(
         headers,
         body,
         |service, actor, request| async move { service.start_tts(&actor, request).await },
+        Some(SpeechAudit {
+            action: "mobile.speech.tts.start",
+            source_ip: client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
+            target: |request: &MobileSpeechTtsStartRequest| {
+                (
+                    request.device_id.clone(),
+                    Some(request.session_id.clone()),
+                    request.request_id.clone(),
+                )
+            },
+        }),
     )
     .await
 }
@@ -1409,6 +1448,7 @@ async fn tts_next(
         headers,
         body,
         |service, actor, request| async move { service.next_tts(&actor, request).await },
+        None,
     )
     .await
 }
@@ -1428,12 +1468,19 @@ async fn tts_stop(
     .await
 }
 
+struct SpeechAudit<Request> {
+    action: &'static str,
+    source_ip: String,
+    target: fn(&Request) -> (String, Option<String>, String),
+}
+
 async fn speech_handler<T, Request, Future>(
     service: SpeechService,
     auth: MobileAuthService,
     headers: HeaderMap,
     body: Bytes,
     handle: impl FnOnce(SpeechService, MobileActor, Request) -> Future,
+    audit: Option<SpeechAudit<Request>>,
 ) -> Response
 where
     T: Serialize,
@@ -1448,7 +1495,32 @@ where
         Ok(request) => request,
         Err(_) => return error_response(invalid_request("invalid JSON request body")),
     };
-    result_response(handle(service, actor, request).await)
+    let extracted = match (&audit, service.inner.audit.get()) {
+        (Some(spec), Some(_)) => Some((spec.target)(&request)),
+        _ => None,
+    };
+    let result = handle(service.clone(), actor.clone(), request).await;
+    if let (Some(spec), Some(target), Some(admin)) = (&audit, extracted, service.inner.audit.get())
+    {
+        let (device_id, session_id, request_id) = target;
+        let mut entry = AuditEntry::new(
+            spec.action,
+            format!("user:{}", actor.user.id.as_str()),
+            if result.is_ok() { "success" } else { "error" },
+        )
+        .request_id(request_id)
+        .device_id(device_id)
+        .source_ip(&spec.source_ip);
+        if let Some(session_id) = session_id {
+            entry = entry.session_id(session_id);
+        }
+        if let Err(error) = &result {
+            entry = entry.error_code(&error.code);
+        }
+        // Never attach audio, transcripts or PCM frames to speech audit details.
+        admin.record_audit(entry).await;
+    }
+    result_response(result)
 }
 
 async fn speech_raw_handler<Request, Future>(

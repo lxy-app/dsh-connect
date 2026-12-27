@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use async_trait::async_trait;
-use dsh_connect_domain::{DeviceId, WorkspaceId};
+use dsh_connect_domain::{DeviceId, UserId, WorkspaceId};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -55,11 +55,26 @@ pub trait DeviceStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<bool, DeviceStoreError>;
 
+    async fn revoke_for_owner(
+        &self,
+        device_id: &DeviceId,
+        owner_user_id: &UserId,
+        now: OffsetDateTime,
+    ) -> Result<bool, DeviceStoreError>;
+
     async fn list(&self) -> Result<Vec<AdminDevice>, DeviceStoreError>;
 
     async fn rename(
         &self,
         device_id: &DeviceId,
+        device_name: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<AdminDevice>, DeviceStoreError>;
+
+    async fn rename_for_owner(
+        &self,
+        device_id: &DeviceId,
+        owner_user_id: &UserId,
         device_name: &str,
         now: OffsetDateTime,
     ) -> Result<Option<AdminDevice>, DeviceStoreError>;
@@ -71,6 +86,18 @@ pub trait DeviceStore: Send + Sync {
         device_id: &DeviceId,
         workspace_id: &WorkspaceId,
     ) -> Result<Option<(String, String)>, DeviceStoreError>;
+}
+
+#[async_trait]
+pub trait MobileVisibilityRevoker: Send + Sync {
+    async fn set_workspace_visibility(
+        &self,
+        user_id: &UserId,
+        device_id: &DeviceId,
+        workspace_id: &WorkspaceId,
+        visible: bool,
+        now: OffsetDateTime,
+    ) -> Result<(), DeviceStoreError>;
 }
 
 pub fn device_token_hash(token: &str) -> String {

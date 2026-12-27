@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use dsh_connect_adapter::{
-    admin::{admin_router, audit_requests},
+    admin::admin_router,
     admin_users::admin_user_router,
     connector::{ConnectorHub, connector_router},
     event_hub::EventHub,
@@ -88,8 +88,7 @@ async fn admin_user_lifecycle_enforces_roles_and_revokes_all_credentials() {
             hub.clone(),
             gate,
         ))
-        .merge(connector_router(devices, hub.clone()))
-        .layer(axum::middleware::from_fn_with_state(admin, audit_requests));
+        .merge(connector_router(devices, hub.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     let server = tokio::spawn(async move {

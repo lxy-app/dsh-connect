@@ -3,7 +3,7 @@ use std::{collections::HashSet, error::Error, sync::Arc, time::Duration};
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use data_encoding::BASE32_NOPAD;
-use dsh_connect_domain::{DeviceId, Scope, WorkspaceId};
+use dsh_connect_domain::{DeviceId, Scope, UserId, WorkspaceId};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -65,11 +65,14 @@ pub trait PairingStore: Send + Sync {
     async fn create_code(
         &self,
         code_hash: &str,
+        created_by_user_id: Option<&str>,
+        owner_user_id: Option<&str>,
         created_at: OffsetDateTime,
         expires_at: OffsetDateTime,
     ) -> Result<i64, PairingError>;
     async fn list_codes(
         &self,
+        created_by_user_id: Option<&str>,
         limit: i64,
         now: OffsetDateTime,
     ) -> Result<Vec<PairingCodeView>, PairingError>;
@@ -100,6 +103,20 @@ impl PairingService {
     }
 
     pub async fn create_code(&self) -> Result<PairingCode, PairingError> {
+        self.create_code_inner(None).await
+    }
+
+    pub async fn create_code_for_user(
+        &self,
+        user_id: &UserId,
+    ) -> Result<PairingCode, PairingError> {
+        self.create_code_inner(Some(user_id)).await
+    }
+
+    async fn create_code_inner(
+        &self,
+        user_id: Option<&UserId>,
+    ) -> Result<PairingCode, PairingError> {
         let mut bytes = [0_u8; 15];
         getrandom::fill(&mut bytes).map_err(|_| PairingError::Internal)?;
         let encoded = BASE32_NOPAD.encode(&bytes);
@@ -113,7 +130,13 @@ impl PairingService {
         let now = now_utc_millis();
         let pairing_id = self
             .store
-            .create_code(&hash_token(&code), now, now + Duration::from_secs(600))
+            .create_code(
+                &hash_token(&code),
+                user_id.map(UserId::as_str),
+                user_id.map(UserId::as_str),
+                now,
+                now + Duration::from_secs(600),
+            )
             .await?;
         Ok(PairingCode {
             pairing_id,
@@ -123,7 +146,16 @@ impl PairingService {
     }
 
     pub async fn list_codes(&self) -> Result<Vec<PairingCodeView>, PairingError> {
-        self.store.list_codes(20, now_utc_millis()).await
+        self.store.list_codes(None, 20, now_utc_millis()).await
+    }
+
+    pub async fn list_codes_for_creator(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<PairingCodeView>, PairingError> {
+        self.store
+            .list_codes(Some(user_id.as_str()), 20, now_utc_millis())
+            .await
     }
 
     pub async fn start(
@@ -261,6 +293,8 @@ pub enum PairingError {
     AlreadyCompleted,
     #[error("pairing code owner is unavailable")]
     OwnerUnavailable,
+    #[error("account is disabled")]
+    AccountDisabled,
     #[error("pairing storage failed")]
     Storage(#[source] Box<dyn Error + Send + Sync>),
     #[error("pairing internal error")]

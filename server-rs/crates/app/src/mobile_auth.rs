@@ -106,6 +106,11 @@ pub trait MobileAuthStore: Send + Sync {
 
     async fn list_devices(&self) -> Result<Vec<MobileDevice>, MobileStoreError>;
 
+    async fn list_devices_for_user(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<MobileDevice>, MobileStoreError>;
+
     async fn authenticate_access(
         &self,
         token_hash: &str,
@@ -125,6 +130,13 @@ pub trait MobileAuthStore: Send + Sync {
         device_id: &MobileDeviceId,
         now: OffsetDateTime,
     ) -> Result<bool, MobileStoreError>;
+
+    async fn revoke_device_for_user(
+        &self,
+        user_id: &UserId,
+        device_id: &MobileDeviceId,
+        now: OffsetDateTime,
+    ) -> Result<bool, MobileStoreError>;
 }
 
 #[async_trait]
@@ -132,6 +144,12 @@ pub trait MobileSessionRevoker: Send + Sync {
     async fn revoke(&self, actor: &MobileActor) -> Result<(), MobileAuthError>;
 
     async fn revoke_device(&self, device_id: &MobileDeviceId) -> Result<bool, MobileAuthError>;
+
+    async fn revoke_device_for_user(
+        &self,
+        user_id: &UserId,
+        device_id: &MobileDeviceId,
+    ) -> Result<bool, MobileAuthError>;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -194,7 +212,7 @@ impl MobileAuthService {
             return Err(MobileAuthError::Unauthorized);
         }
         if user.status != "active" {
-            return Err(MobileAuthError::Forbidden);
+            return Err(MobileAuthError::DisabledAccount(user.actor_user.id.clone()));
         }
         let now = now_utc_millis();
         let mobile_device_id = random_token("mob_")?;
@@ -273,6 +291,16 @@ impl MobileAuthService {
             .map_err(MobileAuthError::Store)
     }
 
+    pub async fn list_devices_for_user(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<MobileDevice>, MobileAuthError> {
+        self.store
+            .list_devices_for_user(user_id)
+            .await
+            .map_err(MobileAuthError::Store)
+    }
+
     pub async fn logout(&self, actor: &MobileActor) -> Result<(), MobileAuthError> {
         let revoked = self
             .store
@@ -337,6 +365,8 @@ pub enum MobileAuthError {
     Unauthorized,
     #[error("mobile account is disabled")]
     Forbidden,
+    #[error("mobile account is disabled")]
+    DisabledAccount(UserId),
     #[error("mobile credential storage failed")]
     Store(#[source] MobileStoreError),
     #[error("mobile authentication internal error")]

@@ -1,9 +1,7 @@
-use std::net::SocketAddr;
-
 use axum::{
     Router,
     body::Bytes,
-    extract::{ConnectInfo, Path, Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -16,7 +14,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
-use crate::admin::{authenticate_read, authenticate_write, error_response, json_response};
+use crate::{
+    admin::{authenticate_read, authenticate_write, error_response, json_response},
+    source_ip::ClientIp,
+};
 
 #[derive(Clone)]
 struct AccessPolicyState {
@@ -59,7 +60,7 @@ struct CreatePolicyRequest {
 
 async fn create_policy(
     State(state): State<AccessPolicyState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -89,7 +90,7 @@ async fn create_policy(
                 &state.admin,
                 &user,
                 "admin.policy.create",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
                 None,
                 Some(&policy),
             )
@@ -115,7 +116,7 @@ struct UpdatePolicyRequest {
 
 async fn update_policy(
     State(state): State<AccessPolicyState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(policy_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -153,7 +154,7 @@ async fn update_policy(
                 &state.admin,
                 &user,
                 "admin.policy.update",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
                 Some(&change.before),
                 Some(&change.after),
             )
@@ -171,7 +172,7 @@ struct DeletePolicyQuery {
 
 async fn delete_policy(
     State(state): State<AccessPolicyState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
+    client_ip: ClientIp,
     Path(policy_id): Path<String>,
     headers: HeaderMap,
     query: Result<Query<DeletePolicyQuery>, axum::extract::rejection::QueryRejection>,
@@ -193,7 +194,7 @@ async fn delete_policy(
                 &state.admin,
                 &user,
                 "admin.policy.delete",
-                &address.ip().to_string(),
+                &client_ip.to_string(),
                 Some(&policy),
                 None,
             )

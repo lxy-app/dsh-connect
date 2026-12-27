@@ -23,7 +23,7 @@ export DSH_CONNECT_ATTACHMENTS DSH_CONNECT_BOOTSTRAP_TOKEN DSH_CONNECT_LISTEN_AD
 	DSH_CONNECT_DATABASE_URL DSH_CONNECT_ADMIN_ORIGIN \
 	DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD \
 	DSH_CONNECT_BOOTSTRAP_OWNER_NAME DSH_CONNECT_TEST_DATABASE_DIALECT \
-	DSH_CONNECT_TEST_DATABASE_URL DSH_CONNECT_E2E_DATABASE_URL DSH_CONNECT_REQUIRE_PG \
+	DSH_CONNECT_E2E_DATABASE_URL \
 	DSH_CONNECT_PREVIEW_WORKER_URL DSH_CONNECT_PREVIEW_WORKER_TOKEN DSH_CONNECT_PREVIEW_TIMEOUT \
 	DSH_CONNECT_MAX_PREVIEW_BYTES DSH_CONNECT_PREVIEW_LISTEN_ADDR DSH_CONNECT_PREVIEW_SOFFICE \
 	DSH_CONNECT_PREVIEW_CONCURRENCY \
@@ -31,14 +31,27 @@ export DSH_CONNECT_ATTACHMENTS DSH_CONNECT_BOOTSTRAP_TOKEN DSH_CONNECT_LISTEN_AD
 	DSH_CONNECT_INVITATION_EMAIL_MODE DSH_CONNECT_INVITATION_SMTP_ADDR \
 	DSH_CONNECT_INVITATION_SMTP_USERNAME DSH_CONNECT_INVITATION_SMTP_PASSWORD \
 	DSH_CONNECT_INVITATION_SMTP_FROM DSH_CONNECT_INVITATION_SMTP_TLS \
-	DSH_CONNECT_INVITATION_SMTP_TIMEOUT \
-	DSH_CONNECT_RUST_ENABLE_API DSH_CONNECT_RUST_RUN_MIGRATIONS
+	DSH_CONNECT_INVITATION_SMTP_TIMEOUT
+endif
+
+# Do not turn unset optional test settings into exported empty strings. Rust's
+# integration tests distinguish an absent URL (skip) from a configured URL.
+ifeq ($(strip $(DSH_CONNECT_TEST_DATABASE_URL)),)
+unexport DSH_CONNECT_TEST_DATABASE_URL
+else
+export DSH_CONNECT_TEST_DATABASE_URL
+endif
+ifeq ($(strip $(DSH_CONNECT_REQUIRE_PG)),)
+unexport DSH_CONNECT_REQUIRE_PG
+else
+export DSH_CONNECT_REQUIRE_PG
 endif
 
 .PHONY: help db-up db-down db-reset test test-server test-connector test-e2e \
 	test-admin test-admin-e2e test-mobile test-mobile-harmony vet check run-server run-admin run-mobile run-mobile-harmony admin-install \
 	admin-build website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build ent-gen \
-	ent-upgrade-check run-preview-worker build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs
+	ent-upgrade-check run-preview-worker build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs \
+	build-cli run-cli package-cli package-cli-host
 
 help:
 	@echo "db-up          启动 PostgreSQL 18（docker compose）"
@@ -53,6 +66,10 @@ help:
 	@echo "test           全部既有测试（Server + Connector）"
 	@echo "check          vet + Server/Connector 测试与 E2E + Admin 组件测试 + Mobile 检查"
 	@echo "check-server-rs Rust workspace 格式、Clippy 与单元测试"
+	@echo "build-cli      构建 dsh-connect 管理 CLI（release，仅默认 feature）"
+	@echo "run-cli        运行 dsh-connect CLI（参数经 ARGS 传入，如 make run-cli ARGS=\"overview\"）"
+	@echo "package-cli    构建可复现 CLI tar.gz 包（默认 host target，含 LICENSE/NOTICE/TRADEMARK.md/CLI.md/SHA256SUMS，并做 smoke 与 sha 校验）"
+	@echo "package-cli-host package-cli 的 host 别名；CLI_PACKAGE_DIR 默认 .tmp/cli-package，可用 CLI_TARGET/CLI_PACKAGE_DIR 覆盖"
 	@echo "ent-gen        修改 ent/schema 后重新生成实体代码"
 	@echo "ent-upgrade-check 检查 ent 是否已发布含 Go 1.27 修复的正式版"
 	@echo "website-deploy 编译 Website，使用 SSH 密钥通过 SCP 部署到 lxy.app"
@@ -132,6 +149,27 @@ run-server-rs:
 
 run-preview-worker:
 	cd server-rs && cargo run --locked -p dsh-connect-preview-worker
+
+build-cli:
+	cd server-rs && cargo build --release --locked -p dsh-connect-cli
+	@echo "Built CLI: $(ROOT)/server-rs/target/release/dsh-connect"
+
+run-cli:
+	cd server-rs && cargo run --locked -p dsh-connect-cli -- $(ARGS) $(CLI_ARGS)
+
+CLI_TARGET ?=
+CLI_PACKAGE_DIR ?= $(ROOT)/.tmp/cli-package
+CLI_EXPECTED_VERSION ?=
+CLI_SKIP_SMOKE ?= 0
+
+package-cli:
+	CLI_TARGET="$(CLI_TARGET)" \
+	CLI_PACKAGE_DIR="$(CLI_PACKAGE_DIR)" \
+	CLI_EXPECTED_VERSION="$(CLI_EXPECTED_VERSION)" \
+	CLI_SKIP_SMOKE="$(CLI_SKIP_SMOKE)" \
+	bash scripts/ci/package-cli.sh
+
+package-cli-host: package-cli
 
 build-preview-worker:
 	docker build --target preview-worker --tag "$(PREVIEW_WORKER_IMAGE)" .

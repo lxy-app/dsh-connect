@@ -14,11 +14,23 @@ clap.workspace = true
 dsh-connect-adapter.workspace = true
 dsh-connect-app.workspace = true
 dsh-connect-infrastructure.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 secrecy.workspace = true
 time.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tower.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-tungstenite.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true
 
 [lints]
 workspace = true

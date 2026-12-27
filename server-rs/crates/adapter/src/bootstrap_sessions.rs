@@ -10,9 +10,9 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
-    CommandActor, CommandAuthorization, CommandEnvelope, CommandIdentity, CommandRequest,
-    CommandServiceError, CommandTransport, DeviceStore, DurableCommandService, IdempotencyKey,
-    PromptRevocationGate, StoredCommandError, request_hash,
+    AdminService, AuditEntry, CommandActor, CommandAuthorization, CommandEnvelope, CommandIdentity,
+    CommandRequest, CommandServiceError, CommandTransport, DeviceStore, DurableCommandService,
+    IdempotencyKey, PromptRevocationGate, StoredCommandError, request_hash,
 };
 use dsh_connect_domain::{
     CommandMethod, DeviceId, DurableMethod, RequestId, SessionId, WorkspaceId,
@@ -24,6 +24,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde_json::{Value, value::RawValue};
 
+use crate::source_ip::ClientIp;
 use crate::{bootstrap_auth::BootstrapAuthorization, connector::ConnectorHub};
 
 #[derive(Clone)]
@@ -33,6 +34,7 @@ struct BootstrapSessionState {
     catalog: Arc<dyn DeviceStore>,
     gate: PromptRevocationGate,
     token: SecretString,
+    audit: Option<AdminService>,
 }
 
 impl BootstrapSessionState {
@@ -59,6 +61,28 @@ pub fn bootstrap_rest_router(
     gate: PromptRevocationGate,
     token: SecretString,
 ) -> Router {
+    bootstrap_rest_router_inner(hub, commands, catalog, gate, token, None)
+}
+
+pub fn bootstrap_rest_router_with_audit(
+    hub: ConnectorHub,
+    commands: DurableCommandService,
+    catalog: Arc<dyn DeviceStore>,
+    gate: PromptRevocationGate,
+    token: SecretString,
+    admin: AdminService,
+) -> Router {
+    bootstrap_rest_router_inner(hub, commands, catalog, gate, token, Some(admin))
+}
+
+fn bootstrap_rest_router_inner(
+    hub: ConnectorHub,
+    commands: DurableCommandService,
+    catalog: Arc<dyn DeviceStore>,
+    gate: PromptRevocationGate,
+    token: SecretString,
+    audit: Option<AdminService>,
+) -> Router {
     Router::new()
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{sessionId}/page", get(page_session))
@@ -71,11 +95,13 @@ pub fn bootstrap_rest_router(
             catalog,
             gate,
             token,
+            audit,
         })
 }
 
 async fn list_sessions(
     State(state): State<BootstrapSessionState>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     RawQuery(raw): RawQuery,
 ) -> Response {
@@ -114,13 +140,16 @@ async fn list_sessions(
         params,
         timeout,
         None,
+        None,
         authorization,
+        client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
     )
     .await
 }
 
 async fn create_session(
     State(state): State<BootstrapSessionState>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -157,12 +186,15 @@ async fn create_session(
         params,
         timeout,
         Some(workspace_id),
+        None,
+        client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
     )
     .await
 }
 
 async fn page_session(
     State(state): State<BootstrapSessionState>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     Path(session_id): Path<String>,
     RawQuery(raw): RawQuery,
@@ -211,13 +243,16 @@ async fn page_session(
         params,
         timeout,
         None,
+        Some(session_id.as_str().to_owned()),
         authorization,
+        client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
     )
     .await
 }
 
 async fn prompt_session(
     State(state): State<BootstrapSessionState>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     Path(session_id): Path<String>,
     body: Bytes,
@@ -265,6 +300,7 @@ async fn prompt_session(
         Ok(mode) => mode,
         Err(error) => return command_error_response(error),
     };
+    let session_id_for_audit = session_id.as_str().to_owned();
     let session_id = match json_raw(session_id.as_str().to_owned()) {
         Ok(session_id) => session_id,
         Err(error) => return command_error_response(error),
@@ -297,12 +333,15 @@ async fn prompt_session(
         params,
         timeout,
         None,
+        Some(session_id_for_audit),
+        client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
     )
     .await
 }
 
 async fn cancel_session(
     State(state): State<BootstrapSessionState>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     Path(session_id): Path<String>,
     body: Bytes,
@@ -340,11 +379,14 @@ async fn cancel_session(
         params,
         timeout,
         Some(request_id),
+        Some(session_id.as_str().to_owned()),
         authorization,
+        client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_read(
     state: BootstrapSessionState,
     device_id: DeviceId,
@@ -352,7 +394,9 @@ async fn execute_read(
     params: Vec<u8>,
     timeout: Duration,
     request_id: Option<RequestId>,
+    session_id: Option<String>,
     authorization: BootstrapAuthorization,
+    source_ip: String,
 ) -> Response {
     let request_id = match request_id {
         Some(request_id) => request_id,
@@ -361,33 +405,82 @@ async fn execute_read(
             Err(error) => return command_error_response(error),
         },
     };
+    let audit_action = method.as_str();
+    let audit_device_id = device_id.as_str().to_owned();
+    let audit_request_id = request_id.as_str().to_owned();
     if let Err(error) = authorization.authorize().await {
+        record_bootstrap_audit(
+            &state.audit,
+            audit_action,
+            &audit_request_id,
+            &audit_device_id,
+            session_id.as_deref(),
+            &source_ip,
+            Some(&error.code),
+        )
+        .await;
         return command_error_response(error);
     }
     let Some(transport) = state.hub.get(&device_id) else {
-        return command_error_response(StoredCommandError {
+        let error = StoredCommandError {
             code: "device_offline".to_owned(),
             message: "desktop Connector is offline".to_owned(),
             retryable: true,
             details: Some(br#"{"submitted":false}"#.to_vec()),
-        });
+        };
+        record_bootstrap_audit(
+            &state.audit,
+            audit_action,
+            &audit_request_id,
+            &audit_device_id,
+            session_id.as_deref(),
+            &source_ip,
+            Some(&error.code),
+        )
+        .await;
+        return command_error_response(error);
     };
     match transport
         .execute(CommandEnvelope {
             wire_request_id: request_id.as_str().to_owned(),
             method,
-            device_id,
+            device_id: device_id.clone(),
             params,
             timeout,
             submission_fence: None,
         })
         .await
     {
-        Ok(result) => raw_response(result),
-        Err(failure) => command_error_response(failure.error),
+        Ok(result) => {
+            record_bootstrap_audit(
+                &state.audit,
+                audit_action,
+                &audit_request_id,
+                &audit_device_id,
+                session_id.as_deref(),
+                &source_ip,
+                None,
+            )
+            .await;
+            raw_response(result)
+        }
+        Err(failure) => {
+            record_bootstrap_audit(
+                &state.audit,
+                audit_action,
+                &audit_request_id,
+                &audit_device_id,
+                session_id.as_deref(),
+                &source_ip,
+                Some(&failure.error.code),
+            )
+            .await;
+            command_error_response(failure.error)
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_durable(
     state: BootstrapSessionState,
     method: DurableMethod,
@@ -396,6 +489,8 @@ async fn execute_durable(
     params: Vec<u8>,
     timeout: Duration,
     workspace_id: Option<WorkspaceId>,
+    session_id: Option<String>,
+    source_ip: String,
 ) -> Response {
     let identity = CommandIdentity {
         method,
@@ -403,7 +498,9 @@ async fn execute_durable(
         request_hash: request_hash(method, &device_id, &params),
     };
     let authorization = Arc::new(state.authorization(device_id.clone(), workspace_id, "prompt"));
-    match state
+    let audit_request_id = request_id.as_str().to_owned();
+    let audit_device_id = device_id.as_str().to_owned();
+    let result = state
         .commands
         .execute(CommandRequest {
             key: IdempotencyKey {
@@ -416,8 +513,26 @@ async fn execute_durable(
             authorization: Some(authorization.clone()),
             submission_fence: Some(authorization),
         })
-        .await
-    {
+        .await;
+    let error_code = match &result {
+        Ok(inner) => match inner.as_ref() {
+            Ok(_) => None,
+            Err(error) => Some(error.code.clone()),
+        },
+        Err(CommandServiceError::Overloaded) => Some("rate_limited".to_owned()),
+        Err(CommandServiceError::ShuttingDown) => Some("device_offline".to_owned()),
+    };
+    record_bootstrap_audit(
+        &state.audit,
+        method.as_str(),
+        &audit_request_id,
+        &audit_device_id,
+        session_id.as_deref(),
+        &source_ip,
+        error_code.as_deref(),
+    )
+    .await;
+    match result {
         Ok(result) => match result.as_ref() {
             Ok(result) => raw_response(result.clone()),
             Err(error) => command_error_response(error.clone()),
@@ -435,6 +550,40 @@ async fn execute_durable(
             details: None,
         }),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_bootstrap_audit(
+    admin: &Option<AdminService>,
+    action: &str,
+    request_id: &str,
+    device_id: &str,
+    session_id: Option<&str>,
+    source_ip: &str,
+    error_code: Option<&str>,
+) {
+    let Some(admin) = admin else {
+        return;
+    };
+    let mut entry = AuditEntry::new(
+        action,
+        "bootstrap",
+        if error_code.is_some() {
+            "error"
+        } else {
+            "success"
+        },
+    )
+    .request_id(request_id)
+    .device_id(device_id)
+    .source_ip(source_ip);
+    if let Some(session_id) = session_id {
+        entry = entry.session_id(session_id);
+    }
+    if let Some(code) = error_code {
+        entry = entry.error_code(code);
+    }
+    admin.record_audit(entry).await;
 }
 
 #[derive(Default)]

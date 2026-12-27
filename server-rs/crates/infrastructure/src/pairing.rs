@@ -24,32 +24,60 @@ impl PairingStore for PgPairingStore {
     async fn create_code(
         &self,
         code_hash: &str,
+        created_by_user_id: Option<&str>,
+        owner_user_id: Option<&str>,
         created_at: OffsetDateTime,
         expires_at: OffsetDateTime,
     ) -> Result<i64, PairingError> {
-        sqlx::query_scalar(
-            "INSERT INTO pairing_codes (code_hash, created_at, expires_at)
-             VALUES ($1, $2, $3) RETURNING id",
+        let mut tx = self
+            .database
+            .pool()
+            .begin()
+            .await
+            .map_err(PairingError::storage)?;
+        if let Some(owner_user_id) = owner_user_id {
+            let status = sqlx::query_scalar::<_, String>(
+                "SELECT status FROM users WHERE id = $1 FOR UPDATE",
+            )
+            .bind(owner_user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(PairingError::storage)?;
+            if status.as_deref() != Some("active") {
+                return Err(PairingError::AccountDisabled);
+            }
+        }
+        let id = sqlx::query_scalar(
+            "INSERT INTO pairing_codes
+             (code_hash, created_by_user_id, owner_user_id, created_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
         )
         .bind(code_hash)
+        .bind(created_by_user_id)
+        .bind(owner_user_id)
         .bind(created_at)
         .bind(expires_at)
-        .fetch_one(self.database.pool())
+        .fetch_one(&mut *tx)
         .await
-        .map_err(PairingError::storage)
+        .map_err(PairingError::storage)?;
+        tx.commit().await.map_err(PairingError::storage)?;
+        Ok(id)
     }
 
     async fn list_codes(
         &self,
+        created_by_user_id: Option<&str>,
         limit: i64,
         now: OffsetDateTime,
     ) -> Result<Vec<PairingCodeView>, PairingError> {
         let rows = sqlx::query(
             "SELECT p.id, p.created_at, p.expires_at, p.used_at, p.device_id, d.status
              FROM pairing_codes p LEFT JOIN devices d ON d.id = p.device_id
+             WHERE ($2::varchar IS NULL OR p.created_by_user_id = $2)
              ORDER BY p.created_at DESC, p.id DESC LIMIT $1",
         )
         .bind(limit)
+        .bind(created_by_user_id)
         .fetch_all(self.database.pool())
         .await
         .map_err(PairingError::storage)?;

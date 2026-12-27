@@ -69,6 +69,23 @@ impl MobileSessionRevoker for PgMobileSessionRevoker {
     async fn revoke_device(&self, device_id: &MobileDeviceId) -> Result<bool, MobileAuthError> {
         self.revoke_by_id(device_id).await
     }
+
+    async fn revoke_device_for_user(
+        &self,
+        user_id: &UserId,
+        device_id: &MobileDeviceId,
+    ) -> Result<bool, MobileAuthError> {
+        let _guard = self.gate.lock_revocation().await;
+        let revoked = self
+            .store
+            .revoke_device_for_user(user_id, device_id, OffsetDateTime::now_utc())
+            .await
+            .map_err(MobileAuthError::Store)?;
+        if revoked {
+            self.events.close_mobile_device(device_id);
+        }
+        Ok(revoked)
+    }
 }
 
 #[async_trait]
@@ -175,6 +192,22 @@ impl MobileAuthStore for PgMobileAuthStore {
                     created_at, updated_at, last_seen_at, revoked_at
              FROM mobile_devices ORDER BY created_at DESC",
         )
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(MobileStoreError::storage)?;
+        rows.iter().map(device_from_row).collect()
+    }
+
+    async fn list_devices_for_user(
+        &self,
+        user_id: &UserId,
+    ) -> Result<Vec<MobileDevice>, MobileStoreError> {
+        let rows = sqlx::query(
+            "SELECT id, user_id, device_name, platform, app_version, status,
+                    created_at, updated_at, last_seen_at, revoked_at
+             FROM mobile_devices WHERE user_id = $1 ORDER BY created_at DESC",
+        )
+        .bind(user_id.as_str())
         .fetch_all(self.database.pool())
         .await
         .map_err(MobileStoreError::storage)?;
@@ -340,6 +373,28 @@ impl MobileAuthStore for PgMobileAuthStore {
              WHERE id = $1",
         )
         .bind(device_id.as_str())
+        .bind(now)
+        .execute(self.database.pool())
+        .await
+        .map_err(MobileStoreError::storage)?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn revoke_device_for_user(
+        &self,
+        user_id: &UserId,
+        device_id: &MobileDeviceId,
+        now: OffsetDateTime,
+    ) -> Result<bool, MobileStoreError> {
+        let result = sqlx::query(
+            "UPDATE mobile_devices SET status = 'revoked',
+             access_token_hash = '', refresh_token_hash = '', previous_refresh_token_hash = '',
+             access_expires_at = NULL, refresh_expires_at = NULL,
+             previous_refresh_expires_at = NULL, revoked_at = $3, updated_at = $3
+             WHERE id = $1 AND user_id = $2",
+        )
+        .bind(device_id.as_str())
+        .bind(user_id.as_str())
         .bind(now)
         .execute(self.database.pool())
         .await

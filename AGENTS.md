@@ -21,7 +21,7 @@ server/internal/server/      REST/WSS、Hub、认证、授权与事件中继
 server/internal/store/       PostgreSQL/SQLite + ent 持久化
 server/ent/schema/           ent schema（手写）
 server/ent/                  ent 生成代码（除 schema 外不要手改）
-server-rs/                   Rust Server + AI/运维 CLI（初始化阶段；PostgreSQL 18 only）
+server-rs/                   Rust Server + AI/运维 CLI（PostgreSQL 18 only）
 docs/                        架构、产品、实施路线与验收说明
 prototype/                   独立 HTML 交互原型（产品 + 官网），不连接真实服务
 ```

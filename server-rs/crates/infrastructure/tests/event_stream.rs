@@ -68,6 +68,67 @@ async fn mobile_follow_receives_opening_filtered_events_revocation_and_unfollow(
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.expect("server");
     });
+    let http = reqwest::Client::new();
+    let valid_query = "deviceId=dev-events&workspaceId=ws-1&sessionId=ses-1";
+    expect_event_http_error(
+        &http,
+        address,
+        valid_query,
+        None,
+        401,
+        "unauthorized",
+        "mobile access token required",
+    )
+    .await;
+    expect_event_http_error(
+        &http,
+        address,
+        "deviceId=&workspaceId=ws-1&sessionId=ses-1",
+        Some("wrong-token"),
+        401,
+        "unauthorized",
+        "mobile access token is invalid or expired",
+    )
+    .await;
+    for query in [
+        "deviceId=&workspaceId=ws-1&sessionId=ses-1".to_owned(),
+        "deviceId=dev-events&workspaceId=&sessionId=ses-1".to_owned(),
+        "deviceId=dev-events&workspaceId=ws-1&sessionId=".to_owned(),
+        format!("{valid_query}&cursor={}", "c".repeat(4097)),
+    ] {
+        expect_event_http_error(
+            &http,
+            address,
+            &query,
+            Some(&session.access_token),
+            400,
+            "invalid_request",
+            "deviceId, workspaceId and sessionId are required; cursor must be at most 4096 bytes",
+        )
+        .await;
+    }
+    for timeout in ["0", "-1", "120001", "abc", "1.5", "%205", "5%20"] {
+        expect_event_http_error(
+            &http,
+            address,
+            &format!("{valid_query}&timeoutMs={timeout}"),
+            Some(&session.access_token),
+            400,
+            "invalid_request",
+            "timeoutMs must be between 1 and 120000",
+        )
+        .await;
+    }
+    expect_event_http_error(
+        &http,
+        address,
+        valid_query,
+        Some(&session.access_token),
+        400,
+        "invalid_request",
+        "WebSocket upgrade is required",
+    )
+    .await;
     let mut connector_request = format!("ws://{address}/v1/connector/ws")
         .into_client_request()
         .expect("request");
@@ -91,6 +152,7 @@ async fn mobile_follow_receives_opening_filtered_events_revocation_and_unfollow(
     assert_eq!(follow_command["params"]["stream"], true);
     assert_eq!(follow_command["params"]["compact"], true);
     assert_eq!(follow_command["params"]["cursor"], "cursor-7");
+    assert_eq!(follow_command["timeoutMs"], 15000);
     let wire = follow_command["requestId"].as_str().expect("wire id");
     connector
         .send(Message::Text(
@@ -138,11 +200,14 @@ async fn mobile_follow_receives_opening_filtered_events_revocation_and_unfollow(
     assert_eq!(replaced["type"], "error");
     assert_eq!(replaced["error"]["code"], "device_offline");
     connector = replacement;
-    mobile = connect_async(url.as_str())
+    let replacement_url = format!("{url}&timeoutMs=2500");
+    mobile = connect_async(replacement_url.as_str())
         .await
         .expect("mobile after replacement")
         .0;
     let replacement_follow = next_json(&mut connector).await;
+    assert_eq!(replacement_follow["method"], "session.follow");
+    assert_eq!(replacement_follow["timeoutMs"], 2500);
     follow_id = replacement_follow["params"]["followId"]
         .as_str()
         .expect("replacement follow id")
@@ -192,6 +257,34 @@ async fn mobile_follow_receives_opening_filtered_events_revocation_and_unfollow(
     server.abort();
     database.close().await;
     test.cleanup().await;
+}
+
+async fn expect_event_http_error(
+    http: &reqwest::Client,
+    address: std::net::SocketAddr,
+    query: &str,
+    token: Option<&str>,
+    expected_status: u16,
+    code: &str,
+    message: &str,
+) {
+    let mut request = http.get(format!("http://{address}/v1/mobile/events/ws?{query}"));
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let response = request.send().await.expect("event error response");
+    assert_eq!(response.status().as_u16(), expected_status);
+    assert_eq!(response.headers()["Cache-Control"], "no-store");
+    assert!(
+        response.headers()["Content-Type"]
+            .to_str()
+            .expect("JSON content type")
+            .starts_with("application/json")
+    );
+    let body: Value = response.json().await.expect("event error JSON");
+    assert_eq!(body["v"], 1);
+    assert_eq!(body["error"]["code"], code);
+    assert_eq!(body["error"]["message"], message);
 }
 
 async fn send_event(connector: &mut Client, kind: &str, data: Value) {

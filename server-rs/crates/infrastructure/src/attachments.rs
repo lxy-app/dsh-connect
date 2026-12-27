@@ -38,6 +38,16 @@ impl AttachmentStore for PgAttachmentStore {
         Ok(())
     }
 
+    async fn touch_blob(&self, sha256: &str, now: OffsetDateTime) -> Result<(), AttachmentError> {
+        sqlx::query("UPDATE attachment_blobs SET last_used_at = $2 WHERE id = $1")
+            .bind(sha256)
+            .bind(now)
+            .execute(self.database.pool())
+            .await
+            .map_err(AttachmentError::storage)?;
+        Ok(())
+    }
+
     async fn create_upload(
         &self,
         record: &AttachmentRecord,
@@ -371,6 +381,14 @@ mod tests {
 
     fn base_options() -> Option<PgConnectOptions> {
         match std::env::var("DSH_CONNECT_TEST_DATABASE_URL") {
+            Ok(url) if url.trim().is_empty() => {
+                if std::env::var("DSH_CONNECT_REQUIRE_PG").as_deref() == Ok("1") {
+                    panic!(
+                        "DSH_CONNECT_TEST_DATABASE_URL must not be empty when DSH_CONNECT_REQUIRE_PG=1"
+                    );
+                }
+                None
+            }
             Ok(url) => Some(
                 PgConnectOptions::from_str(&url).expect("DSH_CONNECT_TEST_DATABASE_URL is valid"),
             ),
@@ -779,6 +797,78 @@ mod tests {
                 untouched_failed.error_code.as_deref(),
                 Some("attachment_denied")
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn touch_blob_updates_only_last_used_at_for_indexed_blobs() {
+        with_store(|store| async move {
+            let created_at = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("time");
+            let touched_at = created_at + Duration::hours(1);
+            let sha256 = "cd".repeat(32);
+            store
+                .put_blob(&AttachmentBlob {
+                    sha256: sha256.clone(),
+                    mime: "image/png".to_owned(),
+                    bytes: 3,
+                    storage_path: "/original/blob".to_owned(),
+                    created_at,
+                })
+                .await
+                .expect("put blob");
+            store
+                .touch_blob(&sha256, touched_at)
+                .await
+                .expect("touch blob");
+            let row: (OffsetDateTime, OffsetDateTime, String, i64, String) = sqlx::query_as(
+                "SELECT created_at,last_used_at,mime,bytes,storage_path
+                 FROM attachment_blobs WHERE id = $1",
+            )
+            .bind(&sha256)
+            .fetch_one(store.database.pool())
+            .await
+            .expect("blob row");
+            assert_eq!(row.0, created_at);
+            assert_eq!(row.1, touched_at);
+            assert_eq!(row.2, "image/png");
+            assert_eq!(row.3, 3);
+            assert_eq!(row.4, "/original/blob");
+
+            let replaced_at = created_at + Duration::hours(2);
+            store
+                .put_blob(&AttachmentBlob {
+                    sha256: sha256.clone(),
+                    mime: "text/plain".to_owned(),
+                    bytes: 99,
+                    storage_path: "/replacement/blob".to_owned(),
+                    created_at: replaced_at,
+                })
+                .await
+                .expect("put existing blob");
+            let row: (OffsetDateTime, OffsetDateTime, String, i64, String) = sqlx::query_as(
+                "SELECT created_at,last_used_at,mime,bytes,storage_path
+                 FROM attachment_blobs WHERE id = $1",
+            )
+            .bind(&sha256)
+            .fetch_one(store.database.pool())
+            .await
+            .expect("existing blob row");
+            assert_eq!(row.0, created_at);
+            assert_eq!(row.1, replaced_at);
+            assert_eq!(row.2, "image/png");
+            assert_eq!(row.3, 3);
+            assert_eq!(row.4, "/original/blob");
+
+            store
+                .touch_blob("missing", touched_at)
+                .await
+                .expect("missing touch is a no-op");
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_blobs")
+                .fetch_one(store.database.pool())
+                .await
+                .expect("blob count");
+            assert_eq!(count, 1);
         })
         .await;
     }

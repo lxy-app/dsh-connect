@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 bcrypt.workspace = true
 chrono-tz = "0.10"
 config.workspace = true
@@ -16,6 +17,8 @@ dsh-connect-app.workspace = true
 dsh-connect-domain.workspace = true
 hex.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,7 +28,9 @@ subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tokio-util.workspace = true
+webpki-roots.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
@@ -39,7 +44,9 @@ futures-util.workspace = true
 reqwest.workspace = true
 sha2.workspace = true
 hex.workspace = true
+hmac.workspace = true
 tokio-tungstenite.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

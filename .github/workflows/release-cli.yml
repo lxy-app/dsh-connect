@@ -1,0 +1,257 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      # Tags must be cli-v<SemVer> (for example cli-v0.4.0 or cli-v0.4.0-rc.1);
+      # scripts/ci/release-version.sh enforces strict SemVer on the suffix.
+      - 'cli-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version used only for the CLI package dry-run (for example 0.4.0; must match Cargo package version)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: release-cli
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Validate Version and CI Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      stable: ${{ steps.version.outputs.stable }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve and validate version
+        id: version
+        run: bash scripts/ci/release-version.sh cli "$MANUAL_VERSION"
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+
+      - name: Match Cargo package version
+        run: |
+          set -euo pipefail
+          cargo_version="$(cargo metadata --format-version 1 --locked --no-deps --manifest-path server-rs/Cargo.toml | jq -r '.packages[] | select(.name == "dsh-connect-cli") | .version')"
+          if [[ -z "$cargo_version" || "$cargo_version" != "$EXPECTED_VERSION" ]]; then
+            echo "Cargo package dsh-connect-cli version ($cargo_version) does not match release version ($EXPECTED_VERSION)." >&2
+            exit 1
+          fi
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+
+      - name: Require a successful CI Gate on this commit
+        run: bash scripts/ci/verify-ci-gate.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    name: Build ${{ matrix.label }}
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS arm64 and Linux x64 build natively and execute --version/--help smoke.
+          - label: macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+          # macos-13 was retired by GitHub (2025-12). The native Intel label macos-15-intel
+          # is newer than the actionlint v1.7.7 pin used by CI and would fail runner-label lint
+          # until actionlint is upgraded (>= v1.7.8) or configured. Cross-compiling
+          # x86_64-apple-darwin on the arm64 macos-15 runner avoids that while producing a real
+          # x86_64 release binary; smoke executes it when Rosetta 2 is available and otherwise
+          # verifies archive SHA256SUMS and lipo architecture without executing it.
+          - label: macos-x64
+            os: macos-15
+            target: x86_64-apple-darwin
+          - label: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Rust toolchain and target
+        run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt --target "${{ matrix.target }}"
+
+      - name: Build, package, and verify CLI release archive
+        run: |
+          set -euo pipefail
+          skip_smoke=0
+          host_triple="$(cd server-rs && rustc -vV | sed -n 's/^host: //p')"
+          if [[ "${{ matrix.target }}" != "$host_triple" ]]; then
+            echo "Target ${{ matrix.target }} differs from runner host $host_triple (cross-arch build)."
+            if [[ "$(uname -s)" == "Darwin" ]] && arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+              echo 'Rosetta 2 is usable on this runner; running execution smoke on the cross-built x86_64 binary.'
+            else
+              echo 'Cross-arch execution is unavailable; verifying archive/SHA256SUMS and lipo architecture without executing the binary.'
+              skip_smoke=1
+            fi
+          fi
+          make package-cli \
+            CLI_TARGET="${{ matrix.target }}" \
+            CLI_PACKAGE_DIR="$RUNNER_TEMP/cli-package" \
+            CLI_EXPECTED_VERSION="${{ needs.verify.outputs.version }}" \
+            CLI_SKIP_SMOKE="$skip_smoke"
+
+      - name: Upload CLI package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.label }}
+          path: |
+            ${{ runner.temp }}/cli-package/dsh-connect-${{ needs.verify.outputs.version }}-${{ matrix.target }}.tar.gz
+            ${{ runner.temp }}/cli-package/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Record dry-run result
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          echo 'Dry-run only: packages were uploaded as workflow artifacts only. No GitHub Release was created and nothing was published.' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish GitHub Release
+    if: github.event_name == 'push'
+    needs: [verify, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js for version checks
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Download all matrix package artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          path: ${{ runner.temp }}/cli-artifacts
+          merge-multiple: false
+
+      - name: Verify and assemble release assets
+        run: |
+          set -euo pipefail
+          assets_dir="$RUNNER_TEMP/cli-release-assets"
+          rm -rf "$assets_dir"
+          mkdir -p "$assets_dir"
+
+          for label in macos-arm64 macos-x64 linux-x64; do
+            artifact_dir="$RUNNER_TEMP/cli-artifacts/cli-$label"
+            if [[ ! -f "$artifact_dir/SHA256SUMS" ]]; then
+              echo "Missing SHA256SUMS in workflow artifact cli-$label." >&2
+              exit 1
+            fi
+            (cd "$artifact_dir" && sha256sum -c SHA256SUMS)
+          done
+
+          shopt -s nullglob
+          for tarball in "$RUNNER_TEMP/cli-artifacts/cli-"*/dsh-connect-*.tar.gz; do
+            cp "$tarball" "$assets_dir/"
+          done
+
+          expected_archives=(
+            "dsh-connect-$RELEASE_VERSION-aarch64-apple-darwin.tar.gz"
+            "dsh-connect-$RELEASE_VERSION-x86_64-apple-darwin.tar.gz"
+            "dsh-connect-$RELEASE_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          )
+          for name in "${expected_archives[@]}"; do
+            if [[ ! -f "$assets_dir/$name" ]]; then
+              echo "Missing expected release archive: $name" >&2
+              exit 1
+            fi
+          done
+          collected=("$assets_dir"/*.tar.gz)
+          if [[ "${#collected[@]}" -ne 3 ]]; then
+            echo "Expected exactly 3 release archives, found ${#collected[@]}." >&2
+            exit 1
+          fi
+
+          verify_root="$(mktemp -d)"
+          trap 'rm -rf "$verify_root"' EXIT
+          for archive in "${collected[@]}"; do
+            name="$(basename "$archive" .tar.gz)"
+            mkdir -p "$verify_root/$name"
+            tar -xzf "$archive" -C "$verify_root/$name"
+            (cd "$verify_root/$name/$name" && sha256sum -c SHA256SUMS)
+          done
+
+          # Smoke the exact Linux x64 binary on its native OS before publishing.
+          native_pkg="$verify_root/dsh-connect-$RELEASE_VERSION-x86_64-unknown-linux-gnu/dsh-connect-$RELEASE_VERSION-x86_64-unknown-linux-gnu"
+          linux_version_output="$(env -i HOME="$verify_root" TMPDIR="$verify_root" PATH="/usr/bin:/bin" "$native_pkg/dsh-connect" --version)"
+          if [[ "$linux_version_output" != "dsh-connect $RELEASE_VERSION" ]]; then
+            echo "Unexpected Linux binary --version output: $linux_version_output" >&2
+            exit 1
+          fi
+          env -i HOME="$verify_root" TMPDIR="$verify_root" PATH="/usr/bin:/bin" "$native_pkg/dsh-connect" --help >/dev/null
+
+          (cd "$assets_dir" && LC_ALL=C sha256sum "${expected_archives[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+
+      - name: Prevent stable CLI release rollback
+        if: needs.verify.outputs.stable == 'true'
+        run: |
+          set -euo pipefail
+          tags_output="$(gh release list --limit 200 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName | select(startswith("cli-v")) | sub("^cli-v"; "") | select(contains("-") | not)')"
+          current="$(printf '%s\n' "$tags_output" | sed '/^$/d' | sort -V | tail -n 1)"
+          if [[ -n "$current" ]]; then
+            node scripts/ci/require-newer-version.mjs "$RELEASE_VERSION" "$current"
+          else
+            echo 'No previous stable CLI release found; release approval confirms the initial baseline.'
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+
+      - name: Create GitHub Release with CLI packages
+        run: |
+          set -euo pipefail
+          release_args=(--title "CLI $RELEASE_VERSION" --generate-notes)
+          if [[ "$RELEASE_STABLE" != 'true' ]]; then
+            release_args+=(--prerelease --latest=false)
+          else
+            release_args+=(--latest)
+          fi
+          gh release create "$RELEASE_TAG" "$ASSETS_DIR"/*.tar.gz "$ASSETS_DIR/SHA256SUMS" "${release_args[@]}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_STABLE: ${{ needs.verify.outputs.stable }}
+          ASSETS_DIR: ${{ runner.temp }}/cli-release-assets
+
+      - name: Record published release
+        run: |
+          set -euo pipefail
+          url="$(gh release view "$RELEASE_TAG" --json url --jq .url)"
+          {
+            echo "Published CLI GitHub Release: $url"
+            echo "- Version: \`$RELEASE_VERSION\`"
+            echo "- Marked as Latest: \`$RELEASE_STABLE\`"
+            echo '- Assets: macOS arm64, macOS x64, Linux x64 tar.gz archives + unified SHA256SUMS'
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_STABLE: ${{ needs.verify.outputs.stable }}

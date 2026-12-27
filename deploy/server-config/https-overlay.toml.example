@@ -1,0 +1,37 @@
+# Snippet to MERGE into your existing server-rs/config.toml (do NOT replace the
+# whole file, and do NOT keep duplicate keys in TOML). All required secrets such
+# as bootstrap_token, database_url, and owner_* stay in your untracked config.toml.
+
+# Inside the container: 0.0.0.0 so other containers / port forwarding can reach
+# it. Host exposure is separately restricted to loopback by Compose ports.
+# On bare metal you may use "127.0.0.1:8787" behind a host-local Nginx instead.
+listen_addr = "0.0.0.0:8787"
+
+# External public HTTPS origin returned in pairing info and admin settings.
+# MUST be https:// (never http://, never 127.0.0.1, never internal service DNS).
+# Use origin only (scheme + host + optional non-443 port), NO sub-path prefix:
+# clients append /v1/... paths directly (e.g. /v1/connector/ws).
+server_url = "https://connect.example.com"
+
+# Only trust the REAL reverse proxy hop(s) to send X-Forwarded-For.
+# Fail-safe default is []: NO forwarding headers are trusted and X-Forwarded-For
+# is ignored (audit/rate-limit then see the proxy's IP until configured).
+# Before production traffic, replace [] with the actual proxy peer CIDR seen by
+# the backend container (see deploy/README.md for exact lookup commands).
+# NEVER use "0.0.0.0/0" or "::/0" — that lets clients spoof X-Forwarded-For.
+# Examples (uncomment/replace with ONE that matches your actual topology):
+#   - Host Nginx -> 127.0.0.1:8787 published port: bridge gateway IP, e.g. ["172.18.0.1/32"]
+#   - Container tls-nginx on default bridge: its bridge subnet CIDR, e.g. ["172.18.0.0/16"]
+#   - Only when proxy runs on the SAME network namespace (bare metal loopback):
+#     ["127.0.0.1/32", "::1/128"]  (NOTE: loopback does NOT reach into containers)
+trusted_proxy_cidrs = []
+
+# Explicitly enable business API once PostgreSQL 18 DSN and secrets are set.
+# Only a dedicated migration run may set run_migrations = true; never run Go and
+# Rust migrations concurrently against the same database.
+api_enabled = true
+run_migrations = false
+
+# Required if mobile clients upload attachments (20 MiB default per blob).
+attachments_mode = "readwrite"
+attachment_dir = "/data/attachments"

@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -8,7 +7,7 @@ use std::{
 use axum::{
     Router,
     body::{Body, Bytes},
-    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
@@ -17,10 +16,10 @@ use axum::{
     routing::{get, post},
 };
 use dsh_connect_app::{
-    CommandActor, CommandServiceError, GeneratedExpertRef, MobileActor, MobileAuthError,
-    MobileAuthService, MobileLoginInput, MobilePlatform, MobileSession, MobileSessionRevoker,
-    PromptError, PromptMode, PromptRequest, PromptService, StoredCommandError,
-    normalize_mobile_email,
+    AdminService, AuditEntry, CommandActor, CommandServiceError, GeneratedExpertRef, MobileActor,
+    MobileAuthError, MobileAuthService, MobileLoginInput, MobilePlatform, MobileSession,
+    MobileSessionRevoker, PromptError, PromptMode, PromptRequest, PromptService,
+    StoredCommandError, normalize_mobile_email,
 };
 use dsh_connect_domain::{DeviceId, RequestId, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
@@ -32,6 +31,7 @@ use serde_json::value::RawValue;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::attachments::AttachmentService;
+use crate::source_ip::ClientIp;
 
 const BODY_LIMIT: usize = 64 * 1024;
 
@@ -42,10 +42,11 @@ struct MobileState {
     revoker: Option<Arc<dyn MobileSessionRevoker>>,
     attachments: Option<AttachmentService>,
     limiter: Arc<LoginRateLimiter>,
+    admin: Option<AdminService>,
 }
 
 pub fn mobile_router(auth: MobileAuthService, prompts: PromptService) -> Router {
-    mobile_router_inner(auth, prompts, None, None)
+    mobile_router_inner(auth, prompts, None, None, None)
 }
 
 pub fn mobile_router_with_revoker(
@@ -53,7 +54,7 @@ pub fn mobile_router_with_revoker(
     prompts: PromptService,
     revoker: Arc<dyn MobileSessionRevoker>,
 ) -> Router {
-    mobile_router_inner(auth, prompts, Some(revoker), None)
+    mobile_router_inner(auth, prompts, Some(revoker), None, None)
 }
 
 pub fn mobile_router_with_attachments(
@@ -62,7 +63,17 @@ pub fn mobile_router_with_attachments(
     revoker: Arc<dyn MobileSessionRevoker>,
     attachments: AttachmentService,
 ) -> Router {
-    mobile_router_inner(auth, prompts, Some(revoker), Some(attachments))
+    mobile_router_inner(auth, prompts, Some(revoker), Some(attachments), None)
+}
+
+pub fn mobile_router_with_attachments_and_audit(
+    auth: MobileAuthService,
+    prompts: PromptService,
+    revoker: Arc<dyn MobileSessionRevoker>,
+    attachments: AttachmentService,
+    admin: AdminService,
+) -> Router {
+    mobile_router_inner(auth, prompts, Some(revoker), Some(attachments), Some(admin))
 }
 
 fn mobile_router_inner(
@@ -70,6 +81,7 @@ fn mobile_router_inner(
     prompts: PromptService,
     revoker: Option<Arc<dyn MobileSessionRevoker>>,
     attachments: Option<AttachmentService>,
+    admin: Option<AdminService>,
 ) -> Router {
     Router::new()
         .route("/v1/mobile/auth/login", post(login))
@@ -84,14 +96,11 @@ fn mobile_router_inner(
             revoker,
             attachments,
             limiter: Arc::new(LoginRateLimiter::default()),
+            admin,
         })
 }
 
-async fn login(
-    State(state): State<MobileState>,
-    ConnectInfo(address): ConnectInfo<SocketAddr>,
-    body: Bytes,
-) -> Response {
+async fn login(State(state): State<MobileState>, client_ip: ClientIp, body: Bytes) -> Response {
     let request: MobileLoginRequest = match parse_json(&body) {
         Ok(request) => request,
         Err(response) => return response,
@@ -109,9 +118,19 @@ async fn login(
             );
         }
     };
-    let source_ip = address.ip().to_string();
+    let source_ip = client_ip.to_string();
     let key = format!("{source_ip}\0{}", normalize_mobile_email(&request.email));
     let Some(attempt) = state.limiter.acquire(&key, OffsetDateTime::now_utc()) else {
+        record_mobile_audit(
+            state.admin.as_ref(),
+            "mobile.login",
+            "anonymous",
+            "error",
+            Some("rate_limited"),
+            None,
+            &source_ip,
+        )
+        .await;
         return api_error(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
@@ -133,6 +152,16 @@ async fn login(
     {
         Ok(session) => {
             attempt.success();
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.login",
+                &format!("user:{}", session.actor.user.id.as_str()),
+                "success",
+                None,
+                Some(session.actor.device.id.as_str()),
+                &source_ip,
+            )
+            .await;
             json_response(StatusCode::OK, &session_response(session))
         }
         Err(MobileAuthError::InvalidInput) => {
@@ -147,10 +176,40 @@ async fn login(
         }
         Err(MobileAuthError::Unauthorized) => {
             attempt.failure(OffsetDateTime::now_utc());
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.login",
+                "anonymous",
+                "error",
+                Some("unauthorized"),
+                None,
+                &source_ip,
+            )
+            .await;
             api_error(
                 StatusCode::UNAUTHORIZED,
                 "unauthorized",
                 "invalid email or password",
+                false,
+                None,
+            )
+        }
+        Err(MobileAuthError::DisabledAccount(user_id)) => {
+            attempt.release();
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.login",
+                &format!("user:{}", user_id.as_str()),
+                "error",
+                Some("forbidden"),
+                None,
+                &source_ip,
+            )
+            .await;
+            api_error(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "account is disabled",
                 false,
                 None,
             )
@@ -167,6 +226,16 @@ async fn login(
         }
         Err(_) => {
             attempt.release();
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.login",
+                "anonymous",
+                "error",
+                Some("internal_error"),
+                None,
+                &source_ip,
+            )
+            .await;
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_error",
@@ -178,13 +247,30 @@ async fn login(
     }
 }
 
-async fn refresh(State(state): State<MobileState>, body: Bytes) -> Response {
+async fn refresh(
+    State(state): State<MobileState>,
+    client_ip: Option<ClientIp>,
+    body: Bytes,
+) -> Response {
     let request: MobileRefreshRequest = match parse_json(&body) {
         Ok(request) => request,
         Err(response) => return response,
     };
+    let source_ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
     match state.auth.refresh(&request.refresh_token).await {
-        Ok(session) => json_response(StatusCode::OK, &session_response(session)),
+        Ok(session) => {
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.token.refresh",
+                &format!("user:{}", session.actor.user.id.as_str()),
+                "success",
+                None,
+                Some(session.actor.device.id.as_str()),
+                &source_ip,
+            )
+            .await;
+            json_response(StatusCode::OK, &session_response(session))
+        }
         Err(MobileAuthError::InvalidInput) => api_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -192,48 +278,115 @@ async fn refresh(State(state): State<MobileState>, body: Bytes) -> Response {
             false,
             None,
         ),
-        Err(MobileAuthError::Unauthorized) => api_error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "refresh token is invalid, expired, or outside its reuse window",
-            false,
-            None,
-        ),
-        Err(_) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "could not refresh mobile session",
-            true,
-            None,
-        ),
+        Err(MobileAuthError::Unauthorized) => {
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.token.refresh",
+                "anonymous",
+                "error",
+                Some("unauthorized"),
+                None,
+                &source_ip,
+            )
+            .await;
+            api_error(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "refresh token is invalid, expired, or outside its reuse window",
+                false,
+                None,
+            )
+        }
+        Err(_) => {
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.token.refresh",
+                "anonymous",
+                "error",
+                Some("internal_error"),
+                None,
+                &source_ip,
+            )
+            .await;
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not refresh mobile session",
+                true,
+                None,
+            )
+        }
     }
 }
 
-async fn logout(State(state): State<MobileState>, headers: HeaderMap) -> Response {
+async fn logout(
+    State(state): State<MobileState>,
+    client_ip: Option<ClientIp>,
+    headers: HeaderMap,
+) -> Response {
     let actor = match authenticate(&state, &headers).await {
         Ok(actor) => actor,
         Err(response) => return response,
     };
+    let source_ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
+    let actor_label = format!("user:{}", actor.user.id.as_str());
+    let device_label = actor.device.id.as_str();
     let result = match &state.revoker {
         Some(revoker) => revoker.revoke(&actor).await,
         None => state.auth.logout(&actor).await,
     };
     match result {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(MobileAuthError::Unauthorized) => api_error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "mobile session is no longer active",
-            false,
-            None,
-        ),
-        Err(_) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "could not revoke mobile session",
-            true,
-            None,
-        ),
+        Ok(()) => {
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.logout",
+                &actor_label,
+                "success",
+                None,
+                Some(device_label),
+                &source_ip,
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(MobileAuthError::Unauthorized) => {
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.logout",
+                &actor_label,
+                "error",
+                Some("unauthorized"),
+                Some(device_label),
+                &source_ip,
+            )
+            .await;
+            api_error(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "mobile session is no longer active",
+                false,
+                None,
+            )
+        }
+        Err(_) => {
+            record_mobile_audit(
+                state.admin.as_ref(),
+                "mobile.logout",
+                &actor_label,
+                "error",
+                Some("internal_error"),
+                Some(device_label),
+                &source_ip,
+            )
+            .await;
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not revoke mobile session",
+                true,
+                None,
+            )
+        }
     }
 }
 
@@ -253,6 +406,7 @@ async fn me(State(state): State<MobileState>, headers: HeaderMap) -> Response {
 async fn prompt(
     State(state): State<MobileState>,
     Path(session_id): Path<String>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -363,6 +517,12 @@ async fn prompt(
         }
         None => Vec::new(),
     };
+    let audit_actor = format!("user:{}", actor.user.id.as_str());
+    let audit_request_id = request_id.as_str().to_owned();
+    let audit_device_id = device_id.as_str().to_owned();
+    let audit_session_id = session_id.as_str().to_owned();
+    let audit_source_ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
+    let has_expert = expert.is_some();
     let result = state
         .prompts
         .execute(PromptRequest {
@@ -378,6 +538,38 @@ async fn prompt(
             expert: expert.clone(),
         })
         .await;
+    if let Some(admin) = &state.admin {
+        let mut entry = AuditEntry::new(
+            "mobile.session.prompt",
+            &audit_actor,
+            match &result {
+                Ok(outcome) if outcome.is_ok() => "success",
+                _ => "error",
+            },
+        )
+        .request_id(audit_request_id)
+        .device_id(audit_device_id)
+        .session_id(audit_session_id)
+        .source_ip(audit_source_ip);
+        let error_code = match &result {
+            Ok(outcome) => match outcome.as_ref() {
+                Ok(_) => None,
+                Err(error) => Some(if has_expert {
+                    normalized_expert_error(error).code
+                } else {
+                    error.code.clone()
+                }),
+            },
+            Err(PromptError::Command(CommandServiceError::Overloaded)) => {
+                Some("rate_limited".to_owned())
+            }
+            Err(_) => Some("internal_error".to_owned()),
+        };
+        if let Some(code) = error_code {
+            entry = entry.error_code(code);
+        }
+        admin.record_audit(entry).await;
+    }
     match result {
         Ok(result) => expert_command_response(result.as_ref(), expert.is_some()),
         Err(PromptError::Command(CommandServiceError::Overloaded)) => api_error(
@@ -487,33 +679,60 @@ fn timestamp(value: OffsetDateTime) -> String {
         .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
 }
 
+fn normalized_expert_error(error: &StoredCommandError) -> StoredCommandError {
+    let mut error = error.clone();
+    match error.code.as_str() {
+        "method_not_found" => {
+            error.code = "method_not_supported".to_owned();
+            error.message = "Connector does not support expert commands".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        "permission_denied" | "workspace_forbidden" | "workspace_mismatch" => {
+            error.code = "forbidden".to_owned();
+            error.message = "expert Session access is not authorized".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        "session-not-found" => {
+            error.code = "not_found".to_owned();
+            error.message = "Session not found on the authorized desktop".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        _ => {}
+    }
+    error
+}
+
 fn expert_command_response(result: &dsh_connect_app::CommandResult, expert: bool) -> Response {
     if expert && let Err(error) = result {
-        let mut error = error.clone();
-        match error.code.as_str() {
-            "method_not_found" => {
-                error.code = "method_not_supported".to_owned();
-                error.message = "Connector does not support expert commands".to_owned();
-                error.retryable = false;
-                error.details = None;
-            }
-            "permission_denied" | "workspace_forbidden" | "workspace_mismatch" => {
-                error.code = "forbidden".to_owned();
-                error.message = "expert Session access is not authorized".to_owned();
-                error.retryable = false;
-                error.details = None;
-            }
-            "session-not-found" => {
-                error.code = "not_found".to_owned();
-                error.message = "Session not found on the authorized desktop".to_owned();
-                error.retryable = false;
-                error.details = None;
-            }
-            _ => {}
-        }
-        return command_response(&Err(error));
+        return command_response(&Err(normalized_expert_error(error)));
     }
     command_response(result)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_mobile_audit(
+    admin: Option<&AdminService>,
+    action: &str,
+    actor: &str,
+    result: &str,
+    error_code: Option<&str>,
+    device_id: Option<&str>,
+    source_ip: &str,
+) {
+    let Some(admin) = admin else {
+        return;
+    };
+    let mut entry = AuditEntry::new(action, actor, result).source_ip(source_ip);
+    if let Some(code) = error_code {
+        entry = entry.error_code(code);
+    }
+    if let Some(id) = device_id {
+        entry = entry.device_id(id);
+    }
+    admin.record_audit(entry).await;
 }
 
 fn command_response(result: &dsh_connect_app::CommandResult) -> Response {

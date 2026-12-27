@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicI64, Ordering},
     },
     time::Duration,
@@ -11,16 +11,16 @@ use async_trait::async_trait;
 use axum::{
     Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use dsh_connect_app::{
-    CommandActor, CommandIdentity, CommandRequest, CommandResult, DeviceStore,
-    DurableCommandService, EventAuthorizer, IdempotencyKey, MobileActor, MobileAuthService,
-    MobileAuthStore, PromptRevocationGate, StoredCommandError, SubmissionFence, SubmissionPermit,
-    request_hash,
+    AdminService, AuditEntry, CommandActor, CommandIdentity, CommandRequest, CommandResult,
+    DeviceStore, DurableCommandService, EventAuthorizer, IdempotencyKey, MobileActor,
+    MobileAuthService, MobileAuthStore, PromptRevocationGate, StoredCommandError, SubmissionFence,
+    SubmissionPermit, request_hash,
 };
 use dsh_connect_domain::{
     DeviceId, DurableMethod, MobileDeviceId, RequestId, SessionId, WorkspaceId,
@@ -31,6 +31,8 @@ use dsh_connect_protocol::{
     MobileInteractionListResponse,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+use crate::source_ip::ClientIp;
 
 const MAX_INTERACTIONS: usize = 1024;
 
@@ -50,6 +52,7 @@ struct Inner {
     tasks: tokio_util::task::TaskTracker,
     enabled: AtomicBool,
     ttl_seconds: AtomicI64,
+    audit: OnceLock<AdminService>,
 }
 
 impl InteractionService {
@@ -72,8 +75,14 @@ impl InteractionService {
                 tasks: tokio_util::task::TaskTracker::new(),
                 enabled: AtomicBool::new(true),
                 ttl_seconds: AtomicI64::new(600),
+                audit: OnceLock::new(),
             }),
         }
+    }
+
+    pub fn with_audit(self, admin: AdminService) -> Self {
+        let _ = self.inner.audit.set(admin);
+        self
     }
 
     pub fn router(&self, auth: MobileAuthService) -> Router {
@@ -242,10 +251,30 @@ impl InteractionService {
         }
     }
 
-    async fn list(&self, actor: &CommandActor) -> Result<MobileInteractionListResponse, Response> {
+    async fn list(
+        &self,
+        actor: &CommandActor,
+        raw_query: Option<&str>,
+    ) -> Result<MobileInteractionListResponse, Response> {
+        if !self.inner.enabled.load(Ordering::SeqCst) {
+            return Ok(MobileInteractionListResponse {
+                interactions: Vec::new(),
+            });
+        }
+        let filter = InteractionFilter::parse(raw_query)?;
         let items = self.inner.list();
         let mut interactions = Vec::new();
         for pending in items {
+            if filter
+                .device_id
+                .as_ref()
+                .is_some_and(|device_id| device_id != &pending.device_id)
+                || filter.session_id.as_ref().is_some_and(|session_id| {
+                    session_id.as_str() != pending.data.session_id.as_str()
+                })
+            {
+                continue;
+            }
             let allowed = self
                 .inner
                 .authorizer
@@ -302,14 +331,16 @@ impl InteractionService {
         actor: &MobileActor,
         interaction_id: &str,
         request: MobileInteractionDecisionRequest,
+        source_ip: String,
     ) -> Result<Arc<CommandResult>, StoredCommandError> {
         let service = self.clone();
         let actor = actor.clone();
         let interaction_id = interaction_id.to_owned();
-        let task = self
-            .inner
-            .tasks
-            .spawn(async move { service.decide_inner(&actor, &interaction_id, request).await });
+        let task = self.inner.tasks.spawn(async move {
+            service
+                .decide_inner(&actor, &interaction_id, request, &source_ip)
+                .await
+        });
         task.await.map_err(|_| {
             interaction_error("internal_error", "interaction decision task failed", true)
         })?
@@ -320,130 +351,169 @@ impl InteractionService {
         actor: &MobileActor,
         interaction_id: &str,
         request: MobileInteractionDecisionRequest,
+        source_ip: &str,
     ) -> Result<Arc<CommandResult>, StoredCommandError> {
         let request_id = RequestId::new(request.request_id.clone())
             .map_err(|_| interaction_error("invalid_request", "requestId is required", false))?;
         let pending = self
             .inner
             .reserve(interaction_id, &actor.device.id, &request_id)?;
-        let decision_pending = pending.clone();
-        let workspace_id = pending.workspace_id();
-        let device_id = pending.device_id.clone();
-        let actor_command = CommandActor::Mobile(actor.user.id.clone());
-        let allowed = self
-            .inner
-            .authorizer
-            .allow_approve(&actor_command, &device_id, &workspace_id)
-            .await;
-        let allowed = match allowed {
-            Ok(allowed) => allowed,
-            Err(_) => {
+        let actor_label = format!("user:{}", actor.user.id.as_str());
+        let audit_request_id = request_id.as_str().to_owned();
+        let audit_device_id = pending.device_id.as_str().to_owned();
+        let audit_session_id = pending.data.session_id.clone();
+        let outcome: Result<Arc<CommandResult>, StoredCommandError> = async {
+            let decision_pending = pending.clone();
+            let workspace_id = pending.workspace_id();
+            let device_id = pending.device_id.clone();
+            let actor_command = CommandActor::Mobile(actor.user.id.clone());
+            let allowed = self
+                .inner
+                .authorizer
+                .allow_approve(&actor_command, &device_id, &workspace_id)
+                .await;
+            let allowed = match allowed {
+                Ok(allowed) => allowed,
+                Err(_) => {
+                    self.inner.release(interaction_id, &actor.device.id);
+                    return Err(interaction_error(
+                        "internal_error",
+                        "could not authorize interaction",
+                        true,
+                    ));
+                }
+            };
+            if !allowed {
                 self.inner.release(interaction_id, &actor.device.id);
                 return Err(interaction_error(
-                    "internal_error",
-                    "could not authorize interaction",
-                    true,
-                ));
-            }
-        };
-        if !allowed {
-            self.inner.release(interaction_id, &actor.device.id);
-            return Err(interaction_error(
-                "forbidden",
-                "interaction approval is not authorized",
-                false,
-            ));
-        }
-        if let Err(error) = validate_decision(&pending.data, &request) {
-            self.inner.release(interaction_id, &actor.device.id);
-            return Err(error);
-        }
-        let params = InteractionRespondParams {
-            interaction_id: pending.data.interaction_id,
-            kind: pending.data.kind,
-            workspace_id: workspace_id.as_str().to_owned(),
-            decision: request.decision,
-            answers: request.answers,
-        };
-        let params = match serde_json::to_vec(&params) {
-            Ok(params) => params,
-            Err(_) => {
-                self.inner.release(interaction_id, &actor.device.id);
-                return Err(interaction_error(
-                    "internal_error",
-                    "could not encode interaction decision",
+                    "forbidden",
+                    "interaction approval is not authorized",
                     false,
                 ));
             }
-        };
-        let identity = CommandIdentity {
-            method: DurableMethod::InteractionRespond,
-            device_id: device_id.clone(),
-            request_hash: request_hash(DurableMethod::InteractionRespond, &device_id, &params),
-        };
-        let fence = Arc::new(InteractionFence {
-            inner: self.inner.clone(),
-            interaction_id: interaction_id.to_owned(),
-            actor: actor_command.clone(),
-            device_id: device_id.clone(),
-            workspace_id,
-        });
-        let timeout = Duration::from_millis(
-            request
-                .timeout_ms
-                .filter(|value| *value > 0)
-                .unwrap_or(15_000),
-        );
-        if timeout > Duration::from_secs(120) {
-            self.inner.release(interaction_id, &actor.device.id);
-            return Err(interaction_error(
-                "invalid_request",
-                "timeoutMs must be between 1 and 120000",
-                false,
-            ));
-        }
-        let result = match self
-            .inner
-            .commands
-            .execute(CommandRequest {
-                key: IdempotencyKey {
-                    actor: actor_command,
-                    request_id,
-                },
-                identity,
-                params,
-                timeout,
-                authorization: None,
-                submission_fence: Some(fence),
-            })
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => {
+            if let Err(error) = validate_decision(&pending.data, &request) {
                 self.inner.release(interaction_id, &actor.device.id);
-                return Err(match error {
-                    dsh_connect_app::CommandServiceError::Overloaded => {
-                        interaction_error("rate_limited", "too many commands are in flight", true)
-                    }
-                    _ => interaction_error("internal_error", "interaction command failed", true),
-                });
+                return Err(error);
             }
-        };
-        if result.is_err() {
-            if let Err(error) = result.as_ref()
-                && matches!(
-                    error.code.as_str(),
-                    "interaction_not_found" | "interaction_expired"
-                )
+            let params = InteractionRespondParams {
+                interaction_id: pending.data.interaction_id,
+                kind: pending.data.kind,
+                workspace_id: workspace_id.as_str().to_owned(),
+                decision: request.decision,
+                answers: request.answers,
+            };
+            let params = match serde_json::to_vec(&params) {
+                Ok(params) => params,
+                Err(_) => {
+                    self.inner.release(interaction_id, &actor.device.id);
+                    return Err(interaction_error(
+                        "internal_error",
+                        "could not encode interaction decision",
+                        false,
+                    ));
+                }
+            };
+            let identity = CommandIdentity {
+                method: DurableMethod::InteractionRespond,
+                device_id: device_id.clone(),
+                request_hash: request_hash(DurableMethod::InteractionRespond, &device_id, &params),
+            };
+            let fence = Arc::new(InteractionFence {
+                inner: self.inner.clone(),
+                interaction_id: interaction_id.to_owned(),
+                actor: actor_command.clone(),
+                device_id: device_id.clone(),
+                workspace_id,
+            });
+            let timeout = Duration::from_millis(
+                request
+                    .timeout_ms
+                    .filter(|value| *value > 0)
+                    .unwrap_or(15_000),
+            );
+            if timeout > Duration::from_secs(120) {
+                self.inner.release(interaction_id, &actor.device.id);
+                return Err(interaction_error(
+                    "invalid_request",
+                    "timeoutMs must be between 1 and 120000",
+                    false,
+                ));
+            }
+            let result = match self
+                .inner
+                .commands
+                .execute(CommandRequest {
+                    key: IdempotencyKey {
+                        actor: actor_command,
+                        request_id,
+                    },
+                    identity,
+                    params,
+                    timeout,
+                    authorization: None,
+                    submission_fence: Some(fence),
+                })
+                .await
             {
-                lock_store(&self.inner.store).remove(interaction_id);
-                return Ok(result);
+                Ok(result) => result,
+                Err(error) => {
+                    self.inner.release(interaction_id, &actor.device.id);
+                    return Err(match error {
+                        dsh_connect_app::CommandServiceError::Overloaded => interaction_error(
+                            "rate_limited",
+                            "too many commands are in flight",
+                            true,
+                        ),
+                        _ => {
+                            interaction_error("internal_error", "interaction command failed", true)
+                        }
+                    });
+                }
+            };
+            if result.is_err() {
+                if let Err(error) = result.as_ref()
+                    && matches!(
+                        error.code.as_str(),
+                        "interaction_not_found" | "interaction_expired"
+                    )
+                {
+                    lock_store(&self.inner.store).remove(interaction_id);
+                    return Ok(result);
+                }
+                self.inner.release(interaction_id, &actor.device.id);
+            } else {
+                self.inner.complete(interaction_id, decision_pending);
             }
-            self.inner.release(interaction_id, &actor.device.id);
-        } else {
-            self.inner.complete(interaction_id, decision_pending);
+            Ok(result)
         }
-        Ok(result)
+        .await;
+        if let Some(admin) = self.inner.audit.get() {
+            let error_code = match &outcome {
+                Ok(inner) => match inner.as_ref() {
+                    Ok(_) => None,
+                    Err(error) => Some(error.code.clone()),
+                },
+                Err(error) => Some(error.code.clone()),
+            };
+            let mut entry = AuditEntry::new(
+                "mobile.interaction.decide",
+                &actor_label,
+                if error_code.is_some() {
+                    "error"
+                } else {
+                    "success"
+                },
+            )
+            .request_id(audit_request_id)
+            .device_id(audit_device_id)
+            .session_id(audit_session_id)
+            .source_ip(source_ip);
+            if let Some(code) = error_code {
+                entry = entry.error_code(code);
+            }
+            admin.record_audit(entry).await;
+        }
+        outcome
     }
 }
 
@@ -460,6 +530,46 @@ impl Pending {
     fn workspace_id(&self) -> WorkspaceId {
         WorkspaceId::new(self.data.workspace_id.clone()).expect("validated workspace")
     }
+}
+
+#[derive(Debug)]
+struct InteractionFilter {
+    device_id: Option<DeviceId>,
+    session_id: Option<SessionId>,
+}
+
+impl InteractionFilter {
+    fn parse(raw: Option<&str>) -> Result<Self, Response> {
+        let device_id = query_value(raw, "deviceId")
+            .filter(|value| !value.is_empty())
+            .map(DeviceId::new)
+            .transpose()
+            .map_err(|_| invalid_interaction_filter("deviceId"))?;
+        let session_id = query_value(raw, "sessionId")
+            .filter(|value| !value.is_empty())
+            .map(SessionId::new)
+            .transpose()
+            .map_err(|_| invalid_interaction_filter("sessionId"))?;
+        Ok(Self {
+            device_id,
+            session_id,
+        })
+    }
+}
+
+fn query_value(raw: Option<&str>, key: &str) -> Option<String> {
+    url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes())
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+}
+
+fn invalid_interaction_filter(field: &str) -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        &format!("valid {field} required"),
+        false,
+    )
 }
 
 impl Inner {
@@ -658,13 +768,14 @@ fn lock_store(store: &Mutex<HashMap<String, Pending>>) -> MutexGuard<'_, HashMap
 async fn list(
     State((service, auth)): State<(InteractionService, MobileAuthService)>,
     headers: HeaderMap,
+    RawQuery(raw): RawQuery,
 ) -> Response {
     let actor = match authenticate(&auth, &headers).await {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let actor = CommandActor::Mobile(actor.user.id);
-    match service.list(&actor).await {
+    match service.list(&actor, raw.as_deref()).await {
         Ok(response) => json_response(StatusCode::OK, &response),
         Err(response) => response,
     }
@@ -673,6 +784,7 @@ async fn list(
 async fn decide(
     State((service, auth)): State<(InteractionService, MobileAuthService)>,
     Path(interaction_id): Path<String>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -691,7 +803,15 @@ async fn decide(
             );
         }
     };
-    match service.decide(&actor, &interaction_id, request).await {
+    match service
+        .decide(
+            &actor,
+            &interaction_id,
+            request,
+            client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
+        )
+        .await
+    {
         Ok(result) => match result.as_ref() {
             Ok(bytes) => {
                 let mut response = (StatusCode::OK, bytes.clone()).into_response();
@@ -981,7 +1101,59 @@ mod tests {
     use dsh_connect_protocol::InteractionRequestData;
     use time::OffsetDateTime;
 
-    use super::{Pending, complete_decided};
+    use super::{InteractionFilter, Pending, complete_decided};
+
+    #[test]
+    fn interaction_filters_follow_go_query_semantics() {
+        let filter = InteractionFilter::parse(Some("deviceId=dev-1&sessionId=ses-1"))
+            .expect("valid filters");
+        assert_eq!(
+            filter.device_id.as_ref().map(DeviceId::as_str),
+            Some("dev-1")
+        );
+        assert_eq!(
+            filter.session_id.as_ref().map(|value| value.as_str()),
+            Some("ses-1")
+        );
+
+        let empty = InteractionFilter::parse(Some("deviceId=&sessionId=&ignored=value"))
+            .expect("empty filters are omitted");
+        assert!(empty.device_id.is_none());
+        assert!(empty.session_id.is_none());
+
+        let repeated = InteractionFilter::parse(Some(
+            "deviceId=dev-first&deviceId=dev-second&sessionId=ses-first&sessionId=ses-second",
+        ))
+        .expect("first values win");
+        assert_eq!(
+            repeated.device_id.as_ref().map(DeviceId::as_str),
+            Some("dev-first")
+        );
+        assert_eq!(
+            repeated.session_id.as_ref().map(|value| value.as_str()),
+            Some("ses-first")
+        );
+    }
+
+    #[test]
+    fn interaction_filters_reject_invalid_nonempty_identifiers() {
+        let long_id = "x".repeat(129);
+        for query in [
+            format!("deviceId={long_id}"),
+            "deviceId=dev%0Abad".to_owned(),
+            "deviceId=dev%0Dbad".to_owned(),
+            "deviceId=dev%00bad".to_owned(),
+            format!("sessionId={long_id}"),
+            "sessionId=ses%0Abad".to_owned(),
+            "sessionId=ses%0Dbad".to_owned(),
+            "sessionId=ses%00bad".to_owned(),
+        ] {
+            assert!(
+                InteractionFilter::parse(Some(&query)).is_err(),
+                "accepted {query:?}"
+            );
+        }
+    }
 
     #[test]
     fn decided_capacity_cleanup_stays_bounded() {

@@ -13,9 +13,10 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dsh_connect_app::{
-    CancelAuthorizer, CommandActor, CommandEnvelope, CommandTransport, DeviceStore,
-    EventAuthorizer, MobileActor, MobileAuthService, PromptRevocationGate, StoredCommandError,
-    SubmissionFence, SubmissionPermit, mobile_wire_request_id, restore_mobile_request_id,
+    AdminService, AuditEntry, CancelAuthorizer, CommandActor, CommandEnvelope, CommandTransport,
+    DeviceStore, EventAuthorizer, MobileActor, MobileAuthService, PromptRevocationGate,
+    StoredCommandError, SubmissionFence, SubmissionPermit, mobile_wire_request_id,
+    restore_mobile_request_id,
 };
 use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, Scope, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
@@ -27,6 +28,7 @@ use serde::Serialize;
 use serde_json::{json, value::RawValue};
 
 use crate::connector::ConnectorHub;
+use crate::source_ip::ClientIp;
 
 const BODY_LIMIT: usize = 64 * 1024;
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
@@ -41,6 +43,7 @@ pub struct MobileSessionControlsService {
     cancel_authorizer: Arc<dyn CancelAuthorizer>,
     gate: PromptRevocationGate,
     command_timeout: Duration,
+    audit: Option<AdminService>,
 }
 
 impl MobileSessionControlsService {
@@ -57,7 +60,13 @@ impl MobileSessionControlsService {
             cancel_authorizer,
             gate: PromptRevocationGate::new(),
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
+            audit: None,
         }
+    }
+
+    pub fn with_audit(mut self, admin: AdminService) -> Self {
+        self.audit = Some(admin);
+        self
     }
 
     /// Uses the shared revocation gate (`PromptService::revocation_gate()`), so scope,
@@ -322,6 +331,7 @@ async fn list_workspaces(
 async fn cancel_session(
     State(state): State<MobileSessionControlsState>,
     Path(session_id): Path<String>,
+    client_ip: Option<ClientIp>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
@@ -365,7 +375,7 @@ async fn cancel_session(
     } else {
         Duration::from_millis(timeout_ms)
     };
-    match state
+    let outcome = state
         .service
         .cancel(
             &actor,
@@ -375,8 +385,33 @@ async fn cancel_session(
             &session_id,
             timeout,
         )
-        .await
-    {
+        .await;
+    if let Some(admin) = &state.service.audit {
+        let invalid_json = matches!(&outcome, Ok(raw) if raw.is_empty() || serde_json::from_slice::<&RawValue>(raw).is_err());
+        let error_code = match &outcome {
+            Ok(_) if invalid_json => Some("internal_error".to_owned()),
+            Ok(_) => None,
+            Err(error) => Some(error.code.clone()),
+        };
+        let mut entry = AuditEntry::new(
+            "mobile.session.cancel",
+            format!("user:{}", actor.user.id.as_str()),
+            if error_code.is_some() {
+                "error"
+            } else {
+                "success"
+            },
+        )
+        .request_id(request_id.as_str())
+        .device_id(device_id.as_str())
+        .session_id(session_id.as_str())
+        .source_ip(client_ip.map(|ip| ip.to_string()).unwrap_or_default());
+        if let Some(code) = error_code {
+            entry = entry.error_code(code);
+        }
+        admin.record_audit(entry).await;
+    }
+    match outcome {
         Ok(raw) => {
             if raw.is_empty() || serde_json::from_slice::<&RawValue>(&raw).is_err() {
                 return command_error_response(StoredCommandError {

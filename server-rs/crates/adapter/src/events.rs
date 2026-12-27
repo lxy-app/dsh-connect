@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::{
     Router,
     extract::{
-        FromRequestParts, Query, RawQuery, State, WebSocketUpgrade,
+        FromRequestParts, RawQuery, State, WebSocketUpgrade,
         ws::{CloseFrame, Message, WebSocket, close_code},
     },
     http::{HeaderMap, StatusCode},
@@ -25,7 +25,7 @@ use dsh_connect_protocol::{
 };
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use secrecy::{ExposeSecret, SecretString};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::value::RawValue;
 use tokio_util::task::TaskTracker;
 
@@ -98,28 +98,40 @@ impl FollowService {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 struct EventQuery {
-    #[serde(rename = "deviceId")]
     device_id: String,
-    #[serde(rename = "workspaceId")]
     workspace_id: String,
-    #[serde(rename = "sessionId")]
     session_id: String,
     cursor: Option<String>,
-    #[serde(rename = "accessToken")]
     access_token: Option<String>,
+    timeout_ms: Option<String>,
+}
+
+impl EventQuery {
+    fn parse(raw: Option<&str>) -> Self {
+        Self {
+            device_id: query_value(raw, "deviceId").unwrap_or_default(),
+            workspace_id: query_value(raw, "workspaceId").unwrap_or_default(),
+            session_id: query_value(raw, "sessionId").unwrap_or_default(),
+            cursor: query_value(raw, "cursor"),
+            access_token: query_value(raw, "accessToken"),
+            timeout_ms: query_value(raw, "timeoutMs"),
+        }
+    }
 }
 
 async fn events_ws(
     State((service, auth)): State<(FollowService, MobileAuthService)>,
     headers: HeaderMap,
-    Query(query): Query<EventQuery>,
-    websocket: WebSocketUpgrade,
+    RawQuery(raw_query): RawQuery,
+    websocket: Result<WebSocketUpgrade, <WebSocketUpgrade as FromRequestParts<()>>::Rejection>,
 ) -> Response {
+    let query = EventQuery::parse(raw_query.as_deref());
     let token = bearer_token(&headers)
         .map(str::to_owned)
-        .or(query.access_token);
+        .or(query.access_token)
+        .filter(|token| !token.is_empty());
     let Some(token) = token else {
         return upgrade_error(StatusCode::UNAUTHORIZED, "mobile access token required");
     };
@@ -137,7 +149,7 @@ async fn events_ws(
         .as_ref()
         .is_some_and(|cursor| cursor.len() > 4096)
     {
-        return upgrade_error(StatusCode::BAD_REQUEST, "cursor is too long");
+        return invalid_mobile_event_query();
     }
     let ids = (
         DeviceId::new(query.device_id),
@@ -145,10 +157,7 @@ async fn events_ws(
         SessionId::new(query.session_id),
     );
     let (Ok(device_id), Ok(workspace_id), Ok(session_id)) = ids else {
-        return upgrade_error(
-            StatusCode::BAD_REQUEST,
-            "deviceId, workspaceId and sessionId are required",
-        );
+        return invalid_mobile_event_query();
     };
     let actor_command = CommandActor::Mobile(actor.user.id.clone());
     match service
@@ -161,16 +170,28 @@ async fn events_ws(
         Ok(false) => {
             return upgrade_error(
                 StatusCode::FORBIDDEN,
-                "workspace read access is not authorized",
+                "the user access policy does not include this desktop, workspace, and action",
             );
         }
         Err(_) => {
             return upgrade_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "could not authorize event stream",
+                "could not resolve user desktop access",
             );
         }
     }
+    let timeout = match mobile_timeout(query.timeout_ms.as_deref()) {
+        Ok(timeout) => timeout,
+        Err(response) => return response,
+    };
+    let Ok(websocket) = websocket else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "WebSocket upgrade is required",
+            false,
+        );
+    };
     websocket
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
@@ -187,6 +208,7 @@ async fn events_ws(
                                 user_id: actor.user.id.clone(),
                                 mobile_device_id: actor.device.id,
                                 workspace_id,
+                                timeout,
                             },
                             device_id,
                             session_id,
@@ -303,6 +325,15 @@ fn invalid_event_query() -> Response {
     )
 }
 
+fn invalid_mobile_event_query() -> Response {
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "deviceId, workspaceId and sessionId are required; cursor must be at most 4096 bytes",
+        false,
+    )
+}
+
 fn bootstrap_timeout(raw: Option<&str>) -> Result<Duration, Response> {
     let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
         return Ok(Duration::from_secs(15));
@@ -317,6 +348,24 @@ fn bootstrap_timeout(raw: Option<&str>) -> Result<Duration, Response> {
     millis
         .map(u64::from)
         .map(Duration::from_millis)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "timeoutMs must be between 1 and 120000",
+                false,
+            )
+        })
+}
+
+fn mobile_timeout(raw: Option<&str>) -> Result<Duration, Response> {
+    let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
+        return Ok(Duration::from_secs(15));
+    };
+    raw.parse::<i64>()
+        .ok()
+        .filter(|value| (1..=120_000).contains(value))
+        .map(|value| Duration::from_millis(value as u64))
         .ok_or_else(|| {
             error_response(
                 StatusCode::BAD_REQUEST,
@@ -349,6 +398,7 @@ impl FollowService {
                 user_id,
                 mobile_device_id,
                 workspace_id,
+                ..
             } => {
                 let Some(revocation) =
                     self.inner
@@ -451,7 +501,7 @@ impl FollowService {
             user_id: user_id.cloned(),
         };
         let follow_timeout = match &access {
-            StreamAccess::Mobile { .. } => Duration::from_secs(30),
+            StreamAccess::Mobile { timeout, .. } => *timeout,
             StreamAccess::Bootstrap { timeout, .. } => *timeout,
         };
         let wire_request_id = mobile_wire_request_id(
@@ -655,6 +705,7 @@ enum StreamAccess {
         user_id: UserId,
         mobile_device_id: MobileDeviceId,
         workspace_id: WorkspaceId,
+        timeout: Duration,
     },
     Bootstrap {
         timeout: Duration,
@@ -793,9 +844,34 @@ fn random_token(prefix: &str) -> Option<String> {
 }
 
 fn upgrade_error(status: StatusCode, message: &str) -> Response {
-    Response::builder()
-        .status(status)
-        .header("Cache-Control", "no-store")
-        .body(axum::body::Body::from(message.to_owned()))
-        .expect("response")
+    let (code, retryable) = match status {
+        StatusCode::BAD_REQUEST => ("invalid_request", false),
+        StatusCode::UNAUTHORIZED => ("unauthorized", false),
+        StatusCode::FORBIDDEN => ("forbidden", false),
+        _ => ("internal_error", true),
+    };
+    error_response(status, code, message, retryable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mobile_timeout;
+
+    #[test]
+    fn mobile_timeout_uses_go_atoi_and_default_semantics() {
+        for raw in [None, Some("")] {
+            assert_eq!(mobile_timeout(raw).expect("default").as_millis(), 15000);
+        }
+        for (raw, expected) in [("+5", 5), ("0000005", 5), ("1", 1), ("120000", 120000)] {
+            assert_eq!(
+                mobile_timeout(Some(raw))
+                    .expect("valid timeout")
+                    .as_millis(),
+                expected
+            );
+        }
+        for raw in ["0", "-1", "120001", "abc", "1.5", " 5", "5 ", "0x10"] {
+            assert!(mobile_timeout(Some(raw)).is_err(), "accepted {raw:?}");
+        }
+    }
 }

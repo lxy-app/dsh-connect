@@ -12,8 +12,10 @@ services:
     container_name: dsh-connect-rs
     restart: unless-stopped
     ports:
-      # Set DSH_CONNECT_HTTP_PORT=8788 in .env when Go Server uses 8787.
-      - "${DSH_CONNECT_HTTP_PORT:-8787}:8787"
+      # Loopback-only plaintext host bind by default. Set DSH_CONNECT_HTTP_PORT=8788
+      # when another service uses 8787, and terminate public traffic with HTTPS/WSS.
+      # Override DSH_CONNECT_HTTP_BIND only for an explicit trusted-network bind.
+      - "${DSH_CONNECT_HTTP_BIND:-127.0.0.1}:${DSH_CONNECT_HTTP_PORT:-8787}:8787"
     volumes:
       - ./server-rs/config.toml:/app/config.toml:ro
       - dsh-connect-rs-attachments:/data/attachments
@@ -63,7 +65,9 @@ services:
       # The browser uses same-origin /v1 requests; Nginx forwards them to Rust.
       DSH_CONNECT_RUST_UPSTREAM: ${DSH_CONNECT_RUST_UPSTREAM:-http://server-rs:8787}
     ports:
-      - "${DSH_CONNECT_ADMIN_HTTP_PORT:-8080}:8080"
+      # Admin's own Nginx is also plaintext HTTP; keep it loopback-only unless
+      # explicitly overridden, and put a TLS reverse proxy in front for public use.
+      - "${DSH_CONNECT_ADMIN_HTTP_BIND:-127.0.0.1}:${DSH_CONNECT_ADMIN_HTTP_PORT:-8080}:8080"
     depends_on:
       server-rs:
         condition: service_healthy

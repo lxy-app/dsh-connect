@@ -1,11 +1,19 @@
 use std::time::Duration;
 
 use anyhow::Context;
-use dsh_connect_preview_worker::{Worker, WorkerConfig};
+use dsh_connect_preview_worker::{
+    Worker, WorkerConfig,
+    shutdown::{install_signal_handler, next_signal, reserve_tail, run_bounded},
+    transport::{self, TransportConfig},
+};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Single total shutdown budget within the container's 15s `stop_grace_period`.
+/// Coordinates with Go's 10s HTTP shutdown budget while leaving a 5s margin
+/// before Docker's SIGKILL at 15s. A second SIGINT/SIGTERM force-exits immediately.
+const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -16,31 +24,72 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(&bind_addr)
         .await
         .with_context(|| format!("could not bind preview Worker at {bind_addr}"))?;
+    let local_addr = listener.local_addr()?;
     let worker = Worker::new(config);
-    let (shutdown_sender, shutdown_receiver) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(listener, worker.router())
-        .with_graceful_shutdown(async {
-            let _ = shutdown_receiver.await;
-        })
-        .into_future();
-    tokio::pin!(server);
-    tracing::info!(%listen_addr, "DSH Connect Rust preview Worker listening");
 
-    let serve_result = tokio::select! {
-        result = &mut server => result,
-        signal = shutdown_signal() => {
-            signal?;
-            let _ = shutdown_sender.send(());
-            match tokio::time::timeout(SHUTDOWN_TIMEOUT, &mut server).await {
-                Ok(result) => result,
-                Err(_) => {
-                    tracing::warn!("preview Worker graceful shutdown exceeded 10 seconds");
-                    Ok(())
-                }
+    let mut signals = install_signal_handler(|code| std::process::exit(code))?;
+    let shutdown = CancellationToken::new();
+    let force_close = CancellationToken::new();
+    let mut server = transport::serve(
+        listener,
+        worker.router(),
+        TransportConfig::default(),
+        shutdown.clone(),
+        force_close.clone(),
+    );
+    tracing::info!(%local_addr, "DSH Connect Rust preview Worker listening");
+
+    let mut serve_error: Option<anyhow::Error> = None;
+    let mut server_finished = false;
+    tokio::select! {
+        signal = next_signal(&mut signals) => {
+            match signal {
+                Ok(signo) => tracing::info!(signal = signo, "preview Worker shutdown signal received; stopping admission"),
+                Err(error) => tracing::error!(%error, "preview Worker signal handling failed; shutting down"),
             }
         }
-    };
-    serve_result.context("preview Worker HTTP server failed")
+        result = &mut server.join => {
+            server_finished = true;
+            serve_error = Some(match result {
+                Ok(Ok(())) => anyhow::anyhow!("preview Worker HTTP server exited before shutdown signal"),
+                Ok(Err(error)) => anyhow::Error::new(error).context("preview Worker HTTP server failed"),
+                Err(error) => anyhow::Error::new(error).context("preview Worker HTTP server task failed"),
+            });
+        }
+    }
+
+    // 1. Stop new admission first: cancel accept and close the listening socket.
+    shutdown.cancel();
+    let deadline = tokio::time::Instant::now() + SHUTDOWN_BUDGET;
+    let drain_deadline = reserve_tail(deadline, Duration::from_millis(250));
+    run_bounded(
+        drain_deadline,
+        "preview Worker listener close",
+        server.wait_listener_closed(),
+    )
+    .await;
+
+    // 2. Let in-flight conversions/HTTP responses finish within remaining budget;
+    //    idle keep-alive and slow-header connections close immediately on graceful
+    //    shutdown signal to their hyper connection tasks.
+    if !server_finished
+        && tokio::time::timeout_at(drain_deadline, &mut server.join)
+            .await
+            .is_err()
+    {
+        tracing::warn!(
+            "preview Worker graceful shutdown exceeded its 10s budget; aborting remaining HTTP connections"
+        );
+        force_close.cancel();
+        server.join.abort();
+        let _ = tokio::time::timeout(Duration::from_millis(200), &mut server.join).await;
+    }
+    force_close.cancel();
+
+    match serve_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 fn normalize_bind_address(listen_addr: &str) -> String {
@@ -57,23 +106,6 @@ fn init_tracing() -> anyhow::Result<()> {
         .with_target(false)
         .try_init()
         .map_err(|_| anyhow::anyhow!("could not initialize tracing"))
-}
-
-async fn shutdown_signal() -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-
-        let mut terminate = signal(SignalKind::terminate())?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => result,
-            _ = terminate.recv() => Ok(()),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c().await
-    }
 }
 
 #[cfg(test)]

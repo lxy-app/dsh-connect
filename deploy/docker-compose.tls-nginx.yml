@@ -1,0 +1,53 @@
+# Production HTTPS/WSS termination example with a dedicated Nginx container.
+#
+# This is a STANDALONE Compose file, not an override of docker-compose.server.yml:
+# it never changes the backend service's ports, health/dependency semantics, or
+# networks. Backend port 8787 remains published only on 127.0.0.1 by the root
+# docker-compose.server.yml.
+#
+# Example startup order on the target Linux host (not run in CI / not Docker-tested
+# in this repository change):
+#   # 1. Start backend on a known Compose project name (network: dsh-connect_default).
+#   docker compose -p dsh-connect -f docker-compose.server.yml up -d
+#   # 2. Put fullchain.pem and privkey.pem in deploy/tls-certs/ (or set
+#   #    DSH_CONNECT_TLS_CERT_DIR to your external certificate directory), edit the
+#   #    server_name / SSL paths in tls-nginx/default.conf.example, then start edge TLS.
+#   docker compose -f deploy/docker-compose.tls-nginx.yml up -d
+#
+# Certificate issuance and renewal are NOT implemented here: obtain and renew
+# certificates with an external ACME client or your certificate provider, and
+# configure that external tool to reload Nginx after replacing certificate files.
+
+services:
+  tls-nginx:
+    image: ${DSH_CONNECT_TLS_NGINX_IMAGE:-nginx:1.27-alpine}
+    container_name: dsh-connect-tls-nginx
+    restart: unless-stopped
+    ports:
+      # Public plaintext HTTP only for 80 -> 443 redirect (and external ACME HTTP-01
+      # coordination if your external ACME client terminates/challenges on port 80).
+      - "${DSH_CONNECT_HTTP_REDIRECT_PORT:-80}:80"
+      # Public TLS entrypoint for HTTPS and WSS.
+      - "${DSH_CONNECT_HTTPS_PORT:-443}:443"
+    volumes:
+      # Read-only config mount. Mounted directly into conf.d (NOT templates/) so
+      # the Nginx entrypoint does not run envsubst on $host / $http_upgrade etc.
+      - ./tls-nginx/default.conf.example:/etc/nginx/conf.d/default.conf:ro
+      # Read-only certificate directory. Expected files by default:
+      #   /etc/nginx/tls/fullchain.pem  (server cert + intermediate CA chain)
+      #   /etc/nginx/tls/privkey.pem    (unencrypted private key, chmod 600 on host)
+      # On SELinux-enforcing hosts, label the directory appropriately (e.g. :ro,Z
+      # instead of :ro if your Docker policy supports it).
+      - ${DSH_CONNECT_TLS_CERT_DIR:-./tls-certs}:/etc/nginx/tls:ro
+    security_opt:
+      - no-new-privileges:true
+    # Only join the backend compose default network. Do NOT attach this proxy to
+    # preview-internal, which must stay internal-only for preview-worker.
+    networks: [dsh-backend]
+
+networks:
+  dsh-backend:
+    external: true
+    # Default network created by `docker compose -p dsh-connect -f docker-compose.server.yml`.
+    # Check with `docker network ls` and override via DSH_CONNECT_BACKEND_NETWORK.
+    name: ${DSH_CONNECT_BACKEND_NETWORK:-dsh-connect_default}

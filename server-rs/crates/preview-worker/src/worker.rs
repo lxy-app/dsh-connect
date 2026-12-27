@@ -110,6 +110,7 @@ impl Worker {
             .fallback(not_found)
             .method_not_allowed_fallback(method_not_allowed)
             .layer(DefaultBodyLimit::disable())
+            .layer(axum::middleware::from_fn(crate::transport::serve_mux_clean))
             .with_state(self.clone())
     }
 
