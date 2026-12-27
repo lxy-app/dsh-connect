@@ -1,30 +1,44 @@
 # P0 实现与验证记录
 
 - 日期：2026-10-28
-- 实现基线：Protocol v1、Go Server、DSH Connector `0.1.0`
+- 实现基线：Protocol v1、Rust Server（`server-rs/`，PostgreSQL 18）、DSH Connector（P0 原始验证时版本为 `0.1.0`）
 - DSH 适配基线：`0.2.1-rc.3`
+
+> 说明：本文保留 P0 阶段打通的协议闭环、跨端契约修复项与真实 DSH 验收清单；旧服务端测试记录已清理，验证命令已更新为当前 Rust Server（TOML 配置、PostgreSQL 18）用法。本次文档更新未重新执行测试，下文复验命令不构成新的通过结论。
 
 ## 1. 当前结论
 
 P0 代码纵向闭环已实现：
 
 ```text
-调试客户端 → Go Server → 出站 Connector WSS → Host 适配层
+调试客户端 → Rust Server → 出站 Connector WSS → Host 适配层
            ← REST / WSS ← 命令结果与事件 ← sessionController
 ```
 
 桌面面板通过正式 `/dsh-connect` unary RPC 完成配对与授权；会话命令和事件不经过该 RPC。
 
-**当前通过的是单元测试、Go/Node 跨语言集成测试和可控 Host 仿真。真实 DSH 插件生命周期与真实 Agent 执行验收必须单独记录，不能由仿真结果替代。**
+**P0 闭环依赖单元测试、跨语言集成测试和可控 Host 仿真。真实 DSH 插件生命周期与真实 Agent 执行验收必须单独记录，不能由仿真结果替代。**
 
 ## 2. 自动化验证
 
+在仓库根目录执行：
+
 | 命令 | 范围 |
 |---|---|
-| `make test-server` | Go Store、配对、权限、路由、幂等、事件与 Hub 测试 |
-| `make test-connector` | Connector 配对、传输、输入、Host DTO、权限、游标、审批 answerer 与插件入口 |
-| `make test-e2e` | 启动实际 Go Server，运行真实 Connector 协议代码与可控 Host 仿真 |
-| `make vet` | Go 静态检查 |
+| `make check-server-rs` | Rust 格式、Clippy、PG-only 依赖检查与 workspace 测试（Store、配对、权限、路由、幂等、事件与 Hub） |
+| `make vet` | Rust Clippy 与 PG-only 依赖静态检查 |
+| `make test-connector` | Connector 类型检查、构建与配对、传输、输入、Host DTO、权限、游标、审批 answerer 和插件入口测试 |
+| `make test-e2e` | 构建并启动 Rust Server，运行真实 Connector 协议代码与可控 Host 仿真（PostgreSQL 18） |
+
+必须强制运行真实 PostgreSQL 18 集成测试时，使用具备 `CREATEDB` 权限的独立维护库：
+
+```sh
+DSH_CONNECT_REQUIRE_PG=1 \
+DSH_CONNECT_TEST_DATABASE_URL='postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable' \
+make check-server-rs
+```
+
+`make test-e2e` 默认使用独立临时 PostgreSQL 18 环境（需 Docker），也可用 `DSH_CONNECT_E2E_DATABASE_URL` 指定专用测试库；不要复用日常开发或生产数据库。
 
 E2E 覆盖：
 
@@ -69,13 +83,13 @@ E2E 覆盖：
 
 ## 5. 手动 smoke path
 
-1. 设置强随机 `DSH_CONNECT_BOOTSTRAP_TOKEN` 并运行 `make run-server`。
-2. 用调试客户端 `pair-code` 生成一次性桌面配对码。
+1. 执行 `make db-up` 启动 PostgreSQL 18；复制 `server-rs/config.example.toml` 为 `server-rs/config.toml`，设置强随机 `bootstrap_token`、`database_url`，并设置 `api_enabled = true`、`run_migrations = true`（首次可在 TOML 配置 `owner_email`/`owner_password` 幂等引导 Owner），然后运行 `make run-server`。注意默认 `api_enabled = false` 只提供健康检查，不能执行下面的业务 smoke。
+2. 在 shell 中设置 `export DSH_CONNECT_URL='http://127.0.0.1:8787'` 与 `export DSH_CONNECT_TOKEN='<config.toml 中的 bootstrap_token>'`，执行 `npm --prefix connector/dsh-plugin run debug -- pair-code` 生成一次性桌面配对码。
 3. 在真实 DSH Connector 面板输入 Server、配对码和桌面名称。
 4. 核对指纹，选择最小工作区和 scopes，确认授权。
-5. 用 `devices/list/create` 验证真实设备与会话。
-6. 先 `follow`，再用稳定 requestId `prompt`。
+5. 用调试客户端 `devices` / `list --device <dev_id>` / `create --device <dev_id> --workspace <ws_id>` 验证真实设备与会话。
+6. 先 `follow --device <dev_id> --session <session_id>`，再用稳定 `--request-id` 执行 `prompt`。
 7. 观察真实持久事件和对应 turn/end；重复同一 requestId。
 8. 验证 cancel、Server 重启、Connector 重连和 DSH 重启。
 
-命令详见 [Connector 文档](../connector/dsh-plugin/README.md) 与 [Server 文档](../server/README.md)。
+调试客户端完整命令详见 [Connector 文档](../connector/dsh-plugin/README.md)，Server TOML 配置与运行方式详见 [Rust Server 文档](../server-rs/README.md) 与 `server-rs/config.example.toml`。

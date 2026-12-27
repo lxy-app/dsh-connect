@@ -23,7 +23,7 @@
 ### 范围
 
 - 最小 Connector，仅包含必要 Host 能力。
-- Connector 与单实例 Go Server 建立 WSS。
+- Connector 与单实例 Rust Server（`server-rs/`）建立 WSS。
 - `session.list/page/prompt/follow/cancel`。
 - 简单命令与事件协议。
 - 桌面配对码最小流程。
@@ -64,13 +64,13 @@
 - 版本能力与错误码。
 - 设置、授权和诊断页面。
 
-### Go Server
+### Rust Server（`server-rs/`）
 
 - 用户、设备、配对和令牌。
-- 单实例 Device Hub。
-- REST + WSS。
-- 幂等记录、基础审计和推送。
-- TLS 与离线快速失败。
+- 单实例 Device Hub 与 Connector WSS 接入（`crates/adapter/src/connector.rs`）。
+- REST + WSS（Axum，`crates/adapter`）。
+- PostgreSQL 18 幂等记录、基础审计和推送。
+- 严格 TOML 配置（`crates/infrastructure/src/config.rs`）、前置 TLS 终止与离线快速失败。
 
 ### 管理后台
 
@@ -101,31 +101,34 @@
 - 管理报表。
 - 端到端加密评估与实现。
 
-## 3. 建议的未来工程结构
+## 3. 当前工程结构
 
 ```text
 dsh-connect/
 ├── apps/
-│   ├── mobile/                 # React Native
+│   ├── mobile/                 # React Native iOS/Android
+│   ├── mobile-harmony/         # 鸿蒙运行时壳
+│   ├── mobile-shared/          # 双端共享 TS/TSX 源码
 │   └── admin/                  # Web Admin
 ├── connector/
-│   └── dsh-plugin/             # 真正的 DSH Connect Connector
-├── server/
-│   ├── cmd/server/
-│   └── internal/
-│       ├── api/
-│       ├── auth/
-│       ├── hub/
-│       ├── command/
-│       ├── event/
-│       ├── push/
-│       └── store/
+│   └── dsh-plugin/             # DSH Connect Connector
+├── server-rs/                  # Rust Server workspace（PostgreSQL 18，TOML 配置）
+│   ├── config.example.toml     # TOML 配置模板
+│   ├── migrations/             # 内嵌 SQLx 版本化迁移
+│   └── crates/
+│       ├── server/             # 主二进制与跨层组装（composition root）
+│       ├── adapter/            # Axum REST/WSS 路由、Hub、协议适配
+│       ├── app/                # command/query 用例与 ports
+│       ├── domain/             # 纯领域类型与规则
+│       ├── infrastructure/     # 配置、SQLx PostgreSQL、存储与外部适配
+│       ├── protocol/           # 版本化 wire DTO
+│       ├── preview-worker/     # 独立 Rust Office-to-PDF Worker
+│       └── cli/                # dsh-connect 管理 CLI
 ├── protocol/
 │   ├── openapi.yaml
 │   ├── asyncapi.yaml
 │   └── schemas/
 ├── docs/
-├── deploy/
 └── prototype/
 ```
 
@@ -196,7 +199,7 @@ dsh-connect/
 
 | 层级 | 重点 |
 |---|---|
-| Protocol contract | Go/TS Schema、版本、错误码、兼容性 |
+| Protocol contract | Rust/TS Schema、版本、错误码、兼容性 |
 | Connector unit | DTO 映射、幂等、游标、授权、超时 |
 | Connector integration | 真实 DSH 启动、会话、取消、审批和重启 |
 | Server integration | 配对、Token、路由、吊销、重连和推送 |
@@ -205,6 +208,25 @@ dsh-connect/
 | Failure injection | 断网、重复包、乱序、慢客户端、Server/DSH 重启 |
 | Security | 越权、重放、配对码复用、Token 吊销、payload 限制 |
 | Upgrade/rollback | DSH/Connector/协议升级与卸载回退 |
+
+常用验证命令（在仓库根目录执行）：
+
+```sh
+make db-up                 # 启动本地 PostgreSQL 18（docker-compose）
+make check-server-rs       # Rust 格式、Clippy、PG-only 依赖检查与 workspace 测试
+make test-connector        # Connector 类型检查、构建与 Node 测试
+make test-e2e              # 构建 Rust Server，运行 Connector 协议代码与可控 Host 仿真（PostgreSQL 18）
+```
+
+Server 业务配置只读取 TOML（默认 `server-rs/config.toml`，可通过 `DSH_CONNECT_RUST_CONFIG` 指定路径），本地联调前复制 `server-rs/config.example.toml` 并设置 `bootstrap_token`、PostgreSQL 18 `database_url` 与 `api_enabled = true`（首次迁移同时设置 `run_migrations = true`），再运行 `make run-server`。PostgreSQL 18 集成测试需显式提供独立测试实例，避免未配置时静默跳过：
+
+```sh
+DSH_CONNECT_REQUIRE_PG=1 \
+DSH_CONNECT_TEST_DATABASE_URL='postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable' \
+make check-server-rs
+```
+
+`DSH_CONNECT_TEST_DATABASE_URL` 需要连接具备 `CREATEDB` 权限的维护库，测试会创建并清理独立临时数据库，切勿指向日常开发库或生产库。
 
 ## 6. 主要风险与缓解
 

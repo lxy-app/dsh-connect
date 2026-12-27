@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 /// Strict v1 request for `POST /v1/admin/invitations`.
 ///
-/// Matches Go's non-pointer `int`/`string` fields: omitted or `null` values stay
-/// at their zero value (`0` selects the 168-hour default in the application).
+/// Omitted or `null` values default to `0`/`""` (`0` selects the 168-hour
+/// default in the application).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AdminCreateInvitationRequest {
@@ -21,8 +21,8 @@ pub struct AdminInvitationUser {
     pub display_name: String,
 }
 
-/// Credential-free invitation lifecycle projection matching Go `invitationView`
-/// and its `omitempty` rules. Hashes and plaintext codes are never part of it.
+/// Credential-free v1 invitation lifecycle projection that omits empty optional
+/// fields. Hashes and plaintext codes are never part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminInvitation {
@@ -110,7 +110,7 @@ pub struct InvitationEmailVerificationConfirmResponse {
 }
 
 /// Strict 7-field v1 request for `POST /v1/invitations/activate`.
-/// Missing or `null` fields fall back to Go zero values (`""` / `false`), which then fail validation.
+/// Missing or `null` fields fall back to `""` / `false` defaults, which then fail validation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InvitationActivateRequest {

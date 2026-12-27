@@ -99,26 +99,27 @@ jobs:
     timeout-minutes: 10
     needs: changes
     if: ${{ needs.changes.outputs.full == 'true' }}
-    env:
-      GOPROXY: https://proxy.golang.org,direct
-      GOCACHE: /home/runner/.cache/go-build
-      GOMODCACHE: /home/runner/go/pkg/mod
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Go for actionlint
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.26.0'
-          cache: false
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/actionlint"
+          mkdir -p "$work" /home/runner/bin
+          cd "$work"
+          base_url="https://github.com/rhysd/actionlint/releases/download/v1.7.7"
+          archive="actionlint_1.7.7_linux_amd64.tar.gz"
+          checksums="actionlint_1.7.7_checksums.txt"
+          curl --http1.1 --retry 3 --retry-all-errors --retry-delay 1 -fsSLO "$base_url/$archive"
+          curl --http1.1 --retry 3 --retry-all-errors --retry-delay 1 -fsSLO "$base_url/$checksums"
+          sha256sum --check --ignore-missing "$checksums"
+          tar -xzf "$archive" actionlint
+          install -m 0755 actionlint /home/runner/bin/actionlint
 
       - name: Lint all GitHub Actions workflows
-        run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-          /home/runner/bin/actionlint .github/workflows/*.yml
-        env:
-          GOBIN: /home/runner/bin
+        run: /home/runner/bin/actionlint .github/workflows/*.yml
 
   connector:
     name: Connector
@@ -227,11 +228,8 @@ jobs:
 
       - name: Run Rust cross-component E2E (active surface)
         env:
-          DSH_CONNECT_TEST_DATABASE_DIALECT: 'postgres'
           DSH_CONNECT_E2E_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/dsh_connect_e2e_rust?sslmode=disable
           DSH_CONNECT_E2E_SERVER_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect-server
-          DSH_CONNECT_E2E_SERVER_TOML: '1'
-          DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT: '1'
         run: |
           PGPASSWORD=dsh psql -h 127.0.0.1 -p 5432 -U dsh -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE dsh_connect_e2e_rust"
           npm --prefix connector/dsh-plugin run test:e2e

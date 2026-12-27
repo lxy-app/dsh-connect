@@ -167,9 +167,8 @@ if [[ "$user" != "app" ]]; then
 fi
 
 docker exec --user app "$CONTAINER" test -w /data/attachments
-docker exec --user app "$CONTAINER" test ! -e /data/sqlite
 docker run --rm --platform "$PLATFORM" --entrypoint /bin/sh "$IMAGE" -c \
-  'test ! -e /app/.env && test ! -d /app/node_modules && test ! -d /src && test ! -e /usr/local/bin/go'
+  'test ! -e /app/.env && test ! -d /app/node_modules && test ! -d /src'
 
 printf 'Rust Server Docker smoke passed: image=%s platform=%s health=%s user=%s\n' \
   "$IMAGE" "$PLATFORM" "$health" "$user"

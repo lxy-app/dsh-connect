@@ -36,7 +36,7 @@ enum RangeError {
     NoOverlap,
 }
 
-/// Apply the http.ServeContent conditions used by the Go attachment baseline.
+/// Apply HTTP conditional request and byte-range rules to serve attachment bytes.
 pub(crate) fn serve_bytes(
     method: &Method,
     request: &HeaderMap,
@@ -383,7 +383,7 @@ fn response(
             StatusCode::NOT_MODIFIED | StatusCode::PRECONDITION_FAILED
         ) {
             // Keep Axum from adding an exact-zero Content-Length before it strips
-            // HEAD bodies; Go omits that header on 304 and HEAD 412 responses.
+            // HEAD bodies; 304 and HEAD 412 responses omit that header.
             Body::from_stream(futures_util::stream::empty::<
                 Result<axum::body::Bytes, std::convert::Infallible>,
             >())

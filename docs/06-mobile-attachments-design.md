@@ -7,8 +7,8 @@
 移动端看不到会话"返回的文件"，不是渲染问题，而是链路上有三处断点同时存在：
 
 1. **Connector 只投影文本。** `session.transcript` 明确丢弃 `tool/call`、`tool/result`，`messageText()` 只拼接 `text` 内容块；`image`/`file` 内容块和 `deliverables/presented` 事件都在这一步被丢掉（`connector/dsh-plugin/src/lib/host-session-adapter.ts:231`、`:609`）。
-2. **Server 没有附件通道。** 协议里没有任何 attachment 概念，`MobileMessage` 只有 `text`（`server/internal/protocol/types.go:382`），并且 JSON/RPC 载荷上限是 64 KiB（`server/internal/server/config.go:61`、`connector/dsh-plugin/src/lib/host-rpc.ts:6`），字节不能走事件流。
-3. **App 没有附件模型与组件。** `MobileMessage` 无附件字段（`apps/mobile/src/types/mobile.ts:121`），`MessageRow` 只渲染 Markdown 文本（`apps/mobile/src/features/session/chat-screen.tsx:1015`），而且产品上刻意隐藏工具消息（`:884`）。
+2. **Server 没有附件通道（设计时）。** 当时协议里没有任何 attachment 概念，`MobileMessage` 只有 `text`，并且 Mobile REST JSON body 上限为 64 KiB（`server-rs/crates/adapter/src/mobile.rs` 的 `BODY_LIMIT`）、Connector Host RPC body 上限为 96 KiB（`connector/dsh-plugin/src/lib/host-rpc.ts` 的 `MAX_BODY_BYTES`），字节不能走事件流。
+3. **App 没有附件模型与组件（设计时）。** 设计时 `MobileMessage` 无附件字段（现行类型位于 `apps/mobile-shared/types/mobile.ts`），`MessageRow` 只渲染 Markdown 文本（`apps/mobile/src/features/session/chat-screen.tsx`），而且产品上刻意隐藏工具消息。
 
 本方案的一句话结论：
 
@@ -23,9 +23,9 @@
 | DSH 会话日志 | 已有 `deliverables/presented`、`image`/`file` 内容块、`tool/call`+`tool/result` | 见第 3 节 |
 | Connector transcript | 只保留 `user/message`、`assistant/message` 的文本；工具与非文本块丢弃 | `host-session-adapter.ts:231`、`:609` |
 | Connector 实时流 | 全量转发 `session.event`（`connector/dsh-plugin/src/lib/host-session-adapter.ts`），但手机只对 `assistant/message`、`user/message`、`turn/end` 触发刷新 | `apps/mobile/src/lib/session-stream.ts` |
-| Server transcript | 透传 Connector 结果，无附件字段 | `server/internal/server/mobile_access.go:377` |
-| Server 存储 | 只有用户、设备、授权、幂等、审计；无附件表 | `server/ent/schema/` |
-| 传输上限 | JSON/RPC 载荷 64 KiB | `config.go:61`、`host-rpc.ts:6` |
+| Server transcript | 设计时透传 Connector 结果、无附件字段；现由 Rust Server 学习声明并回填 `state` | `server-rs/crates/adapter/src/sessions.rs`、`server-rs/crates/adapter/src/attachments.rs` |
+| Server 存储 | 设计时无附件表；现使用 PostgreSQL 18 的 `session_attachments` 与 `attachment_blobs` 表 | `server-rs/migrations/`、`server-rs/crates/infrastructure/src/attachments.rs` |
+| 传输上限 | Mobile JSON body 64 KiB、Connector Host RPC body 96 KiB | `server-rs/crates/adapter/src/mobile.rs`、`connector/dsh-plugin/src/lib/host-rpc.ts` |
 | App 渲染 | 纯文本/Markdown 气泡，无 Image/File 组件 | `chat-screen.tsx:1015`、`components/markdown.tsx` |
 
 结论：DSH 侧"文件是存在的"，是 Connector 的展示契约把它过滤掉了；补齐需要贯穿三端的契约扩展，而不是只改 UI。
@@ -78,8 +78,8 @@ Connector 可用 `ctx.attachments.readImage(ref)` / `readFileStream(ref)` 取回
 
 | 限制 | 值 | 影响 |
 |---|---|---|
-| Server JSON body | 64 KiB | transcript 不能内联图片字节 |
-| Connector RPC body | 64 KiB | 命令不能回传文件 |
+| Server Mobile JSON body | 64 KiB | transcript 不能内联图片字节（`server-rs/crates/adapter/src/mobile.rs`） |
+| Connector Host RPC body | 96 KiB | 命令不宜回传文件字节（`connector/dsh-plugin/src/lib/host-rpc.ts`；Connector WSS 读上限另受 `ConnectorRouteConfig.read_limit` 约束） |
 | transcript 文本预算 | 45 000 字符 | 附件元数据必须轻量 |
 | 单条消息文本 | 4 000 字符 | 同上 |
 
@@ -114,7 +114,7 @@ flowchart LR
     IDX --> RD --> UP
   end
 
-  subgraph Server["Go Server"]
+  subgraph Server["Rust Server"]
     TR["transcript 投影<br/>（元数据学习）"]
     DB[("attachment 表<br/>+ blob 存储")]
     DL["受权下载端点<br/>GET /v1/mobile/attachments/:id"]
@@ -308,7 +308,7 @@ X-DSH-Attachment-Bytes: 184320
 }
 ```
 
-App 可用它立即重载图片，无需轮询。`EventHub.Broadcast` 已按 `(deviceId, sessionId)` 过滤（`server/internal/server/hub.go:113`），可直接复用。
+App 可用它立即重载图片，无需轮询。Rust Server 的 `EventHub::broadcast`（`server-rs/crates/adapter/src/event_hub.rs`）已按 `(deviceId, sessionId)` 过滤订阅并对慢消费者断流，`AttachmentService` 在 blob 就绪后直接复用该通道广播 `attachment.ready`（`server-rs/crates/adapter/src/attachments.rs`）。
 
 ## 7. Connector 设计
 
@@ -385,121 +385,129 @@ async fetch(params, { signal }) {
 
 ## 8. Server 设计
 
-### 8.1 数据模型（ent）
+本节对应 Rust Server workspace（`server-rs/`）：路由与拉取状态机编排在 `server-rs/crates/adapter/src/attachments.rs`，端口与记录类型定义在 `server-rs/crates/app/src/attachment.rs`（`AttachmentStore`、`AttachmentRecord`、`AttachmentBlob`），PostgreSQL 18 / SQLx 持久化实现在 `server-rs/crates/infrastructure/src/attachments.rs`（`PgAttachmentStore`），表结构由 `server-rs/migrations/` 的内嵌 SQLx 迁移创建。
 
-```go
-// SessionAttachment 缓存一个会话声明的文件及其字节来源。
-// 行由 transcript 响应"学习"得到，不由手机上报。
-func (SessionAttachment) Fields() []ent.Field {
-    return []ent.Field{
-        field.String("id").Unique().NotEmpty().Immutable(), // att_...
-        field.String("device_id").NotEmpty(),
-        field.String("session_id").NotEmpty(),
-        field.String("workspace_id").NotEmpty(),
-        field.String("source").NotEmpty(),   // deliverable | message | tool
-        field.Uint64("source_seq"),
-        field.Uint32("source_index"),
-        field.String("display_name").NotEmpty(),
-        field.String("mime").NotEmpty(),
-        field.Int64("bytes").Default(0),
-        field.String("sha256").Optional(),
-        field.String("state").Default("known"),
-        field.String("error_code").Optional(),
-        field.Time("created_at").Immutable().Default(time.Now),
-        field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now),
-        field.Time("expires_at"),
-    }
+### 8.1 数据模型（PostgreSQL 18 + SQLx）
+
+应用层记录与 blob 结构（`server-rs/crates/app/src/attachment.rs`）：
+
+```rust
+pub struct AttachmentBlob {
+    pub sha256: String,
+    pub mime: String,
+    pub bytes: i64,
+    pub storage_path: String,
+    pub created_at: OffsetDateTime,
+}
+
+pub struct AttachmentRecord {
+    pub id: String,
+    pub device_id: DeviceId,
+    pub mobile_device_id: Option<MobileDeviceId>,
+    pub session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub source: String,      // deliverable | message | tool | upload
+    pub kind: String,        // image | file
+    pub display_name: String,
+    pub mime: String,
+    pub bytes: i64,
+    pub sha256: Option<String>,
+    pub description: Option<String>,
+    pub state: String,       // known | fetching | ready | failed | unavailable
+    pub error_code: Option<String>,
+    pub expires_at: OffsetDateTime,
 }
 ```
+
+数据库表映射（`server-rs/migrations/`）：
+
+- `session_attachments`：`id` 为主键，另存 `source_seq`、`source_index`、`created_at`、`updated_at` 列；`mobile_device_id` 仅上行附件（`source = 'upload'`）填写，桌面声明附件为 `NULL`。索引为 `(device_id, session_id)`、`expires_at`、`state`。
+- `attachment_blobs`：以内容 sha256 作为 `id` 主键去重，`AttachmentBlob.sha256` 对应此主键；`bytes`、`mime`、`storage_path` 与 `last_used_at` 用于读取与保留元数据维护。
 
 `preview` 不落库：它只在 transcript 响应中透传，避免 Server 持久化文件内容（与 `docs/01-system-architecture.md` 12.2"默认不持久化完整会话正文"保持一致）。
 
-索引：`(device_id, session_id)`、`expires_at`、`state`。
+字节与元数据分离：blob 按内容寻址落盘到 `<attachment_dir>/<sha256前2位>/<完整sha256>`（`write_blob` 先写同目录 `.upload-*` 临时文件，`sync_all` 后原子 rename，目录权限 `0700`、文件 `0600`），DB 只存索引与存储路径引用（避免 PostgreSQL TOAST 膨胀，天然去重）。
 
-字节与元数据分离：内容寻址存文件，DB 只存引用（避免 TOAST 膨胀，天然去重）：
-
-```go
-// AttachmentBlob：按 sha256 去重，字节写 DSH_CONNECT_ATTACHMENT_DIR。
-func (AttachmentBlob) Fields() []ent.Field {
-    return []ent.Field{
-        field.String("sha256").Unique().NotEmpty().Immutable(),
-        field.String("mime").NotEmpty(),
-        field.Int64("bytes"),
-        field.String("storage_path").NotEmpty(), // <dir>/<sha[0:2]>/<sha>
-        field.Time("created_at").Immutable().Default(time.Now),
-        field.Time("last_used_at").Default(time.Now),
-    }
-}
-```
-
-`DSH_CONNECT_ATTACHMENT_DIR` 默认 `<data>/attachments`；容器部署需挂卷，否则重建后 blob 丢失（元数据仍在，可重新拉取）。
+`attachment_dir` 是 TOML 配置项（默认 `./dsh-connect-attachments`），相对于 Server 进程工作目录解析；容器镜像工作目录为 `/data/attachments`，需挂载命名卷（如 `docker-compose.server-rs.yml` 的 `dsh-connect-rs-attachments`）持久保存，否则容器重建后 blob 丢失（元数据仍在，可重新拉取）。
 
 ### 8.2 学习型索引
 
-Server 不需要手机或 Connector 单独上报声明：**在处理 `GET .../messages` 时，把 Connector 返回的 `attachments` upsert 进表**（按 `attachmentId` 主键，冲突则更新元数据、保留既有 `state`）。这样：
+Server 不需要手机或 Connector 单独上报桌面声明：**在处理 `GET .../messages`（`server-rs/crates/adapter/src/sessions.rs` 的 `read_transcript`）时调用 `AttachmentService::learn_transcript`**，将消息中的 `attachments[]` 转成 `AttachmentDeclaration` 后交给 `PgAttachmentStore::learn_declarations` upsert 进 `session_attachments`：
 
-- 任何手机能看到的附件，Server 必然有对应行；
-- 未知 `attachmentId` 一律 `404`，从源头阻断枚举；
-- 多手机天然共享同一行，状态一致。
+- 任何手机能看到的附件，Server 必然有对应行；未知 `attachmentId` 一律 `404`，从源头阻断枚举。
+- 多手机天然共享同一附件行，状态一致。
+- 声明类型 `AttachmentDeclaration` 不携带 `sha256` 与 `mobile_device_id`，桌面 transcript 不能伪造这两个由 Server 上行/拉取流程维护的字段。
+- `learn_declarations` 直接忽略 `source = "upload"` 输入，也不修改已有 `source = "upload"` 行；描述、MIME、展示名等可刷新字段正常更新。
 
-`state` 覆盖规则：`ready` 不因新的 transcript 回落；其余以最新为准。
+`state` 与 `bytes` 覆盖规则（以 `server-rs/crates/infrastructure/src/attachments.rs` 的 SQL 为准）：
+
+- 已有 `ready` / `fetching` 状态不因新的 transcript 回落；`failed` 不被普通 `known` 刷新覆盖（保留错误码），显式重试由移动 GET 触发；Connector 上报非空错误状态时按声明状态更新。
+- 行内已有 `sha256` 时，`bytes` 取 `attachment_blobs` 中对应摘要 blob 的字节数（保证元数据与已缓存原文件一致），无摘要时才采用声明的 `bytes`。
 
 ### 8.3 下载端点
 
-```go
-func (s *Server) handleMobileAttachment(w http.ResponseWriter, r *http.Request) {
-    row, err := s.store.SessionAttachment(r.Context(), r.PathValue("attachmentId")) // 不存在 → 404
-    if err != nil { writeAPIError(w, protocol.NewError(protocol.CodeNotFound, "attachment not found", false)); return }
-    // 用行内归属反向校验：只校验 grant 与工作区，不信任请求参数
-    if _, commandError := s.authorizeMobileSession(r, row.DeviceID, row.WorkspaceID, row.SessionID, "read"); commandError != nil {
-        writeAPIError(w, *commandError); return
-    }
-    switch row.State {
-    case "ready":    s.serveAttachmentBlob(w, r, row)
-    case "fetching": writeAttachmentPending(w)
-    case "known":    s.enqueueAttachmentFetch(row); writeAttachmentPending(w)
-    default:         writeAttachmentFailed(w, row)
-    }
-}
+Rust 路由（`AttachmentService::router`，`server-rs/crates/adapter/src/attachments.rs`）：
+
+| 方法与路径 | 处理函数 | 调用方与说明 |
+|---|---|---|
+| `GET /v1/mobile/attachments/{attachmentId}` | `download` | App 取字节；未就绪时 `202` 并触发拉取 |
+| `POST /v1/connector/attachments/{attachmentId}` | `connector_upload` | Connector 上传字节（`application/octet-stream`），幂等 |
+| `POST /v1/mobile/sessions/{sessionId}/attachments` | `upload` | App 上行附件（需 `attachments_mode = "readwrite"`） |
+| `GET /v1/connector/uploads/{attachmentId}` | `connector_download` | Connector 拉取手机上行 blob 字节 |
+
+`GET /v1/mobile/attachments/{attachmentId}` 执行流程：
+
+```text
+1. MobileAuthService 校验 Bearer Access Token；按 attachmentId 查询 PgAttachmentStore，不存在 → 404。
+2. authorize_mobile_attachment 使用行内 device_id / workspace_id / session_id 复核 read 权限（grant + 策略 + visibility），不信任客户端 query 参数。
+3. ensure_mobile_attachment_ready 按行状态分支：
+   - ready：进入 serve_blob，返回内容寻址 blob；
+   - fetching：返回 202（{"state":"fetching","retryAfterMs":800} + Retry-After: 1）；
+   - known / failed / unavailable：允许（重新）拉取 → 先检查 max_attachment_bytes（超限置 attachment_too_large 并返回 413），再获取进程内拉取并发信号量（满载返回可重试 503），随后 begin_fetch 原子条件更新为 fetching，只有抢到迁移的调用方 spawn_fetch 后台任务，本分支响应均为 202；
+   - 其他未知状态：attachment_failure（有 errorCode 时 409，attachment_expired 或空错误码时 404）。
 ```
 
 要点：
 
 - **反向授权**：不信任查询参数里的 `deviceId`/`workspaceId`，一律用 DB 行内的归属校验，杜绝"拿着 A 会话的 id 走 B 工作区授权"。
-- **触发拉取要幂等**：`known → fetching` 用条件更新（`WHERE state='known'`），并发 GET 只发一次命令。
-- **上传校验**：`POST /v1/connector/attachments/{id}` 用既有 `store.AuthenticateDevice` 解析 device token，校验与行内 `device_id` 一致、`Content-Length` 等于行内 `bytes` 且不超过全局上限、`sha256` 与 body 一致；成功后写 blob、置 `ready`、广播 `attachment.ready`。
-- **响应头**：`Content-Type` 用服务端嗅探结果（magic bytes，不信任扩展名）；`X-Content-Type-Options: nosniff`；内联白名单仅 `image/png|jpeg|webp|gif`、`text/plain`、`text/markdown`，其余 `Content-Disposition: attachment`；`ETag` 用 sha256；支持 `If-None-Match` → `304`。
-- **CORS**：移动 Web 构建（react-native-web）需要 `Access-Control-Allow-Headers` 含 `Authorization`，`Access-Control-Allow-Origin` 用既有白名单逻辑（`server/internal/server/admin_auth.go:90`）。
+- **触发拉取幂等与并发上限**：`begin_fetch`（`AttachmentStore` 端口与 `PgAttachmentStore` 实现）在数据库层原子完成 `known`/`failed`/`unavailable` → `fetching` 迁移，只有赢家下发 `session.attachment.fetch` 命令（60s 超时）；后台任务由 `TaskTracker` 持有，进程重启时 `recover_fetches` 将遗留 `fetching` 恢复为可重新拉取状态。
+- **上传校验**：`connector_upload` 通过 `DeviceStore::authenticate(device_token_hash(token), ...)` 校验 Bearer device token（库中只存 SHA-256 hash），并校验设备与行内归属、`X-DSH-Attachment-Session` 等于行内 `session_id`、`X-DSH-Attachment-Bytes` 等于实际 body 字节数且不超过 `max_attachment_bytes`（超限 `413`）、`X-DSH-Attachment-Sha256`（64 位十六进制）等于 body 的 sha256（不一致返回 `409`）；成功后写入内容寻址 blob、调用 `complete_fetch` 置 `ready` 并经 `EventHub` 广播 `attachment.ready`。
+- **响应头**：`serve_blob` 输出经校验/嗅探的 `Content-Type`、`X-Content-Type-Options: nosniff`、`ETag: "<sha256>"` 与 `Cache-Control: private, max-age=300`（移动下载）；内联白名单仅 `image/png|jpeg|webp|gif`、`text/plain`、`text/markdown`，其余带 `Content-Disposition: attachment`。底层 `serve_bytes`（`server-rs/crates/adapter/src/attachment_http.rs`）处理 `If-None-Match` → `304` 与 `Range` / `206` 分段请求。当行记录为 `ready` 但本地 blob 文件缺失时，`missing_blob` 将其标记为 `unavailable`（`attachment_expired`）并返回 `404`，后续 GET 可重新触发拉取。
+- **CORS**：移动 Web 构建（react-native-web）需要 `Access-Control-Allow-Headers` 含 `Authorization`。Rust Server 在 `server-rs/crates/adapter/src/http.rs` 统一设置 `Authorization, Content-Type` 允许头，Origin 白名单读取 TOML `admin_origin`（未设置时使用本地回环开发默认值）。
 
 ### 8.4 缓存、去重与回收
 
-- 去重：同名不同内容按 sha256 区分；重复上传直接复用 blob。
-- TTL：行 30 天、blob 7 天未访问（可配置），由后台 goroutine 每小时清理一次。
-- 容量：`maxAttachmentStoreBytes`（默认 2 GiB），超限按 `last_used_at` LRU 淘汰。
-- 清理后行置 `unavailable`，下次 GET 可重新拉取。
+- 去重：不同内容按 sha256 区分；相同内容重复上传直接复用内容寻址 blob（`write_blob` 对已存在目标直接返回）。
+- TTL 元数据：桌面声明行按 30 天窗口写入 `expires_at`（`ATTACHMENT_ROW_TTL`）；上传行按 `attachment_ttl_seconds`（默认 7 天，604800 秒）写入 `expires_at`。移动读取 blob 成功后通过 `touch_blob` 刷新 `last_used_at`。
+- 物理回收现状：**当前代码尚未实现后台定时删除过期 blob 的循环、LRU 总容量淘汰或全局存储容量上限配置**；`expires_at` 与 `last_used_at` 目前只作保留元数据记录，容量治理由部署卷监控兜底（另见第 18 节边界）。设计中"定期清理后行置 `unavailable`、下次 GET 重新拉取"属于后续增强方向；实现时须复用现有 `missing_blob` / `begin_fetch` 路径，不能删除仍被 `ready` 行引用的 blob 文件。
+- 遗留状态恢复：Server 启动时通过 `recover_fetches` 恢复上一进程中断遗留的 `fetching` 行，避免永久卡在 `fetching`。
 
 ### 8.5 审计与限流
 
-- 审计：`attachment.fetch` / `attachment.denied` / `attachment.too_large`，只记 `deviceId`、`sessionId`、`attachmentId`、`bytes`、结果，**不记路径、不记文件名**（文件名可能含敏感信息；展示名已在手机侧）。
-- 限流：每手机 60 次/分钟、每会话 500 MiB/小时；超限 `429`。
-- 命令超时：`session.attachment.fetch` 用 60s（读盘 + 上传），超过返回 `command_timeout`，行回到 `failed`。
+- 审计：附件拉取与上行分别记录 `attachment.fetch` 与 `attachment.upload` 动作（`server-rs/crates/adapter/src/attachments.rs`），只记归属 ID、`bytes`、结果与错误码，**不记路径，也不把文件内容写入审计 details**。
+- 并发与载荷上限：拉取并发由 `MAX_ATTACHMENT_FETCHES`（默认 64）进程内信号量约束，满载返回可重试 `503`；上传请求体由路由 `DefaultBodyLimit` 限制在 `max_attachment_bytes` 附近（路由层设为 `max_attachment_bytes + 1` 以便返回业务化的超限错误而非框架默认错误页）。
+- 命令超时：`session.attachment.fetch` 命令界为 60s（`ATTACHMENT_FETCH_TIMEOUT`），超时或失败将行置为 `failed` 并记录稳定 `errorCode`。
+- 按用户/分钟的细粒度速率限制尚未在附件服务内单独实现，公网部署应在反向代理层配置请求速率限制。
 
-### 8.6 配置项
+### 8.6 配置项（TOML）
 
-| 环境变量 | 默认 | 说明 |
+主 Server 的 `AppConfig` **只从 `--config` 指定的 TOML 文件加载业务配置**，不读取 `.env`，也不接受环境变量覆盖（`server-rs/crates/infrastructure/src/config.rs`，模板见 `server-rs/config.example.toml`）：
+
+| TOML 键 | 默认值 | 说明 |
 |---|---|---|
-| `DSH_CONNECT_ATTACHMENTS` | `read` | `off` / `read` / `readwrite`（后者含上行附件） |
-| `DSH_CONNECT_MAX_ATTACHMENT_BYTES` | `20971520` | 单文件上限 |
-| `DSH_CONNECT_MAX_ATTACHMENT_STORE_BYTES` | `2147483648` | blob 总容量 |
-| `DSH_CONNECT_ATTACHMENT_TTL` | `168h` | blob 未访问回收 |
-| `DSH_CONNECT_ATTACHMENT_DIR` | `<data>/attachments` | blob 目录 |
+| `attachments_mode` | `"read"` | `"off"` / `"read"` / `"readwrite"`；`off` 关闭附件路由，`read` 仅允许下载，`readwrite` 额外开放手机上行 |
+| `max_attachment_bytes` | `20971520`（20 MiB） | 单附件字节上限（正整数） |
+| `attachment_ttl_seconds` | `604800`（7 天） | 上传 blob TTL 秒数（正整数） |
+| `attachment_dir` | `"./dsh-connect-attachments"` | blob 存储目录，相对于进程工作目录解析 |
+
+Office 预览 Worker 相关配置也在主 Server TOML 中设置（`preview_worker_url`、`preview_worker_token`、`preview_timeout_ms`、`max_preview_bytes`）；独立 preview-worker 进程自身的环境变量见第 21 节。
 
 ## 9. 移动端设计
 
 ### 9.1 类型与 API
 
 ```ts
-// apps/mobile/src/types/mobile.ts
+// apps/mobile-shared/types/mobile.ts
 export type MobileAttachment = { /* 见 6.1 */ };
 export type MobileMessage = { /* 既有字段 */ attachments?: MobileAttachment[]; delivery?: boolean };
 
@@ -586,7 +594,7 @@ apps/mobile/src/features/session/
 ### 9.7 性能与缓存
 
 - **按需加载**：只有进入可视区才发请求（`expo-image` 默认懒加载行为 + `recyclingKey`）。
-- **首屏流量**：M1 对 `bytes > 2 MiB` 的图片先显示占位、点击后才加载原图，`≤ 2 MiB` 自动加载；M2 增加 `?w=320` 缩略图变体（服务端用 Go `golang.org/x/image` 解码并缓存）。
+- **首屏流量**：M1 对 `bytes > 2 MiB` 的图片先显示占位、点击后才加载原图，`≤ 2 MiB` 自动加载；M2 规划增加 `?w=320` 缩略图变体（由服务端图片处理库解码并缓存，尚未实现前客户端仍走原图按需加载路径）。
 - **预取**：进入会话时对本轮图片调用 `Image.prefetch([...], { headers, cachePolicy: 'memory-disk' })`，最多 6 张、单张 ≤ 2 MiB。
 - **磁盘缓存**：图片由 expo-image 管理；文件下载到 `cacheDirectory/dsh-attachments/`，以 `sha256` 作文件名、以元数据 `bytes` 校验长度（sha256 内容校验需额外引入 `expo-crypto`，列为可选增强）。
 - **清理**：登出、撤销授权、切换 Server 时调用 `Image.clearDiskCache()` 并清空附件目录，避免残留已失权内容。
@@ -712,9 +720,9 @@ sequenceDiagram
 | 新 App + 旧 Connector | `session.attachment.fetch` 返回 `method_not_found` → 复用现有"桌面 Connector 版本较旧"文案（`apps/mobile/src/lib/mobile-api.ts`） |
 | 旧 Connector + 新 Server | transcript 无 `attachments`，一切照旧 |
 | 未挂载 `present` 的预设 | 无交付事件；仅消息附件与工具兼容生效 |
-| 关闭附件能力 | `DSH_CONNECT_ATTACHMENTS=off` → 端点 404、transcript 不投影附件 |
+| 关闭附件能力 | TOML `attachments_mode = "off"` → 附件端点返回 404、`learn_transcript` 跳过声明学习与状态回填 |
 
-灰度建议：Server 开关默认 `read`（可看可拉不可写）；Connector 侧 `attachments.enabled` 默认 `true`；`allowOutsideWorkspaceDeliverables` 默认 `false`；先在单桌面验证再全量。
+灰度建议：Server 的 `attachments_mode` 默认 `"read"`（可看可拉不可写）；Connector 侧 `attachments.enabled` 默认 `true`；`allowOutsideWorkspaceDeliverables` 默认 `false`；先在单桌面验证再全量。
 
 协议兼容：`MobileMessage.attachments` 为可选字段，`protocol/schemas/v1/mobile.schema.json` 中 `additionalProperties: false` 需要在同一次改动里加入该字段，并在 `openapi.yaml` 记录新端点。
 
@@ -725,7 +733,7 @@ sequenceDiagram
 | 端 | 改动 |
 |---|---|
 | Connector | `attachment-extract.ts`、`attachment-index.ts`、`attachment-fetch.ts`、`attachment-policy.ts`；transcript 投影；`session.attachment.fetch`；上传；允许名单工具（`dsh_im_return_file`）提取；单测 |
-| Server | 两张 ent 表；transcript upsert；`GET/POST` 两个端点；`attachment.ready` 广播；审计；配置 |
+| Server | `session_attachments` 与 `attachment_blobs` 两张 PostgreSQL 表（SQLx 迁移）及 `PgAttachmentStore`；transcript 学习（`learn_transcript`）；`GET/POST` 端点；`attachment.ready` 广播；审计；TOML 配置 |
 | Mobile | `MobileAttachment` 类型；`buildAttachmentUrl`；图片网格；最小"交付"虚拟消息（仅图片，保证无文本 turn 也能显示）；全屏预览（缩放）；状态与重试；`session-stream` 处理 `attachment.ready` |
 | 协议 | `mobile.schema.json` + `openapi.yaml` + `asyncapi.yaml` 增补 |
 
@@ -763,10 +771,26 @@ sequenceDiagram
 |---|---|
 | Connector 单测 | 事件→声明提取（含多文件、去重、turn 归属）；id 确定性；路径拒绝（越界、symlink、目录、NUL、敏感名单）；fetch 前后 stat 变更；single-flight；上传失败重试 |
 | Connector E2E | 仿真 Host 发 `deliverables/presented` → transcript 带附件 → fetch → 假 Server 收到字节 |
-| Server 单测（pgtest） | 上传鉴权（错 device、错 session）；大小上限；sha 不符；学习型 upsert；`known→fetching→ready` 条件更新；下载 202/200/409/413；ETag/304；grant 撤销后 403；并发 GET 只发一次命令 |
+| Server 测试（PostgreSQL 18） | 上传鉴权（错 device、错 session）；大小上限；sha 不符；学习型 upsert；`begin_fetch` 条件迁移与并发去重；下载 202/200/409/413；ETag/304 与 Range；grant 撤销后 403；并发 GET 只发一次命令 |
 | 协议 | JSON Schema 校验新旧样例；openapi 契约测试 |
 | 移动端 | `tsc --noEmit` + ESLint；手工矩阵（iOS/Android、深浅色、弱网、超长文件名、0/1/2/3/4/9 张图） |
 | 安全 | 手机构造未知 id、跨会话 id、撤销后重放、超大 payload、`../` 与 symlink 场景 |
+
+现行验证命令（在仓库根目录执行；本次文档更新未运行，不据此宣称通过）：
+
+```sh
+make check-server-rs        # Rust 格式、Clippy、PG-only 依赖检查与 workspace 测试
+
+# 强制运行真实 PostgreSQL 18 集成测试（未配置 URL 时部分集成测试会跳过）
+DSH_CONNECT_REQUIRE_PG=1 \
+DSH_CONNECT_TEST_DATABASE_URL='postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable' \
+make check-server-rs
+
+make test-connector         # Connector 类型检查、构建与单测
+make test-e2e               # Rust Server + Connector + 可控 Host 跨端 E2E（PostgreSQL 18）
+```
+
+`DSH_CONNECT_TEST_DATABASE_URL` 指向具备 `CREATEDB` 权限的独立维护库（每个用例创建独立临时数据库），切勿指向生产或日常开发库；`make test-e2e` 默认使用独立临时 PostgreSQL 18 环境（需 Docker），也可用 `DSH_CONNECT_E2E_DATABASE_URL` 指定专用测试库。Office 预览转换链路另有集成测试目标 `server-rs/crates/infrastructure/tests/attachment_preview.rs`（可运行 `cargo --manifest-path server-rs/Cargo.toml test -p dsh-connect-infrastructure --test attachment_preview`）。
 
 ## 15. 风险与开放问题
 
@@ -840,14 +864,16 @@ sequenceDiagram
   4. Server 移动 WSS 放行 `attachment.ready`；有待拉取附件时 App 保持实时监听，轮询仍作为兜底。
   5. 交付按 `candidate.turn` 归属到该轮最后一条 assistant 文本；无文本 turn 合成最小 delivery 消息，不再错挂上一轮。
   6. Server 启动时把上一进程遗留的 `fetching` 恢复为 `known`；桌面删除/不可读保留 `attachment_unavailable`，声明超限下载返回 `413`。
-- 跨语言 E2E 新增 `present → transcript → Host read → upload → mobile GET 200 + attachment.ready`，Host 仿真忠实执行 2 MiB 窗口与 32 MiB 完整文件限制，并校验手机收到逐字节一致的内容。
+- 跨端 E2E 场景覆盖 `present → transcript → Host read → upload → mobile GET 200 + attachment.ready`，Host 仿真忠实执行 2 MiB 窗口与 32 MiB 完整文件限制，并校验手机收到逐字节一致的内容；现行通过 `make test-e2e`（Rust Server + PostgreSQL 18）复验。
 
-### 已执行验证
+### 验证记录与现行复验
 
-- `go test ./...`（Server 全部包，含 PostgreSQL 18 pgtest）与 `go vet ./...`：通过。
-- Connector typecheck/build/test：91 项通过。
-- Mobile ESLint + TypeScript：通过；API/语音等 27 项测试通过，其中包含附件与 delivery-only transcript 解析回归。
-- `make test-e2e`（独立临时 PostgreSQL 18、真实 Go Server 与 Connector、可控 Host 仿真）：通过，覆盖上述附件字节闭环与 ready 事件。
+以下为 2026-11-03 保留的客户端与 Connector 检查记录；旧服务端测试与服务端 E2E 通过结论已清理，本次文档更新未重新执行任何测试：
+
+- Connector typecheck/build/test：当时记录 91 项通过。
+- Mobile ESLint + TypeScript：当时记录通过；API/语音等 27 项测试通过，其中包含附件与 delivery-only transcript 解析回归。
+
+当前服务端与跨端复验统一使用第 14 节列出的 `make check-server-rs`（含 `DSH_CONNECT_REQUIRE_PG=1` 的 PostgreSQL 18 集成测试）和 `make test-e2e`，未实际运行前不得补写通过结论。
 
 ### 仍需后续验收或实现
 
@@ -864,7 +890,7 @@ sequenceDiagram
 - Mobile ESLint、TypeScript、30 项单元测试及 iOS/Android 生产 JS bundle 导出通过。
 - 已用 iOS Simulator Development Build + 本地临时 HTTP 服务完成原生 smoke：首个请求返回 `202 application/json`，第二次 `?retry=1` 请求返回 `200 image/png`，测试图片真实显示。临时路由与服务已清理。
 - 实际远端验收发现容器默认附件目录不可写且没有持久卷，导致上传快速失败；同时普通 transcript 轮询会把 `failed` 重置为 `known`，形成不断重试的循环。远端已挂载 `/data/attachments` 命名卷、修正应用用户写权限并恢复健康；Store 已保留传输/上传失败状态，移动 GET 作为显式重试边界。
-- 修复后真实手机重新进入会话，两个附件均完成上传并进入 `ready`，字节已写入内容寻址目录，用户确认图片已经显示。Server 全量测试、`go vet` 与附件状态回归测试通过。
+- 修复后真实手机重新进入会话，两个附件均完成上传并进入 `ready`，字节已写入内容寻址目录，用户确认图片已经显示。附件状态回归的现行验证方式见第 14 节（`make check-server-rs` 与 PostgreSQL 18 集成测试），本次文档更新未重跑。
 
 ## 19. 正文图片与附件懒加载（2026-11-05）
 
@@ -901,7 +927,7 @@ App 选择（ImagePicker / DocumentPicker）
 
 - **字节不走 prompt。** prompt 只传不可猜测的 attachmentId，Server 端 64 KiB JSON 限制不受影响。
 - **归属反向校验。** `promptAttachmentParts` 拒绝非 `upload` 来源、跨设备、跨会话、跨工作区、未 ready 的 id；桌面交付（`deliverable`/`tool`）的 id 不能拿来当上行附件。
-- **来源校验：** 上传要求 `prompt` scope（只读 grant 无法上传），`DSH_CONNECT_ATTACHMENTS` 需为 `readwrite`，`read` 模式下上传端点返回 404。
+- **来源校验：** 上传要求 `prompt` scope（只读 grant 无法上传），TOML `attachments_mode = "readwrite"`；`read` 模式下上传端点返回 404 `attachment upload is disabled`（`server-rs/crates/adapter/src/attachments.rs`）。
 - **名称安全：** 显示名不允许 `/`、`\`、NUL，最长 256 字符；MIME 以字节嗅探为准，识别为 `image/png|jpeg|webp|gif` 时按图片处理，其余按文件。
 - **Connector 回执入口：** 图片经 `fileUploads.uploadImageStream` 保留图像模态，普通文件经 `uploadStream`；两者在 prompt 中都使用 `{type:'file', receiptId}`，由 DSH 自己解析图片回执，不把 Base64 塞进 RPC。
 - **原始元数据：** Server 从已校验的上传行补充 `name`/`mime`，Connector 不再用 `atu_` id 替代文件名；旧 Server 未提供图片 MIME 时按字节签名识别，Host 缺少图片上传能力时明确拒绝，不静默降级为文件。
@@ -919,10 +945,11 @@ App 选择（ImagePicker / DocumentPicker）
 
 ### 本轮验证
 
-- Server：`go test ./...` 与 `go vet ./...` 通过；新增图文/纯附件上行、原始元数据、双手机归属与设备令牌下载用例。
-- Connector：TypeScript 检查与 130 项测试通过；覆盖纯附件 prompt、图片/文件回执、用户消息持久投影、WSS 持久引用剥离、统一传输预算与两类 Host 字节读取。
-- Mobile：lint、typecheck、109 项测试与 iOS/Android bundle 导出通过；鸿蒙壳 lint、typecheck 与 111 项测试通过。
-- 跨语言 E2E：PostgreSQL 与 SQLite 均通过；新增手机图片/文件原始字节上传 → Connector 下载 → Host 图片/文件回执 → 纯附件 prompt 闭环。
+- 2026-11-11 客户端与 Connector 历史记录：Connector TypeScript 检查与 130 项测试通过（覆盖纯附件 prompt、图片/文件回执、用户消息持久投影、WSS 持久引用剥离、统一传输预算与两类 Host 字节读取）；Mobile lint、typecheck、109 项测试与 iOS/Android bundle 导出通过；鸿蒙壳 lint、typecheck 与 111 项测试通过。
+- 服务端覆盖范围（现行代码位置）：图文/纯附件上行、原始元数据保留、双手机归属与设备令牌下载逻辑位于 `server-rs/crates/adapter/src/attachments.rs` 与 `server-rs/crates/infrastructure/src/attachments.rs`，现行复验运行 `make check-server-rs` 及配置 `DSH_CONNECT_REQUIRE_PG=1` 后的 PostgreSQL 18 集成测试。
+- 跨端 E2E 场景：手机图片/文件原始字节上传 → Connector 下载 → Host 图片/文件回执 → 纯附件 prompt 闭环，现行通过 `make test-e2e`（Rust Server + PostgreSQL 18）复验。
+
+旧服务端测试与数据库矩阵 E2E 结论已清理；本次文档更新未重新执行上述测试，不据此宣称新的通过结果。
 
 ### 未完成与边界
 
@@ -941,24 +968,24 @@ App 选择（ImagePicker / DocumentPicker）
 
 ### Server 与独立 Worker
 
-- PDF 可直接预览；Office 预览由独立 Rust `server-rs/crates/preview-worker` 中的 LibreOffice Headless 完成。主 Server 与桌面 Connector 都不执行办公套件，Server 只处理 Connector 已授权上传的 blob。
-- 主 Server 与 Worker 使用独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`。Worker 只接受固定 Office 扩展名白名单，不接收桌面路径或展示文件名；转换使用临时目录、无 Shell 的进程调用、输入/输出上限与超时。
+- PDF 可直接预览；Office 预览由独立 Rust `server-rs/crates/preview-worker` 中的 LibreOffice Headless 完成。主 Server（`server-rs/crates/adapter/src/attachment_preview.rs` 与 `server-rs/crates/infrastructure/src/preview.rs`）与桌面 Connector 都不执行办公套件，Server 只处理 Connector 已授权上传的 blob。
+- 令牌与地址分两侧配置且值必须一致：主 Server 在 TOML 中设置 `preview_worker_url`、`preview_worker_token`（以及可选 `preview_timeout_ms` 默认 `90000`、`max_preview_bytes` 默认 `52428800` 即 50 MiB）；独立 preview-worker 进程读取自身环境变量，令牌键为 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`（其余环境变量为 `DSH_CONNECT_MAX_PREVIEW_BYTES`、`DSH_CONNECT_PREVIEW_TIMEOUT`、`DSH_CONNECT_PREVIEW_CONCURRENCY` 默认 2、`DSH_CONNECT_PREVIEW_SOFFICE`、`DSH_CONNECT_PREVIEW_LISTEN_ADDR` 默认 `127.0.0.1:8788`，见 `server-rs/crates/preview-worker/src/config.rs`）。Worker 只接受固定 Office 扩展名白名单，不接收桌面路径或展示文件名；转换使用临时目录、无 Shell 的进程调用、输入/输出上限与超时。
 - 预览端点的 `202` 分为 `fetching`（桌面原文件拉取中）与 `converting`（PDF 生成中）；成功只返回 `application/pdf`。`preview_unavailable`、`preview_unsupported`、`preview_failed` 分别表示未配置 Worker、不支持格式和转换失败。
-- PDF 派生文件按原文件 sha256 与转换器版本缓存到 `AttachmentDir/previews`，原子发布并支持 ETag/304。转换状态不写入原附件的 `known/fetching/ready/failed/unavailable` 状态机。
+- PDF 派生文件按原文件 sha256 与转换器版本生成缓存键，存于 `<attachment_dir>/previews/<key前2位>/<key>.pdf`（`server-rs/crates/infrastructure/src/preview.rs`），原子发布并支持 ETag/304。转换状态不写入原附件的 `known/fetching/ready/failed/unavailable` 状态机。
 
 ### 部署与验收边界
 
-- 主 Server 镜像不包含 LibreOffice。`Dockerfile` 的 `preview-worker` target 与 Compose 的 `office-preview` profile 提供可选独立容器；容器不发布宿主机端口，使用 `init`、只读根文件系统、临时 `/tmp`、移除 Linux capabilities、`no-new-privileges` 和无外部访问的内部网络。Worker 默认最多并发执行 2 个转换，排队也受超时约束；LibreOffice 子进程只获得最小环境白名单，不继承 Worker Token。
+- 主 Server 镜像（根 `Dockerfile` 默认目标或 `server-rs/Dockerfile`）不包含 LibreOffice。根 `Dockerfile` 的 `preview-worker` target（Rust `dsh-connect-preview-worker` 二进制，可运行 `make build-preview-worker` 构建）与 `docker-compose.server-rs.yml` 的 `office-preview` profile 提供可选独立容器；本地也可设置 `DSH_CONNECT_PREVIEW_WORKER_TOKEN` 后运行 `make run-preview-worker`（需本机 LibreOffice）。容器不发布宿主机端口，使用 `init`、只读根文件系统、临时 `/tmp`、移除 Linux capabilities、`no-new-privileges` 和无外部访问的内部网络。Worker 默认最多并发执行 2 个转换，排队也受超时约束；LibreOffice 子进程只获得最小环境白名单，不继承 Worker Token。
 - 新增 PDF 原生组件后必须重新构建 iOS/Android Development Build 与鸿蒙 HAP。JS bundle、ESLint、TypeScript 和单元测试不能代替真实文档版式、分页、缩放、中文及权限收回的原生验收。
 - PPT 动画/音视频不属于 PDF 静态预览范围；加密、损坏、超限文件应明确失败，不能无限等待。MD 内相对路径资源只有在另行显式交付并获得不透明附件 id 时才允许打开。
 - 未实现上传进度百分比、断点续传与后台上传；大文件在弱网下仍是一次性请求。
 
 ### 本轮验证
 
-- Server：PostgreSQL 18 与 SQLite 全量测试、`go vet`、预览 Worker/Server 关键 race 测试通过；覆盖 PDF 直出/304、Office `fetching → converting → 200`、singleflight、缓存、失败手动重试与撤权 403。
-- 真实转换：ARM64 Worker Docker 镜像构建成功；通过实际 LibreOffice 分别完成 DOC、DOCX、PPTX → PDF，并校验非空 `%PDF-` 输出。`scripts/ci/preview-worker-smoke.sh` 将最小真实 DOC 转换纳入 CI 与发布门槛；复杂版式、中文字体和移动阅读器视觉仍需设备验收。
-- 跨端：真实 Go Server + Connector + 可控 Host 的 PostgreSQL/SQLite E2E 均通过；没有把 Host 仿真当作真实 DSH 生命周期验收。
-- 2026-12-26 Rust Worker 迁移：独立 crate 单元测试、28 场景 Go/Rust 真实二进制差分、完整 Rust workspace/PG18 检查及 `linux/amd64` Docker 真实 LibreOffice DOC→PDF smoke 通过；Go Worker 源码暂保留作差分与回退，复杂版式和移动端视觉验收边界不变。
+- Server 预览覆盖场景：PDF 直出/304、Office `fetching → converting → 200`、single-flight、缓存、失败手动重试与撤权 403。对应实现与测试位于 `server-rs/crates/adapter/src/attachment_preview.rs`、`server-rs/crates/infrastructure/src/preview.rs` 及 `server-rs/crates/infrastructure/tests/attachment_preview.rs`；现行复验运行 `make check-server-rs` 与配置 `DSH_CONNECT_REQUIRE_PG=1` 后的 PostgreSQL 18 集成测试，本次文档更新未重跑，不宣称新的通过结论。
+- 真实转换（历史记录）：ARM64 Worker Docker 镜像曾构建成功，并通过实际 LibreOffice 完成 DOC、DOCX、PPTX → PDF 与非空 `%PDF-` 输出校验。`scripts/ci/preview-worker-smoke.sh` 接收已构建的 Worker 镜像（通过 `IMAGE` 环境变量指定）执行真实 LibreOffice DOC→PDF smoke；本地可先运行 `make build-preview-worker` 构建 Rust Worker 镜像。复杂版式、中文字体和移动阅读器视觉仍需设备验收。
+- 跨端复验：附件预览与上传闭环通过 `make test-e2e`（Rust Server + Connector + 可控 Host，PostgreSQL 18）执行；Host 仿真不能当作真实 DSH 生命周期验收。
+- Rust Worker 独立部署现状：Office Worker 为独立 Rust crate（`server-rs/crates/preview-worker`），本地 `make run-preview-worker`、镜像 target `preview-worker` 与 Compose `office-preview` profile 均运行 Rust 二进制；复杂版式和移动端视觉验收边界不变。
 - 主线 Mobile：ESLint、TypeScript、135 项单元测试、iOS/Android JS bundle、Expo prebuild 配置解析及 Expo Doctor 20/20 检查通过。
 - 鸿蒙：ESLint、TypeScript、130 项单元测试、Hermes 导出与 unsigned HAP 原生构建通过；PDF/Blob HAR、CMake/C++ Package 已进入构建结果。
 - 协议与发布：OpenAPI YAML、Compose 配置、全部 GitHub Actions actionlint 通过。真实移动设备上的版式、缩放、中文显示、取消和缓存清理仍待验收。
@@ -1024,11 +1051,11 @@ App 选择（ImagePicker / DocumentPicker）
 ### MD 预览长度不一致（2026-11-22）
 
 - PAD 日志确认 `README.md` 的界面元数据为 8,872 字节，HTTP `Content-Length` 与收到的字节均为 9,066；失败发生在下载完整性校验，尚未进入 Markdown 渲染。
-- 服务端回归测试复现：`UpsertSessionAttachments` 在保留已上传摘要和 ready 状态的同时，仍从后续 transcript 覆盖 bytes，使返回的附件元数据与已缓存原文件不一致。
-- 修复将上传后长度归属到摘要对应的 blob 索引，刷新时同时修复旧错误值，并使用摘要条件更新防止与上传完成竞态。零字节文件也覆盖旧声明大小。客户端长度校验保持不变，临时诊断代码已移除。
-- 生效需要更新 Go Server；更新后关闭旧预览、退出并重新进入会话再打开附件，以重新获取历史消息中的附件元数据（仅刷新最新消息可能保留已加载的旧消息）。用户完成部署后，PAD 上原始 `README.md` 的大小已由 8.7 KB 修正为 8.9 KB；重开预览、标题/列表/链接渲染及长文滚动均通过真机验证。HTML 展示此前已由用户确认正常。
-- 验证：`go vet ./...`、PostgreSQL/SQLite 全量服务端测试及两种数据库的 Connector E2E 通过；新增覆盖已上传大小不被覆盖、旧错误记录恢复、零字节文件以及 transcript 元数据与下载内容一致性。部署由用户手动完成。
-- 修复镜像：`lxyapp/dsh-connect:md-preview-fix-20261122`（`linux/amd64`），已通过项目 Docker smoke：后台与前端路由 200、未授权管理 API 401、healthy、非 root 用户及数据目录可写。构建使用本机 Go 交叉编译和 Admin 生产构建，运行层沿用仓库 Dockerfile；未导出离线包。
+- 问题根因：早期学习型 upsert 在保留已上传摘要和 ready 状态的同时，仍从后续 transcript 覆盖 `bytes`，使返回的附件元数据与已缓存原文件不一致。
+- 修复将上传后长度归属到摘要对应的 blob 记录，刷新时同时修复旧错误值，并使用摘要条件更新防止与上传完成竞态。现行 Rust 实现在 `PgAttachmentStore::learn_declarations`（`server-rs/crates/infrastructure/src/attachments.rs`）中通过 SQL `CASE` 在已有 `sha256` 时取 `attachment_blobs` 的字节数，并保护 `ready`/`fetching`/`failed` 状态与 `upload` 行不被声明刷新覆盖。客户端长度校验保持不变，临时诊断代码已移除。
+- 修复生效需要更新并重启 Rust Server（`server-rs/`）；更新后关闭旧预览、退出并重新进入会话再打开附件，以重新获取历史消息中的附件元数据（仅刷新最新消息可能保留已加载的旧消息）。当时完成部署后，PAD 上原始 `README.md` 的大小已由 8.7 KB 修正为 8.9 KB；重开预览、标题/列表/链接渲染及长文滚动均通过真机验证。HTML 展示此前已由用户确认正常。
+- 现行复验：附件状态与字节一致性测试位于 `server-rs/crates/infrastructure/src/attachments.rs` 与 `server-rs/crates/adapter/src/attachments.rs` 测试模块，运行 `make check-server-rs`（含配置 `DSH_CONNECT_REQUIRE_PG=1` 与 `DSH_CONNECT_TEST_DATABASE_URL` 的 PostgreSQL 18 集成测试）及 `make test-e2e` 验证；本次文档更新未重跑，部署由用户手动完成。
+- 现行镜像构建：根 `Dockerfile` 默认目标构建 Rust Server（`dsh-connect-server`，启动参数为 `--config /app/config.toml`，挂载 TOML 到 `/app/config.toml` 并挂载持久卷到 `/data/attachments`），`preview-worker` target 构建 Rust Office Worker，也可使用 `server-rs/Dockerfile` 与 `docker-compose.server-rs.yml`；Admin 静态站点由 `apps/admin/Dockerfile` 独立构建部署，不再与 Server 二进制打进同一镜像。
 
 ## 23. 鸿蒙原生附件选择（2026-11-23）
 

@@ -1,5 +1,8 @@
 ROOT := $(CURDIR)
 DSH_CONNECT_RUST_CONFIG ?= $(ROOT)/server-rs/config.toml
+CARGO_TARGET_DIR ?= $(ROOT)/server-rs/target
+CARGO_TARGET_DIR := $(abspath $(CARGO_TARGET_DIR))
+export CARGO_TARGET_DIR
 PREVIEW_WORKER_IMAGE ?= lxyapp/dsh-connect-preview-worker:latest
 # Website deployment secrets and private paths are loaded from .env below.
 WEBSITE_SSH_OPTIONS = -o BatchMode=yes $(if $(WEBSITE_SSH_KEY),-i "$(WEBSITE_SSH_KEY)" -o IdentitiesOnly=yes)
@@ -8,30 +11,15 @@ WEBSITE_PACKAGE ?= $(ROOT)/.tmp/dsh-connect-website-$(WEBSITE_PACKAGE_TIMESTAMP)
 WEBSITE_REMOTE_PACKAGE ?= /tmp/$(notdir $(WEBSITE_PACKAGE))
 # bsdtar on macOS emits Apple provenance xattrs; strip them when supported.
 WEBSITE_TAR_METADATA_FLAGS := $(shell tar --no-mac-metadata --no-xattrs -cf /dev/null --files-from /dev/null >/dev/null 2>&1 && printf '%s' '--no-mac-metadata --no-xattrs')
-export GOCACHE ?= $(ROOT)/.tmp/go-build
-export GOMODCACHE ?= $(ROOT)/.tmp/go-mod
 export NPM_CONFIG_CACHE ?= $(ROOT)/.tmp/npm-cache
-# Local mirrors: proxy.golang.org is unreachable on some networks.
-export GOPROXY ?= https://goproxy.cn,direct
 
 # Load local configuration (.env) and export it to every recipe.
 ifneq (,$(wildcard $(ROOT)/.env))
 include $(ROOT)/.env
-export DSH_CONNECT_ATTACHMENTS DSH_CONNECT_BOOTSTRAP_TOKEN DSH_CONNECT_LISTEN_ADDR \
-	DSH_CONNECT_SERVER_URL DSH_CONNECT_ATTACHMENT_DIR DSH_CONNECT_TLS_CERT_FILE DSH_CONNECT_TLS_KEY_FILE \
-	DSH_CONNECT_URL DSH_CONNECT_TOKEN DSH_CONNECT_STATE_FILE \
-	DSH_CONNECT_DATABASE_URL DSH_CONNECT_ADMIN_ORIGIN \
-	DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD \
-	DSH_CONNECT_BOOTSTRAP_OWNER_NAME DSH_CONNECT_TEST_DATABASE_DIALECT \
-	DSH_CONNECT_E2E_DATABASE_URL \
+export DSH_CONNECT_URL DSH_CONNECT_TOKEN DSH_CONNECT_STATE_FILE DSH_CONNECT_E2E_DATABASE_URL \
 	DSH_CONNECT_PREVIEW_WORKER_URL DSH_CONNECT_PREVIEW_WORKER_TOKEN DSH_CONNECT_PREVIEW_TIMEOUT \
 	DSH_CONNECT_MAX_PREVIEW_BYTES DSH_CONNECT_PREVIEW_LISTEN_ADDR DSH_CONNECT_PREVIEW_SOFFICE \
-	DSH_CONNECT_PREVIEW_CONCURRENCY \
-	DSH_CONNECT_INVITATION_CODE_TTL DSH_CONNECT_INVITATION_ACTIVATION_TTL \
-	DSH_CONNECT_INVITATION_EMAIL_MODE DSH_CONNECT_INVITATION_SMTP_ADDR \
-	DSH_CONNECT_INVITATION_SMTP_USERNAME DSH_CONNECT_INVITATION_SMTP_PASSWORD \
-	DSH_CONNECT_INVITATION_SMTP_FROM DSH_CONNECT_INVITATION_SMTP_TLS \
-	DSH_CONNECT_INVITATION_SMTP_TIMEOUT
+	DSH_CONNECT_PREVIEW_CONCURRENCY
 endif
 
 # Do not turn unset optional test settings into exported empty strings. Rust's
@@ -49,29 +37,27 @@ endif
 
 .PHONY: help db-up db-down db-reset test test-server test-connector test-e2e \
 	test-admin test-admin-e2e test-mobile test-mobile-harmony vet check run-server run-admin run-mobile run-mobile-harmony admin-install \
-	admin-build website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build ent-gen \
-	ent-upgrade-check run-preview-worker build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs \
+	admin-build website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build \
+	run-preview-worker build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs \
 	build-cli run-cli package-cli package-cli-host
 
 help:
 	@echo "db-up          启动 PostgreSQL 18（docker compose）"
 	@echo "db-down        停止数据库，保留数据卷"
 	@echo "db-reset       停止数据库并删除数据卷（破坏性）"
-	@echo "run-server     启动 Go Server（自动执行 ent 迁移与 Owner 引导）"
+	@echo "run-server     按 server-rs/config.toml 启动 Rust Server"
 	@echo "run-preview-worker 启动独立 Office 转 PDF Worker（需 LibreOffice）"
 	@echo "build-preview-worker 构建 Rust Office 预览 Worker 镜像"
-	@echo "run-server-rs  启动 Rust Server（TOML 配置，默认健康模式）"
+	@echo "run-server-rs  run-server 的兼容别名"
 	@echo "run-admin      启动管理后台开发服务器（Vite）"
 	@echo "run-mobile     启动 Expo Metro（需先安装 Development Build）"
-	@echo "test           全部既有测试（Server + Connector）"
-	@echo "check          vet + Server/Connector 测试与 E2E + Admin 组件测试 + Mobile 检查"
+	@echo "test           Server + Connector 测试"
+	@echo "check          Server/Connector 测试与 E2E + Admin 组件测试 + Mobile 检查"
 	@echo "check-server-rs Rust workspace 格式、Clippy 与单元测试"
 	@echo "build-cli      构建 dsh-connect 管理 CLI（release，仅默认 feature）"
 	@echo "run-cli        运行 dsh-connect CLI（参数经 ARGS 传入，如 make run-cli ARGS=\"overview\"）"
 	@echo "package-cli    构建可复现 CLI tar.gz 包（默认 host target，含 LICENSE/NOTICE/TRADEMARK.md/CLI.md/SHA256SUMS，并做 smoke 与 sha 校验）"
 	@echo "package-cli-host package-cli 的 host 别名；CLI_PACKAGE_DIR 默认 .tmp/cli-package，可用 CLI_TARGET/CLI_PACKAGE_DIR 覆盖"
-	@echo "ent-gen        修改 ent/schema 后重新生成实体代码"
-	@echo "ent-upgrade-check 检查 ent 是否已发布含 Go 1.27 修复的正式版"
 	@echo "website-deploy 编译 Website，使用 SSH 密钥通过 SCP 部署到 lxy.app"
 
 # ---------- 数据库 ----------
@@ -92,12 +78,7 @@ db-reset:
 
 test: test-server test-connector
 
-# Server 测试分别以 PostgreSQL 和 SQLite 运行同一套用例。PostgreSQL 测试会
-# 自行拉起临时容器；DSH_CONNECT_TEST_DATABASE_URL 可复用已有实例，
-# DSH_CONNECT_REQUIRE_PG=1 让缺少 Docker 时失败而不是跳过。
-test-server:
-	DSH_CONNECT_TEST_DATABASE_DIALECT=postgres go -C server test ./...
-	DSH_CONNECT_TEST_DATABASE_DIALECT=sqlite go -C server test ./...
+test-server: test-server-rs
 
 fmt-server-rs:
 	cd server-rs && cargo fmt --all -- --check
@@ -107,7 +88,10 @@ vet-server-rs:
 	cd server-rs && bash scripts/check-pg-only.sh
 
 test-server-rs:
-	cd server-rs && cargo test --workspace --locked
+	cd server-rs && cargo build --locked -p dsh-connect-server -p dsh-connect-cli
+	cd server-rs && DSH_CONNECT_RUST_SERVER_BINARY="$${DSH_CONNECT_RUST_SERVER_BINARY:-$(CARGO_TARGET_DIR)/debug/dsh-connect-server}" \
+		DSH_CONNECT_CLI_BINARY="$${DSH_CONNECT_CLI_BINARY:-$(CARGO_TARGET_DIR)/debug/dsh-connect}" \
+		cargo test --workspace --locked
 
 check-server-rs: fmt-server-rs vet-server-rs test-server-rs
 
@@ -115,8 +99,9 @@ test-connector:
 	npm --prefix connector/dsh-plugin test
 
 test-e2e:
-	DSH_CONNECT_TEST_DATABASE_DIALECT=postgres npm --prefix connector/dsh-plugin run test:e2e
-	DSH_CONNECT_TEST_DATABASE_DIALECT=sqlite npm --prefix connector/dsh-plugin run test:e2e
+	cd server-rs && cargo build --locked -p dsh-connect-server
+	DSH_CONNECT_E2E_SERVER_BINARY="$(CARGO_TARGET_DIR)/debug/dsh-connect-server" \
+		npm --prefix connector/dsh-plugin run test:e2e
 
 test-admin:
 	npm --prefix apps/admin run typecheck
@@ -134,18 +119,16 @@ test-mobile-harmony:
 	npm --prefix apps/mobile-harmony run check
 	npm --prefix apps/mobile-harmony test
 
-vet:
-	go -C server vet ./...
+vet: vet-server-rs
 
-check: vet test test-e2e test-admin test-mobile test-mobile-harmony
+check: check-server-rs test-connector test-e2e test-admin test-mobile test-mobile-harmony
 
 # ---------- 运行 ----------
 
 run-server:
-	go -C server run ./cmd/server
-
-run-server-rs:
 	cd server-rs && cargo run --locked -p dsh-connect-server -- --config "$(DSH_CONNECT_RUST_CONFIG)"
+
+run-server-rs: run-server
 
 run-preview-worker:
 	cd server-rs && cargo run --locked -p dsh-connect-preview-worker
@@ -218,13 +201,3 @@ mobile-build:
 
 mobile-harmony-build:
 	npm --prefix apps/mobile-harmony run build:hap
-
-# ---------- 代码生成 ----------
-
-ent-gen:
-	# The generator version must match the entgo.io/ent version in server/go.mod.
-	# It resolves through server/go.sum rather than ent's own go.sum, so the
-	# generator is run in its isolated module context.
-	go -C server run entgo.io/ent/cmd/ent@v0.14.7-0.20261014065818-8037bc89bcab generate \
-		--feature sql/upsert,sql/execquery,sql/lock ./ent/schema
-	gofmt -w server/ent

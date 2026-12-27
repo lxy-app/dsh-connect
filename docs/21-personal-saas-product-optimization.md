@@ -2,7 +2,7 @@
 
 - 文档状态：产品方案；阶段 A 与阶段 B 邀请制内测已落地，公开 SaaS 项仍待实现
 - 日期：2026-12-19
-- 适用范围：Web 控制台、移动 App、桌面 Connector、Go Server
+- 适用范围：Web 控制台、移动 App、桌面 Connector、Rust Server（`server-rs`）
 - 方案原则：复用现有登录、配对、会话、授权、审批和审计能力，不另建一套个人用户控制链路
 
 ## 0. 结论先行
@@ -87,9 +87,9 @@
 | 现有能力 | 当前实现证据 | 在新流程中的用途 |
 |---|---|---|
 | 用户邮箱密码登录、独立手机设备身份、Access/Refresh Token | `POST /v1/mobile/auth/login`、`refresh`、`logout`；`apps/mobile` 已用 SecureStore 保存凭据 | 手机与 Web 使用同一账号，手机登录不重做 |
-| 一次性短时桌面配对码、明文只返回一次、服务端只存 hash | `server/internal/server/admin.go` 的 `issuePairingCode`；`server/ent/schema/pairingcode.go` | 保留连接码安全机制，只增加归属用户和自助签发 |
+| 一次性短时桌面配对码、明文只返回一次、服务端只存 hash | `server-rs/crates/app/src/pairing.rs` 的 `create_code`/`create_code_for_user`；`server-rs/crates/infrastructure/src/pairing.rs` | 保留连接码安全机制，只增加归属用户和自助签发 |
 | 桌面显式确认空间与 scopes | Connector `pair.authorize` 和 `pair.updateGrants` | 保留桌面安全确认，不自动开放整台电脑 |
-| 按用户策略与 Connector 授权求交集 | `server/internal/server/mobile_access.go` 的 `mobileUserDesktops` | 扩展为“所有者权限 ∪ 共享策略”，再与桌面授权求交集 |
+| 按用户策略与 Connector 授权求交集 | `server-rs/crates/infrastructure/src/prompt.rs` 的 `PgPromptAuthorizer` | 扩展为“所有者权限 ∪ 共享策略”，再与桌面授权求交集 |
 | 手机设备、空间、会话、模型、指令、取消、审批、附件 API | `/v1/mobile/access`、`workspaces`、`sessions`、`interactions` 等 | 个人用户使用同一会话与控制链路 |
 | 手机已有“设备”Tab、设备选择器、空间抽屉 | `apps/mobile/src/features/home/devices-tab.tsx`、`session-drawer.tsx` | 改为展示“我的设备”，保留卡片和选择交互 |
 | 手机已有完整新建会话页及闲置 WorkspacesTab 展示组件 | `NewSessionScreen` 已支持设备/空间、模式、模型、专家、附件和稳定 requestId | 零会话空态直接路由复用，不重新开发创建链路 |
@@ -552,7 +552,7 @@ GET /v1/mobile/devices
 - 新旧 Connector/App 组合下权限均失败关闭。
 - 覆盖两账号同时操作、配对码竞态、隐藏与 prompt 并发、隐藏与审批并发、吊销与重连、重复请求和缓存恢复。
 - 两个用户对同一设备/空间使用相同 requestId 时结果互不重放、互不冲突；同一用户同参数重试仍只执行一次。
-- 按仓库要求运行 Server 双数据库测试、Connector/Admin/Mobile 检查和跨组件 E2E；真实 DSH 与真机验收单独记录，不以静态检查替代。
+- 按仓库要求运行 Server PostgreSQL 18 集成测试（`make check-server-rs`）、Connector/Admin/Mobile 检查和跨组件 E2E（`make test-e2e`）；真实 DSH 与真机验收单独记录，不以静态检查替代。
 
 ---
 
@@ -593,7 +593,7 @@ GET /v1/mobile/devices
 - 幂等：Server 和 Connector/Host 使用 actor 派生的稳定 wire requestId，API 与队列投影恢复客户端原始 ID，防止跨用户重放或冲突。
 - 时序：写命令在 WSS 提交前复核权限并与 visibility 更新串行化；Connector-backed 读取在响应前再次鉴权。配对、登录、禁用和重连通过用户行锁、条件更新与 Hub 注册后复核收紧。
 
-最终验证：`make check` 全部通过（PostgreSQL/SQLite Server、Connector 420 项、双数据库真实跨端 E2E、Admin 34 项、Mobile 288 项、Harmony 175+14 项）；Admin Chrome E2E 10 项、Admin 生产构建、Mobile JS bundles 和 `git diff --check` 通过。真实 DSH 安装生命周期、真机、Xcode/Gradle 原生构建和鸿蒙 HAP 验收不属于本次自动化结论。
+当时验证记录（仅保留非 Server 项）：Connector 420 项、Admin 34 项、Mobile 288 项、Harmony 175+14 项测试，以及 Admin Chrome E2E 10 项、Admin 生产构建、Mobile JS bundles 和 `git diff --check` 通过。现行 Server 验证须基于 `server-rs` 运行 `make check-server-rs`（PostgreSQL 18）与 `make test-e2e`（Rust Server + Connector + Host 仿真），不在此回填为已执行。真实 DSH 安装生命周期、真机、Xcode/Gradle 原生构建和鸿蒙 HAP 验收不属于上述自动化结论。
 
 ---
 
@@ -603,7 +603,7 @@ GET /v1/mobile/devices
 
 - **邀请管理**：Owner/Admin 可创建、列表和作废邀请，Auditor 只读。默认有效期 7 天，可配置 1–720 小时，单码只能激活一个账号；明文仅创建时返回一次，Server 只保存 hash，列表只展示尾号和生命周期。
 - **公开激活**：`/v1/invitations/validate` → 创建邮箱验证码 → 确认验证码取得 `activationToken` → `/v1/invitations/activate`。激活固定创建 `active` Member，并返回 Admin session；稳定 `requestId` 与输入哈希支持同请求重放，异参冲突，不重复开户或消费邀请。
-- **邮件边界**：默认 `DSH_CONNECT_INVITATION_EMAIL_MODE=disabled`，邀请管理和 validate 可用，但发送验证码返回 `invitation_email_unavailable`，不能继续激活。SMTP 模式支持 `starttls`、`implicit`、`off`，具体环境变量和默认 TTL 见 [邀请制内测实现说明](22-invite-only-beta-implementation.md)。
+- **邮件边界**：Server TOML 默认 `invitation_email_mode = "disabled"`，邀请管理和 validate 可用，但发送验证码返回 `invitation_email_unavailable`，不能继续激活。SMTP 模式支持 `"starttls"`、`"implicit"`、`"off"`，具体 TOML 配置项和默认 TTL 见 [邀请制内测实现说明](22-invite-only-beta-implementation.md)。
 - **Web 入口**：管理页为 `/invitations`，受邀链接为 `/activate#code=...`。邀请码放在 fragment，验证成功后从 URL 清除；完整明文只在创建弹窗展示一次。激活成功进入 `/my/devices?guide=first-device`，自动打开首台设备配对向导。
 - **Mobile 双端**：iOS/Android 与 HarmonyOS 均要求先在 Web 激活再登录，不在 App 输入邀请码。邀请码与桌面配对码不同，不授予设备、空间或 scope。
 - **运维例外**：Owner/Admin 的 `POST /v1/admin/users` 保留为受信 break-glass 运维通道，不经过邀请或邮箱验证。因此系统中可能存在未走邀请链路的 active 用户，不能宣称所有 active 用户均经邀请验证。

@@ -89,7 +89,7 @@ impl AdminOperationsService {
         timezone: Option<&str>,
     ) -> Result<AdminOverviewResponse, Response> {
         // Validate the time zone and read prompt completions before issuing any
-        // Connector RPC, matching Go's fail-fast `tz` contract.
+        // Connector RPC (fail-fast `tz` validation).
         let timezone = timezone.filter(|value| !value.is_empty()).unwrap_or("UTC");
         let now = OffsetDateTime::now_utc();
         let trend = self

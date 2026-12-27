@@ -18,7 +18,7 @@ server_url = "http://127.0.0.1:8787"
 log_format = "json"
 
 # Optional comma-separated exact Origins for a separately hosted Admin SPA.
-# Empty keeps the Go-compatible loopback development defaults. All OPTIONS
+# Empty keeps the loopback development defaults. All OPTIONS
 # requests are answered before routing; disallowed Origins receive no CORS headers.
 # admin_origin = "https://admin.example.com"
 
@@ -34,7 +34,7 @@ trusted_proxy_cidrs = []
 # trusted_proxy_cidrs = ["127.0.0.1/32", "::1/128"]
 
 # Health-only mode by default. run_migrations = true requires api_enabled = true.
-# Never let Go and Rust automatically migrate the same database concurrently.
+# Allow only one dedicated instance to run migrations for a database.
 api_enabled = false
 run_migrations = false
 

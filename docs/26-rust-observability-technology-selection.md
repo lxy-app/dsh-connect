@@ -25,7 +25,7 @@
 
 ## 1. 当前事实与缺口
 
-### 1.1 已有能力
+### 1.1 决策时已有基础（实施前基线）
 
 - `server-rs/Cargo.toml` 已声明 `tracing = "0.1"`、`tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }`。
 - `crates/infrastructure/src/telemetry.rs` 已通过 `EnvFilter` 读取 `RUST_LOG`，缺省 `info`，并初始化文本 `fmt` 输出；初始化失败会中止启动。
@@ -34,7 +34,7 @@
 - `main.rs` 在读取 TOML 后、绑定端口前初始化日志，因此可以让日志格式复用严格 TOML 配置，无需调整启动顺序。
 - Server 与 preview-worker 各自独立初始化 tracing；preview-worker 不依赖 Server 的 infrastructure，符合现有隔离边界。
 
-### 1.2 真正缺口
+### 1.2 决策时缺口（实施前基线，已按第 4 节落地）
 
 1. 输出是非结构化文本，不便按状态码、路由和耗时稳定查询。
 2. `with_target(false)` 丢失事件来源；生产排障不易区分模块。
@@ -53,7 +53,7 @@
 - **低开销**：HTTP 读取缓存快照；只保留最新状态，不保存历史。
 - **安全**：任何级别都不记录 Token、数据库 URL、请求/响应正文、会话正文、原始 WSS 帧和本地路径。
 - **可关停**：采样任务纳入 `ApiRuntime` 与现有 45 秒总关停预算；P0 不增加无法有界关停的日志线程。
-- **可回退**：新增 API 为增量能力；旧后端只缺少资源卡片，日志格式可显式切回 text。
+- **可降级与格式切换**：新增 API 为增量能力；未提供该端点的旧版本后端只缺少资源卡片，日志格式可通过 TOML `log_format = "text"` 切回人类可读文本。
 
 ### 2.2 关键约束
 
@@ -110,11 +110,11 @@ Tokio interval（5s, Skip）
 
 | Crate/模块 | 责任 |
 |---|---|
-| `app/process_metrics.rs` | `ProcessMetricsSnapshot`、窄读取 port、应用层可用性语义 |
-| `infrastructure/process_metrics.rs` | `sysinfo` 采样器、连续 CPU 基线、`SamplerState`、单调时钟与健康状态 |
-| `protocol/admin_system_metrics.rs` | camelCase wire DTO，仅序列化，不含 sysinfo 类型 |
-| `adapter/admin_system_metrics.rs` | `authenticate_write`、app→protocol 映射、200/503、no-store |
-| `server/main.rs` | 唯一组装；持有采样器并接入 `ApiRuntime`/`shutdown_components` |
+| `server-rs/crates/app/src/process_metrics.rs` | `ProcessMetricsSnapshot`、窄读取 port、应用层可用性语义 |
+| `server-rs/crates/infrastructure/src/process_metrics.rs` | `sysinfo` 采样器、连续 CPU 基线、`SamplerState`、单调时钟与健康状态 |
+| `server-rs/crates/protocol/src/admin_system_metrics.rs` | camelCase wire DTO，仅序列化，不含 sysinfo 类型 |
+| `server-rs/crates/adapter/src/admin_system_metrics.rs` | `authenticate_write`、app→protocol 映射、200/503、no-store |
+| `server-rs/crates/server/src/main.rs` | 唯一组装；持有采样器并接入 `ApiRuntime`/`shutdown_components` |
 
 不改 domain，不创建通用 Repository，不让 infrastructure 返回 protocol DTO。
 
@@ -242,7 +242,7 @@ HTTP access event 的白名单字段：
 | 非法 TOML log_format | 拒绝启动，不回退未知格式 |
 | 非法 RUST_LOG | 非空非法值拒绝启动，错误不输出原配置值 |
 | stdout 慢/写失败 | 不把日志写失败转换成业务错误响应；慢 stdout 仍可能形成背压，必须实测并据此决定是否进入非阻塞 P1，不承诺零丢失 |
-| 旧 Go/旧 Rust/health-only | 新 Admin 按 HTTP 404 显示不支持并停止自动轮询 |
+| 未提供 system-metrics 的旧版本后端 | 指标请求返回 404 时新 Admin 显示不支持并停止自动轮询（health-only 模式同样无管理路由，沿用设置页错误边界） |
 
 任何日志字段都采用白名单，而不是事后对整行做正则遮盖。SecretString 只能解决部分 Debug 风险，不能代替调用方审查。审计仍按现有规则持久化；运行日志不写审计正文，也不承担审计完整性保证。
 
@@ -265,15 +265,15 @@ HTTP access event 的白名单字段：
 
 ### 阶段 C：Admin
 
-1. 动态 Rust/Go 工具链标签与构建期 rustc 版本。
+1. 「Rust 版本」工具链标签与构建期 `rustc` 版本注入。
 2. 四项资源卡、10 秒可见页轮询、30 秒单调时钟过期和 404 停止轮询。
 3. 更新 Vitest 与 Playwright 默认 mock，保证 `unexpectedRequests == []`。
 
-### 回滚
+### 回退与降级
 
 - 日志格式可设置 `log_format="text"` 回退人类可读输出；字段治理与安全修复不应通过配置关闭。
-- system-metrics 是新增只读端点，移除/停用不影响 settings 和数据库；新 Admin 对旧后端按 404 降级。
-- 无数据库 migration、无 Go 路由变化、无持久命令 requestId 语义变化。
+- system-metrics 是新增只读端点，移除/停用不影响 settings 和数据库；新 Admin 对未提供该端点的旧版本后端按 404 降级。
+- 无数据库 migration、无既有路由行为变化、无持久命令 requestId 语义变化。
 - 若新依赖在 Alpine/musl 或 macOS 未通过验证，不进入生产发布，不用“编译成功”替代运行验收。
 
 ## 7. 验证矩阵
@@ -299,10 +299,9 @@ HTTP access event 的白名单字段：
 
 ### 7.3 协议与 Admin
 
-- `make test-server` 或至少 `go -C server test ./internal/protocol ./internal/server`，验证 OpenAPI/JSON Schema 与 Go 兼容。
-- 强制设置 `DSH_CONNECT_REQUIRE_DIFFERENTIAL=1` 及双二进制/PG18 条件执行 Go/Rust 差分，确认未跳过。
-- `make test-admin`、`npm --prefix apps/admin run build`、`make test-admin-e2e`。
-- `make test-e2e` 只覆盖 Go + Connector + Host 仿真，不作为 Rust 新端点或日志正确性的证据。
+- `make check-server-rs`：覆盖格式、Clippy、PG-only 依赖检查与 `cargo test --workspace --locked`；运行前按 CI 口径设置 PostgreSQL 18 的 `DSH_CONNECT_TEST_DATABASE_URL` 与 `DSH_CONNECT_REQUIRE_PG=1`，确认 PG 集成测试未跳过。
+- 协议一致性核对：`make check-server-rs` 不直接解析 OpenAPI YAML；修改 schema 时须同步核对 `protocol/openapi.yaml`、`protocol/schemas/v1/` 与 `server-rs/crates/protocol/` 的 serde DTO，并运行 `make test-admin`、`npm --prefix apps/admin run build`、`make test-admin-e2e`。
+- 跨组件链路可运行 `make test-e2e`（构建 Rust Server 并执行 Connector + Host 仿真，详见 [CI/CD 与发布运维](11-ci-cd.md)）；该 E2E 不替代 `system-metrics` 或日志 JSON 字段正确性的专项测试。
 
 ### 7.4 部署与性能
 

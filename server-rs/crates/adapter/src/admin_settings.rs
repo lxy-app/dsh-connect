@@ -19,14 +19,14 @@ pub struct AdminSettingsConfig {
     pub attachments_mode: String,
     /// Build-time Rust toolchain version injected by `main` from
     /// `DSH_CONNECT_BUILD_RUSTC` (for example `"rustc 1.100.1"`).
-    /// Reported in the legacy wire slot `goVersion` for compatibility.
+    /// Reported in the v1 wire field `goVersion`.
     pub rust_version: String,
 }
 
 /// Effective runtime limits reported by `GET /v1/admin/settings`.
 ///
-/// Defaults match Go and the default `AttachmentService` / `MobileAuthService`
-/// configuration so callers using `admin_settings_router` keep prior output.
+/// Defaults match the default `AttachmentService` / `MobileAuthService`
+/// configuration so callers using `admin_settings_router` report consistent limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdminSettingsLimits {
     pub mobile_access_token_ttl: Duration,

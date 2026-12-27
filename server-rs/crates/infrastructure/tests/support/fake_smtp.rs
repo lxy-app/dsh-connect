@@ -1,4 +1,4 @@
-//! Shared in-process fake SMTP server for invitation email tests and Go/Rust differential.
+//! Shared in-process fake SMTP server for invitation email integration tests.
 //! Supports `off`, `starttls` and `implicit` TLS modes plus fault injection.
 
 #![allow(dead_code)]

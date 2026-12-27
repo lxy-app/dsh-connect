@@ -94,9 +94,7 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 ### 使用 Docker Compose 部署
 
-发布镜像 `lxyapp/dsh-connect` 现在包含 **Rust Server**，仅支持 PostgreSQL 18，并通过 TOML 配置启动；不再包含 Go Server、SQLite 或内嵌 Admin 静态页面。Admin 使用独立 Nginx 容器，完整开发部署示例见 [Rust Server 说明](server-rs/README.md#docker-镜像)。
-
-**发布物与回滚边界。** Go Server 仍是生产实现与差分基线（本地 `make run-server` 默认运行 Go）；当前 Docker 发布物为 Rust 并不等于已有 Go 容器回滚镜像。CI/CD 不构建也不发布 Go Server 镜像，Go 回滚验证只用 `go build` 从源码编译临时 Go Server 二进制，对同一 PostgreSQL 18 数据库做单实例接管演练。若需把容器部署回滚到 Go，必须自行从源码构建 Go 二进制/镜像，不能只切换镜像 tag；Rust 镜像发布本身也不代表生产切换或完整 v1 兼容承诺。
+发布镜像 `lxyapp/dsh-connect` 包含 **Rust Server**，仅支持 PostgreSQL 18，并通过 TOML 配置启动。Admin 使用独立 Nginx 容器，完整开发部署示例见 [Rust Server 说明](server-rs/README.md#docker-镜像)。回滚到先前版本时，应使用对应版本的 Rust 镜像与兼容的数据库备份，不能用镜像回滚代替数据库迁移回滚。
 
 #### 方式一 · 从 Docker Hub 拉取镜像部署
 
@@ -146,7 +144,7 @@ docker compose -f docker-compose.server.yml up -d --pull never
 
 需要 Office 预览时，额外执行 `make build-preview-worker`。
 
-`make build-preview-worker` 默认生成 `lxyapp/dsh-connect-preview-worker:latest`，可通过 `PREVIEW_WORKER_IMAGE` 覆盖镜像名；该目标只执行 Rust Worker 构建，不编译 Go Server。
+`make build-preview-worker` 默认生成 `lxyapp/dsh-connect-preview-worker:latest`，可通过 `PREVIEW_WORKER_IMAGE` 覆盖镜像名。
 
 #### 部署公共配置
 
@@ -156,7 +154,7 @@ docker compose -f docker-compose.server.yml up -d --pull never
 |---|---|
 | `bootstrap_token` | 使用 `openssl rand -hex 32` 生成随机值，仅管理员保管 |
 | `owner_email`、`owner_password`、`owner_name` | 首次 Owner 登录邮箱、强密码和显示名称；已有用户时不会覆盖凭据 |
-| `database_url` | 预先准备的 PostgreSQL 18 连接串；容器访问宿主机数据库可使用 `host.docker.internal`，不支持 SQLite |
+| `database_url` | 预先准备的 PostgreSQL 18 连接串；容器访问宿主机数据库可使用 `host.docker.internal` |
 | `listen_addr` | 容器内设为 `0.0.0.0:8787`，不要使用手机访问地址 |
 | `server_url` | 填写桌面和手机都能访问的外部 HTTPS 地址，用于配对信息 |
 | `api_enabled`、`run_migrations` | 业务部署设置 `api_enabled = true`；仅专用实例在初始化/升级时设置 `run_migrations = true`，完成后改回 `false` |
@@ -165,7 +163,7 @@ docker compose -f docker-compose.server.yml up -d --pull never
 | `invitation_email_mode`、`invitation_smtp_*`、`invitation_*_ttl_seconds` | 邀请邮件验证：默认 `disabled`；启用发码设为 `smtp` 并配置 `invitation_smtp_address`、`invitation_smtp_from` 及 TLS/认证参数 |
 | `trusted_proxy_cidrs` | 反向代理后信任 `X-Forwarded-For` 的代理 CIDR 列表；默认 `[]` 为直连模式，不信任转发头 |
 
-`.env` 在此部署形态中只提供 Compose 端口变量和 Worker 环境变量，例如 `DSH_CONNECT_HTTP_PORT`、`DSH_CONNECT_PREVIEW_WORKER_TOKEN`；Rust Server 不读取后端 `.env`，也不读取 Go 的 `DSH_CONNECT_INVITATION_*`、`DSH_CONNECT_ATTACHMENTS` 等环境变量。邀请与 SMTP 已进入 Rust 严格 TOML：默认 `invitation_email_mode = "disabled"` 时邀请码创建/校验/列表/吊销可用，但邮件发码接口返回 `503 invitation_email_unavailable`，无法完成邮箱验证激活；需在 `server-rs/config.toml` 设置 `invitation_email_mode = "smtp"` 并填写 `invitation_smtp_address`、`invitation_smtp_from`、成对的 `invitation_smtp_username`/`invitation_smtp_password`（未认证本地 SMTP 可两者都省略）及 `invitation_smtp_tls`（默认 `starttls`，可选 `implicit`/`off`）。完整字段与默认值见 [Rust 邀请邮件 TOML 说明](server-rs/README.md#邀请邮件验证与确认) 与 [server-rs/config.example.toml](server-rs/config.example.toml)。
+`.env` 在此部署形态中只提供 Compose 端口变量和 Worker 环境变量，例如 `DSH_CONNECT_HTTP_PORT`、`DSH_CONNECT_PREVIEW_WORKER_TOKEN`；Rust Server 的业务配置只读取 TOML。默认 `invitation_email_mode = "disabled"` 时邀请码创建/校验/列表/吊销可用，但邮件发码接口返回 `503 invitation_email_unavailable`，无法完成邮箱验证激活；需在 `server-rs/config.toml` 设置 `invitation_email_mode = "smtp"` 并填写 `invitation_smtp_address`、`invitation_smtp_from`、成对的 `invitation_smtp_username`/`invitation_smtp_password`（未认证本地 SMTP 可两者都省略）及 `invitation_smtp_tls`（默认 `starttls`，可选 `implicit`/`off`）。完整字段与默认值见 [Rust 邀请邮件 TOML 说明](server-rs/README.md#邀请邮件验证与确认) 与 [server-rs/config.example.toml](server-rs/config.example.toml)。
 
 #### 部署验证
 
@@ -177,7 +175,7 @@ docker compose -f docker-compose.server.yml logs --tail=50 server
 curl --fail http://127.0.0.1:8787/healthz
 ```
 
-Compose 默认将宿主机端口绑定在 loopback `127.0.0.1`（`127.0.0.1:8787`），端口可用 `DSH_CONNECT_HTTP_PORT` 修改；确需绑定其他网卡地址时才显式设置 `DSH_CONNECT_HTTP_BIND`（公网仍必须经 HTTPS/WSS 反向代理并支持 WebSocket Upgrade）。Compose 只持久化附件目录 `/data/attachments`；PostgreSQL 数据由数据库所在主机持久化，不再创建 SQLite 卷。
+Compose 默认将宿主机端口绑定在 loopback `127.0.0.1`（`127.0.0.1:8787`），端口可用 `DSH_CONNECT_HTTP_PORT` 修改；确需绑定其他网卡地址时才显式设置 `DSH_CONNECT_HTTP_BIND`（公网仍必须经 HTTPS/WSS 反向代理并支持 WebSocket Upgrade）。Compose 只持久化附件目录 `/data/attachments`；PostgreSQL 数据由数据库所在主机持久化。
 
 主 Server 镜像不托管 Admin SPA。需要 Web 管理台时，按 [Rust Server Docker 说明](server-rs/README.md#docker-镜像) 启动独立 Admin Nginx，并使其代理到 Rust Server。当前 Admin SPA 现役页面与激活/个人中心所需 API 已在 Rust 显式 API 模式挂接（退役的旧 Expert 审核写接口与 Admin 代答 interaction 不实现，审批页只读展示待处理项）；但管理 API 挂接不等于完整业务或生产验收通过，不能把健康检查、API 挂接或 Rust 镜像发布视为完整业务验收（最新验收边界见 [server-rs/TODO.md](server-rs/TODO.md)）。
 
@@ -231,7 +229,7 @@ npm start
 | 查看进度 | 按工作区浏览会话，查看历史、工具步骤摘要和 Markdown 回复。运行中的回复通过 WebSocket 实时显示，连接中断时回退到轮询。 |
 | 推进会话 | 在授权工作区新建会话、发送或排队指令。有发送权限时，可在当前会话切换模型与推理强度。有取消权限时，可停止当前轮次。 |
 | 审批与提问 | 有审批权限的手机优先收到一次性请求。新版 Server 按审批策略 TTL（默认 600 秒、可设 30–86400 秒，扣除 1 秒传输裕量）确定手机应答窗口，超时未答由 Connector 撤回手机卡片再交回桌面（仅旧版无 TTL Server 回退到最长 6 秒的 grace 窗口）。系统通知（APNs/FCM）尚未接入。 |
-| 收发附件 | 手机可全屏查看图片，应用内阅读 MD/TXT/PDF；Word、PowerPoint、Excel 可通过可选 preview-worker 转 PDF 后预览。iOS/Android 与 HarmonyOS 均可拍照、选图或选文件，上传后单独发送或附在指令中。上传需要 Go Server 设置 `DSH_CONNECT_ATTACHMENTS=readwrite` 或 Rust Server 在 TOML 设置 `attachments_mode = "readwrite"`，且手机具有该工作区的发送权限。 |
+| 收发附件 | 手机可全屏查看图片，应用内阅读 MD/TXT/PDF；Word、PowerPoint、Excel 可通过可选 preview-worker 转 PDF 后预览。iOS/Android 与 HarmonyOS 均可拍照、选图或选文件，上传后单独发送或附在指令中。上传需要在 TOML 设置 `attachments_mode = "readwrite"`，且手机具有该工作区的发送权限。 |
 | 语音交互 | iOS/Android 与 HarmonyOS 支持按住说话转写、确认后发送，以及朗读回复，可使用系统语音（鸿蒙无系统 ASR）、火山 Agent Plan，或在 `speech` 双重授权后使用桌面 DSH 原生 ASR/TTS。DSH 原生录音边录边分片上传，松手后完整转写；播报逐帧播放，只支持开始/停止，不提供暂停、语速、缓存或任意文本试听。 |
 | Web 控制台 | 受邀用户通过邀请码与邮箱验证激活 Member，随后自助配对和管理本人桌面、空间移动展示及登录设备；管理员管理邀请、用户、共享策略、运行元数据、审批配置和审计。 |
 
@@ -243,17 +241,16 @@ npm start
 
 ## 本地开发
 
-要求 Go 1.26+、Node 24+；默认 PostgreSQL 18 路径需要 Docker，SQLite 路径不需要独立数据库服务。
+要求 `server-rs/rust-toolchain.toml` 指定的 Rust 工具链、Node.js 24，以及 PostgreSQL 18；本地数据库可用 Docker 启动。
 
 ```sh
 # 1. 默认数据库（PostgreSQL 18，数据卷持久化）
-#    使用 SQLite 时跳过此步
 make db-up
 
-# 2. 配置：复制模板并填入令牌与 Owner 账号
-cp .env.example .env
+# 2. 配置：复制模板并填入数据库、令牌与 Owner 账号
+cp server-rs/config.example.toml server-rs/config.toml
 
-# 3. 后端：首次启动自动迁移建表并创建 Owner
+# 3. 后端：按 TOML 中的 api_enabled / run_migrations 设置启动
 make run-server
 
 # 4. 管理后台（另开终端）
@@ -261,20 +258,20 @@ make admin-install
 make run-admin        # http://127.0.0.1:5173
 ```
 
-默认监听 `127.0.0.1:8787`，配对、授权与审计数据保存在所选数据库。单实例 SQLite 可在 `.env` 中改为 `DSH_CONNECT_DATABASE_URL=sqlite://./data/dsh-connect.db`（父目录需已存在），无需执行 `make db-up`。跨不可信网络必须启用 HTTPS/WSS，并显式设置 `DSH_CONNECT_ADMIN_ORIGIN`；不要把令牌或 `.env` 提交到仓库。
+默认监听 `127.0.0.1:8787`，配对、授权与审计数据保存在 PostgreSQL 18。跨不可信网络必须启用 HTTPS/WSS，并在 TOML 中配置 `server_url` 与 `admin_origin`；不要把令牌、真实配置或 `.env` 提交到仓库。
 
-详细配置、迁移和管理 API 见 [server/README.md](server/README.md)，管理后台见 [apps/admin/README.md](apps/admin/README.md)，移动工程见 [apps/mobile/README.md](apps/mobile/README.md)，Connector 见 [connector/dsh-plugin/README.md](connector/dsh-plugin/README.md)。
+详细配置、迁移和管理 API 见 [server-rs/README.md](server-rs/README.md)，管理后台见 [apps/admin/README.md](apps/admin/README.md)，移动工程见 [apps/mobile/README.md](apps/mobile/README.md)，Connector 见 [connector/dsh-plugin/README.md](connector/dsh-plugin/README.md)。
 
-### Rust Server 与 AI 管理 CLI
+### Server 与 AI 管理 CLI
 
-`server-rs/` 是 Rust workspace，采用融合 COLA 职责边界的 crate 结构，包含 PostgreSQL 18 migration、桌面配对与 Connector WS/Hub、Mobile HTTP 与事件 WS、会话/附件/语音/审批/模型/反馈、Admin 管理接口、个人 `/v1/me/*`、邀请与 SMTP 邮件验证、领域审计和独立 Rust preview-worker 等能力。**根 Dockerfile 的默认主镜像和 Worker 镜像均已切换为 Rust，不再构建 Go Server**；`release-server.yml` 发布的 `lxyapp/dsh-connect` 与 `lxyapp/dsh-connect-preview-worker` 镜像也是 Rust 产物。但 **Go Server 仍是生产实现与差分基线**，Go 回滚只有源码编译二进制的同库接管验证；Rust 现役跨组件 E2E（仅显式排除退役 Expert）、CLI 双 Server E2E、强制 PG/差分、传输与 durable 恢复已在本地通过；真实 DSH Agent 闭环、真实 GitHub/Docker Compose 冒烟、真机与公网验收尚未完成，**不宣称生产可替换 Go**。Rust 不提供 SQLite/MySQL，主二进制默认 `api_enabled = false` 仅健康模式，只有 TOML 配置 `api_enabled = true` 才连接数据库并挂接业务 Router，`run_migrations = true` 才允许显式迁移；5 个退役旧 Expert 接口明确不实现（见 [server-rs/TODO.md](server-rs/TODO.md#当前不纳入-gov1-对齐范围)）。
+`server-rs/` 是项目唯一的 Server workspace，采用融合 COLA 职责边界的 crate 结构，包含 PostgreSQL 18 migration、桌面配对与 Connector WS/Hub、Mobile HTTP 与事件 WS、会话/附件/语音/审批/模型/反馈、Admin 管理接口、个人 `/v1/me/*`、邀请与 SMTP 邮件验证、领域审计和独立 preview-worker 等能力。主二进制默认 `api_enabled = false` 仅健康模式，只有 TOML 配置 `api_enabled = true` 才连接数据库并挂接业务 Router，`run_migrations = true` 才允许显式迁移。真实 DSH Agent 闭环、真机、公网与长稳验收边界见 [server-rs/TODO.md](server-rs/TODO.md)，不能以静态检查或可控 Host 仿真替代。
 
-`dsh-connect` CLI（`crates/cli`）面向 AI Agent 与运维人员，只调用版本化 HTTP API，不直连数据库：支持 `auth login`/`logout`/`status`（凭据取 `DSH_CONNECT_TOKEN` 或 OS keyring，拒绝明文 `--token`/`--password`）、15 个只读查询命令（`auth status` 加 `overview`、用户/设备/会话/审批/策略/配对码/邀请/审计/设置等 14 个管理只读子命令）和 **17 个普通业务写命令**（`sessions create/prompt/cancel`、`users create/update/delete`、`devices rename/revoke/delete`、`mobile-devices revoke`、`policies create/update/delete`、`approval-policy update`、`pairing-codes create`、`invitations create/revoke`）。写命令统一要求 `--yes`（或离线 `--dry-run`），使用稳定 `--request-id` 与 CAS `--revision`，绝不自动重试。完整参数、端点与角色矩阵、退出码和安全边界见 **[server-rs/CLI.md](server-rs/CLI.md)**。个人 `/v1/me/*` 自服务写命令当前未声明；退役 Expert 写与 Admin 代答 interaction 永不实现。CLI 已在真实 Go/Rust Server + 独立 PostgreSQL 18 数据库上分别通过端到端验收；真实 OS keyring 手工验收和跨平台发布矩阵仍未执行，不以 mock 测试冒充。
+`dsh-connect` CLI（`crates/cli`）面向 AI Agent 与运维人员，只调用版本化 HTTP API，不直连数据库：支持 `auth login`/`logout`/`status`（凭据取 `DSH_CONNECT_TOKEN` 或 OS keyring，拒绝明文 `--token`/`--password`）、15 个只读查询命令（`auth status` 加 `overview`、用户/设备/会话/审批/策略/配对码/邀请/审计/设置等 14 个管理只读子命令）和 **17 个普通业务写命令**（`sessions create/prompt/cancel`、`users create/update/delete`、`devices rename/revoke/delete`、`mobile-devices revoke`、`policies create/update/delete`、`approval-policy update`、`pairing-codes create`、`invitations create/revoke`）。写命令统一要求 `--yes`（或离线 `--dry-run`），使用稳定 `--request-id` 与 CAS `--revision`，绝不自动重试。完整参数、端点与角色矩阵、退出码和安全边界见 **[server-rs/CLI.md](server-rs/CLI.md)**。个人 `/v1/me/*` 自服务写命令当前未声明；退役 Expert 写与 Admin 代答 interaction 永不实现。真实 OS keyring 手工验收和跨平台发布矩阵仍未执行，不以 mock 测试冒充。
 
 ```sh
 make check-server-rs
 cp server-rs/config.example.toml server-rs/config.toml # 填写本地配置；Rust 不读取 .env
-make run-server-rs
+make run-server
 cd server-rs && cargo run -p dsh-connect-cli -- --help
 ```
 
@@ -284,7 +281,7 @@ cd server-rs && cargo run -p dsh-connect-cli -- --help
 
 ```sh
 export DSH_CONNECT_URL='http://127.0.0.1:8787'
-export DSH_CONNECT_TOKEN="$DSH_CONNECT_BOOTSTRAP_TOKEN"
+export DSH_CONNECT_TOKEN='替换为 server-rs/config.toml 中的 bootstrap_token'
 
 npm --prefix connector/dsh-plugin run debug -- pair-code
 npm --prefix connector/dsh-plugin run debug -- devices
@@ -294,17 +291,17 @@ npm --prefix connector/dsh-plugin run debug -- list --device dev_xxx
 ## 验证
 
 ```sh
-make test          # Go Server 双数据库测试 + Connector 单元/集成测试
-make test-e2e      # PostgreSQL / SQLite + 真实 Go Server + Connector + 可控 Host 仿真
+make test          # Rust Server + Connector 单元/集成测试
+make test-e2e      # PostgreSQL 18 + 真实 Rust Server + Connector + 可控 Host 仿真
 make test-admin    # 管理后台类型检查与组件测试
 make test-admin-e2e # 管理后台浏览器测试，需先安装 Chromium
 make test-mobile   # 主线移动端 ESLint、TypeScript 与单元测试
 make test-mobile-harmony # 鸿蒙壳 ESLint、TypeScript 与单元测试
 make check-server-rs # Rust workspace 格式、Clippy 与单元测试
-make check         # go vet、Server/Connector 测试与 E2E、Admin 和两套移动端检查与单测
+make check         # Server/Connector 测试与 E2E、Admin 和两套移动端检查与单测
 ```
 
-Server 测试由 `internal/dbtest` 选择数据库，同一套用例分别运行 PostgreSQL 与 SQLite。PostgreSQL 会自动拉起临时 18 容器（`internal/pgtest`），每个测试使用独立数据库；没有 Docker 时会跳过，设置 `DSH_CONNECT_REQUIRE_PG=1` 则改为失败。SQLite 每个测试使用独立临时文件，无需 Docker。`make test-e2e` 同样运行两种数据库；PostgreSQL E2E 应通过 `DSH_CONNECT_E2E_DATABASE_URL` 使用独立业务数据库，SQLite E2E 自动使用临时文件。
+Server PostgreSQL 集成测试通过 `DSH_CONNECT_TEST_DATABASE_URL` 使用独立维护库，每个用例创建并清理独立数据库；未配置时相关测试可能跳过，设置 `DSH_CONNECT_REQUIRE_PG=1` 则改为失败。跨组件 E2E 默认在随机端口启动临时 PostgreSQL 18 容器；仅显式设置 `DSH_CONNECT_E2E_DATABASE_URL` 时才复用独立业务数据库，不要使用日常开发库。
 
 已覆盖配对码一次性消费、显式桌面授权、设备令牌重连、工作区越权拒绝、会话命令、prompt 并发/持久幂等、持久事件与临时流、慢消费者、离线快速失败和 Store 重载；手机链路覆盖访问申请、桌面批准/拒绝/撤销、工作区过滤、transcript、移动 prompt 幂等和跨手机越权拒绝。
 
@@ -316,17 +313,16 @@ GitHub Actions 会按变更范围运行上述检查、生产构建和容器 Smok
 
 ```text
 手机 App ─── HTTPS / WSS ──┐
-                          ├── Go Server（生产/差分基线）──── PostgreSQL 18 或单实例 SQLite
-Web Admin ─── HTTPS ──────┤         或
-                          └── Rust Server（Docker 发布物）── PostgreSQL 18
-                                     ↑      └── 附件存储
+                          ├── Rust Server ──────────────── PostgreSQL 18
+Web Admin ─── HTTPS ──────┤         └── 附件存储
+                                     ↑
                                     │ 出站 WSS
                             桌面 Connector ─── DSH Host API / Session Log
 ```
 
 - **DSH Session Log** 是会话唯一事实源；Server 不读取 DSH 内部文件。
 - **Connector** 隔离 DSH 版本相关类型，执行工作区/动作白名单。
-- **Server** 负责邀请激活、用户登录、设备认证、用户策略鉴权、命令路由、幂等、事件中继和审计；Go Server 状态存于 PostgreSQL 18 或单实例 SQLite，Rust Server 仅使用 PostgreSQL 18 且不保存独立会话事件副本。
+- **Server** 负责邀请激活、用户登录、设备认证、用户策略鉴权、命令路由、幂等、事件中继和审计；状态存于 PostgreSQL 18，不保存独立会话事件副本。
 - 桌面只建立主动出站连接，不需要公网入站端口。
 - 手机用户登录与桌面 Connector 配对相互独立；登录本身不会获得桌面权限。个人有效权限为“设备所有者派生范围 ∪ 用户启用共享策略”，再与桌面 Connector 当前开放范围和本人空间展示设置求交集；其他用户仍默认拒绝。
 
@@ -340,11 +336,7 @@ dsh-connect/
 ├── apps/mobile-shared/           # 双端共享 TS/TSX 源码（@shared/*）
 ├── connector/dsh-plugin/         # 真正的 DSH Connector + 桌面面板 + 调试客户端
 ├── protocol/                     # OpenAPI / AsyncAPI / JSON Schema
-├── server/
-│   ├── cmd/server/               # Go Server 入口
-│   ├── ent/                      # ent schema 与生成的实体代码
-│   └── internal/                 # API、Hub、路由、协议、Store 与 dbtest/pgtest
-├── server-rs/                    # Rust Server + AI/运维 CLI（PostgreSQL 18 only）
+├── server-rs/                    # Rust Server、preview-worker + AI/运维 CLI（PostgreSQL 18 only）
 ├── website/                      # 项目官网与用户手册
 ├── docs/                         # 产品、架构、原型与实施路线
 └── prototype/                    # 独立 HTML 交互原型（产品 + 官网）
@@ -362,12 +354,12 @@ dsh-connect/
 | [04-implementation-roadmap.md](docs/04-implementation-roadmap.md) | 阶段、验收标准、测试重点与风险 |
 | [05-p0-verification.md](docs/05-p0-verification.md) | P0 已实现范围、自动化结果与真实 DSH 验收清单 |
 | [06-mobile-attachments-design.md](docs/06-mobile-attachments-design.md) | 移动端文件与图片展示：来源、契约、字节通道、安全与分阶段实施 |
+| [27-attachment-preview-dataflow-and-storage.md](docs/27-attachment-preview-dataflow-and-storage.md) | 附件与预览调用数据链、Connector/Worker 字节流向、存储位置与持久化、TTL 与过期清理代码现状 |
 | [12-expert-module-technical-design.md](docs/12-expert-module-technical-design.md) | 旧专家方案历史设计，现已由本机 AI 创建方案替代 |
 | [17-ai-asset-management-armory-rfc.md](docs/17-ai-asset-management-armory-rfc.md) | 已暂停的 dsh-armory 资产库历史方案 |
 | [19-legacy-expert-retirement-plan.md](docs/19-legacy-expert-retirement-plan.md) | 旧 Expert 退役、历史审计与数据清理记录 |
 | [20-expert-ai-creation-mvp.md](docs/20-expert-ai-creation-mvp.md) | 当前本机 AI 创建与逐条专家调用范围、验证与风险 |
 | [11-ci-cd.md](docs/11-ci-cd.md) | GitHub Actions 质量门禁、组件发布、Website 部署与运维边界 |
-| [server/README.md](server/README.md) | Server 配置、PostgreSQL/SQLite + ent 迁移与管理 API |
 | [server-rs/README.md](server-rs/README.md) | Rust Server 的 COLA 融合结构、PG-only 约束、已实现垂直能力与验收边界 |
 | [server-rs/CLI.md](server-rs/CLI.md) | `dsh-connect` CLI 参数、只读与 17 个写命令矩阵、envelope 与退出码 |
 | [server-rs/TODO.md](server-rs/TODO.md) | Rust Server 最新实施待办、逐项验证证据与生产加固未完成清单 |

@@ -5,7 +5,7 @@ use dsh_connect_domain::{DeviceId, DurableMethod, RequestId, UserId};
 use thiserror::Error;
 use time::OffsetDateTime;
 
-/// The empty Go actor namespace is represented explicitly instead of passing empty strings.
+/// The bootstrap actor namespace is represented explicitly instead of passing empty strings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CommandActor {
     Bootstrap,

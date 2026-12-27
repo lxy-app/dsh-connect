@@ -6,7 +6,6 @@
 /server-rs/config.local.toml
 
 # Local runtime state
-server/data/
 connector/dsh-plugin/data/
 *.log
 

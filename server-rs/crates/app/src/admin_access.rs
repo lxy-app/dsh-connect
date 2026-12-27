@@ -185,7 +185,7 @@ impl AdminAccessService {
     }
 
     /// Owner/enabled policy access union intersected with current desktop
-    /// grants, mirroring Go `mobileUserDesktopsWithVisibility`. When
+    /// grants, with optional workspace visibility filtering. When
     /// `apply_visibility` is false, hidden workspaces remain accessible so
     /// visibility preferences can be listed or restored. Does not check
     /// `user_exists` or Hub `online`; callers listing personal devices must

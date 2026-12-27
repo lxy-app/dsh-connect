@@ -26,8 +26,8 @@ pub struct AccessPreviewResponse {
     pub desktops: Vec<AccessPreviewDesktop>,
 }
 
-/// Exact desktop-submitted release plus its review lifecycle, matching Go's
-/// `ExpertRelease` JSON field names and `omitempty` behavior.
+/// Exact desktop-submitted release plus its review lifecycle, using the v1
+/// `ExpertRelease` JSON field names and omitting empty optional fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExpertRelease {

@@ -33,23 +33,17 @@ import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.
 
 const pluginDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const root = resolve(pluginDir, '../..');
-const serverDir = join(root, 'server');
-const databaseDialect = process.env.DSH_CONNECT_TEST_DATABASE_DIALECT ?? 'postgres';
-if (databaseDialect !== 'postgres' && databaseDialect !== 'sqlite') {
-  throw new Error('DSH_CONNECT_TEST_DATABASE_DIALECT must be postgres or sqlite');
-}
+const serverDir = join(root, 'server-rs');
 // Only an E2E-specific URL may reuse an existing database. Ambient development
 // settings must never make this suite read or write the developer's database.
 const configuredDatabaseURL = process.env.DSH_CONNECT_E2E_DATABASE_URL ?? '';
-if (databaseDialect === 'postgres' && configuredDatabaseURL && !/^postgres(?:ql)?:\/\//.test(configuredDatabaseURL)) {
+if (configuredDatabaseURL && !/^postgres(?:ql)?:\/\//.test(configuredDatabaseURL)) {
   throw new Error('DSH_CONNECT_E2E_DATABASE_URL must be a PostgreSQL URL');
 }
 const temp = await mkdtemp(join(tmpdir(), 'dsh-connect-e2e-'));
-let databaseURL = databaseDialect === 'sqlite'
-  ? `sqlite://${join(temp, 'server.db')}`
-  : /^postgres(?:ql)?:\/\//.test(configuredDatabaseURL) ? configuredDatabaseURL : '';
+let databaseURL = /^postgres(?:ql)?:\/\//.test(configuredDatabaseURL) ? configuredDatabaseURL : '';
 let postgresContainer = '';
-if (databaseDialect === 'postgres' && !databaseURL) {
+if (!databaseURL) {
   const started = await startTemporaryPostgres();
   databaseURL = started.dsn;
   postgresContainer = started.name;
@@ -69,37 +63,11 @@ const mobileFeedbackDeleteRequestId = `mobile-feedback-delete-e2e-${Date.now()}-
 const generatedExpertRevision = 'c'.repeat(64);
 const generatedExpertRequestId = `mobile-generated-expert-e2e-${Date.now()}-${process.pid}`;
 const existingSessionId = `existing-session-${Date.now()}-${process.pid}`;
-// The default remains the real Go Server. A prebuilt compatible implementation can
-// be selected without changing any protocol assertions or allowing shell commands.
+// A prebuilt Rust Server can be selected without changing protocol assertions.
 const configuredServerBinary = process.env.DSH_CONNECT_E2E_SERVER_BINARY ?? '';
-const serverUsesTomlConfig = process.env.DSH_CONNECT_E2E_SERVER_TOML === '1';
 const binary = configuredServerBinary
   ? resolve(root, configuredServerBinary)
-  : join(temp, process.platform === 'win32' ? 'server.exe' : 'server');
-if (serverUsesTomlConfig && (!configuredServerBinary || databaseDialect !== 'postgres')) {
-  throw new Error('DSH_CONNECT_E2E_SERVER_TOML=1 requires a prebuilt Server binary and PostgreSQL');
-}
-const skipRetiredExpertOption = process.env.DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT ?? '';
-if (skipRetiredExpertOption !== '' && skipRetiredExpertOption !== '1') {
-  throw new Error('DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT must be unset or 1');
-}
-const skipRetiredExpert = skipRetiredExpertOption === '1';
-if (skipRetiredExpert && !serverUsesTomlConfig) {
-  throw new Error('DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1 is only allowed in Rust TOML mode (DSH_CONNECT_E2E_SERVER_TOML=1)');
-}
-// The retired endpoints exercised below come from the 5 excluded interfaces in
-// server-rs/TODO.md ("用户明确排除的 5 个退役 Expert 接口"): Rust registers neither
-// business handlers nor tombstone routes, whereas Go keeps method_not_supported tombstones.
-const retiredExpertExclusions = [
-  'GET /v1/mobile/devices/{deviceId}/experts',
-  'POST /v1/mobile/sessions/{sessionId}/expert/prompt',
-] as const;
-if (skipRetiredExpert) {
-  console.log([
-    'Skipping retired Expert E2E assertions excluded by server-rs/TODO.md (DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1):',
-    ...retiredExpertExclusions.map((item) => `  - ${item}`),
-  ].join('\n'));
-}
+  : join(serverDir, 'target', 'debug', process.platform === 'win32' ? 'dsh-connect-server.exe' : 'dsh-connect-server');
 const serverConfigPath = join(temp, 'server.toml');
 let server: ChildProcess | null = null;
 let runtime: ConnectorRuntime | null = null;
@@ -135,49 +103,26 @@ interface MobileFeedbackItem {
 async function main(): Promise<void> {
   try {
     if (!configuredServerBinary) {
-      execFileSync('go', ['-C', serverDir, 'build', '-o', binary, './cmd/server'], {
+      execFileSync('cargo', ['build', '--locked', '-p', 'dsh-connect-server'], {
+        cwd: serverDir,
         stdio: 'inherit',
-        env: {
-          ...process.env,
-          GOCACHE: join(root, '.tmp', 'go-build'),
-          GOMODCACHE: join(root, '.tmp', 'go-mod'),
-        },
       });
     }
-    const serverArgs: string[] = [];
-    if (serverUsesTomlConfig) {
-      await writeFile(serverConfigPath, [
-        `bootstrap_token = ${JSON.stringify(token)}`,
-        `database_url = ${JSON.stringify(databaseURL)}`,
-        `listen_addr = ${JSON.stringify(`127.0.0.1:${port}`)}`,
-        `server_url = ${JSON.stringify(serverUrl)}`,
-        'api_enabled = true',
-        'run_migrations = true',
-        'attachments_mode = "readwrite"',
-        `attachment_dir = ${JSON.stringify(join(temp, 'attachments'))}`,
-        'owner_email = "e2e-owner@example.com"',
-        'owner_password = "e2e-owner-password-not-for-production"',
-        'owner_name = "E2E Owner"',
-        '',
-      ].join('\n'));
-      serverArgs.push('--config', serverConfigPath);
-    }
-    server = spawn(binary, serverArgs, serverUsesTomlConfig ? {
-      env: { ...process.env },
-    } : {
-      env: {
-        ...process.env,
-        DSH_CONNECT_BOOTSTRAP_TOKEN: token,
-        DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL: 'e2e-owner@example.com',
-        DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD: 'e2e-owner-password-not-for-production',
-        DSH_CONNECT_BOOTSTRAP_OWNER_NAME: 'E2E Owner',
-        DSH_CONNECT_DATABASE_URL: databaseURL,
-        DSH_CONNECT_LISTEN_ADDR: `127.0.0.1:${port}`,
-        DSH_CONNECT_SERVER_URL: serverUrl,
-        DSH_CONNECT_ATTACHMENT_DIR: join(temp, 'attachments'),
-        DSH_CONNECT_ATTACHMENTS: 'readwrite',
-      },
-    });
+    await writeFile(serverConfigPath, [
+      `bootstrap_token = ${JSON.stringify(token)}`,
+      `database_url = ${JSON.stringify(databaseURL)}`,
+      `listen_addr = ${JSON.stringify(`127.0.0.1:${port}`)}`,
+      `server_url = ${JSON.stringify(serverUrl)}`,
+      'api_enabled = true',
+      'run_migrations = true',
+      'attachments_mode = "readwrite"',
+      `attachment_dir = ${JSON.stringify(join(temp, 'attachments'))}`,
+      'owner_email = "e2e-owner@example.com"',
+      'owner_password = "e2e-owner-password-not-for-production"',
+      'owner_name = "E2E Owner"',
+      '',
+    ].join('\n'));
+    server = spawn(binary, ['--config', serverConfigPath], { env: { ...process.env } });
     server.stdout?.on('data', (data: Buffer) => serverLog.push(data.toString()));
     server.stderr?.on('data', (data: Buffer) => serverLog.push(data.toString()));
     const pairing = await waitForServer();
@@ -348,20 +293,7 @@ async function main(): Promise<void> {
     assert.ok(desktopAccess.availableScopes.includes('prompt'));
     assert.ok(desktopAccess.availableScopes.includes('approve'));
 
-    // Retired legacy Expert calls never fall back to ordinary session.prompt.
     const priorOrdinaryPrompts = host.promptCalls;
-    if (!skipRetiredExpert) {
-      await assert.rejects(mobileRequest(`/v1/mobile/devices/${deviceId}/experts?workspaceId=ws-1`, phone.accessToken),
-        /method_not_supported/);
-      const retiredBody = {
-        requestId: `mobile-expert-retired-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1',
-        expertSelection: { expertId: 'old-expert', version: '1', sha256: 'a'.repeat(64) }, text: 'do not send',
-      };
-      const retiredURL = `/v1/mobile/sessions/${existingSessionId}/expert/prompt`;
-      await assert.rejects(mobileRequest(retiredURL, phone.accessToken, { method: 'POST', body: retiredBody }),
-        /method_not_supported/);
-      assert.equal(host.promptCalls, priorOrdinaryPrompts, 'retired Expert cannot issue ordinary prompt');
-    }
 
     // Mobile selects a local AI-created expert by exact name/revision; the
     // Connector builds the command and Host admission still sees the raw token.
@@ -1030,7 +962,6 @@ async function main(): Promise<void> {
         'mobile model catalog + Session-only selection + model/selection event',
         'mobile generated expert directory + exact-revision prompt + replay and changed-revision rejection',
         'device token reconnect',
-        ...(skipRetiredExpert ? [] : ['retired mobile Expert list and dedicated prompt reject without ordinary prompt fallback']),
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
@@ -1044,7 +975,6 @@ async function main(): Promise<void> {
         'present attachment → Host bytes → upload → mobile download + attachment.ready',
         'offline fast failure',
       ],
-      skippedRetiredExpert: skipRetiredExpert ? retiredExpertExclusions : [],
       host: 'controlled Host simulation; real DSH smoke test remains separate',
     }, null, 2));
   } catch (error) {

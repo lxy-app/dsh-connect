@@ -11,7 +11,7 @@ use sqlx::{
 };
 
 #[cfg(unix)]
-#[allow(dead_code)] // Shared by `durable_recovery`, `go_differential` and other test targets.
+#[allow(dead_code)] // Shared durable helper, linked into test targets via `mod support`.
 pub mod durable_recovery;
 
 static NEXT_DATABASE: AtomicU64 = AtomicU64::new(1);
@@ -52,7 +52,7 @@ pub struct TestDatabase {
 }
 
 impl TestDatabase {
-    #[allow(dead_code)] // Only the process-level differential suite needs URL reconstruction.
+    #[allow(dead_code)] // Only some process-level test targets need URL reconstruction.
     pub fn database_url(&self) -> String {
         let configured = env::var("DSH_CONNECT_TEST_DATABASE_URL").expect("configured base URL");
         let mut url = url::Url::parse(&configured).expect("base URL");

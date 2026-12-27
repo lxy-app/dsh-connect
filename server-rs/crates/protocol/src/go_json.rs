@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-/// Encodes the map and primitive shapes used by durable v1 params like Go's encoding/json.
+/// Encodes canonical durable v1 params JSON with sorted object keys and HTML-safe escaping.
 ///
 /// Add shared golden vectors before extending the accepted numeric or raw-JSON shapes.
 pub fn to_go_json(value: &Value) -> Result<String, serde_json::Error> {

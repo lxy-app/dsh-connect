@@ -1,4 +1,4 @@
-//! Process-harness helpers for the `cli_server` real Server + PostgreSQL 18 E2E.
+//! Process-harness helpers for the `cli_server` real Rust Server + PostgreSQL 18 E2E.
 //!
 //! Included via `#[path = "support/cli_server.rs"]` from `tests/cli_server.rs` so
 //! existing test targets and `support/mod.rs` are not modified.
@@ -23,24 +23,8 @@ use sqlx::postgres::PgConnectOptions;
 use crate::support::TestDatabase;
 
 pub struct BinarySet {
-    pub go_server: PathBuf,
     pub rust_server: PathBuf,
     pub cli: PathBuf,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ServerFlavor {
-    Go,
-    Rust,
-}
-
-impl ServerFlavor {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Go => "go",
-            Self::Rust => "rust",
-        }
-    }
 }
 
 pub fn is_executable_file(path: &Path) -> bool {
@@ -61,19 +45,15 @@ pub fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// Shared gating policy for `REQUIRE_DIFFERENTIAL=1` vs optional local runs.
-/// Under `require = true` any missing Go/Rust Server or CLI binary is an error;
-/// otherwise `Ok(None)` tells the caller to skip explicitly.
+/// Shared gating policy for `DSH_CONNECT_REQUIRE_SERVER_E2E=1` vs optional local runs.
+/// Under `require = true` any missing Rust Server or CLI binary is an error;
+/// otherwise `Ok(false)` tells the caller to skip explicitly.
 pub fn check_required_binaries(paths: &BinarySet, require: bool) -> Result<bool, String> {
-    let missing: Vec<String> = [
-        ("Go Server", &paths.go_server),
-        ("Rust Server", &paths.rust_server),
-        ("CLI", &paths.cli),
-    ]
-    .into_iter()
-    .filter(|(_, path)| !is_executable_file(path))
-    .map(|(label, path)| format!("{label} binary at {}", path.display()))
-    .collect();
+    let missing: Vec<String> = [("Rust Server", &paths.rust_server), ("CLI", &paths.cli)]
+        .into_iter()
+        .filter(|(_, path)| !is_executable_file(path))
+        .map(|(label, path)| format!("{label} binary at {}", path.display()))
+        .collect();
     if missing.is_empty() {
         return Ok(true);
     }
@@ -123,7 +103,6 @@ pub struct ServerProcess {
 impl ServerProcess {
     pub async fn start(
         test: &TestDatabase,
-        flavor: ServerFlavor,
         binary: &Path,
         credentials: &ServerCredentials,
     ) -> Self {
@@ -132,9 +111,8 @@ impl ServerProcess {
         drop(listener);
 
         let work_dir = std::env::temp_dir().join(format!(
-            "dshc-cli-e2e-{}-{}-{}",
+            "dshc-cli-e2e-{}-rust-{}",
             std::process::id(),
-            flavor.label(),
             address.port()
         ));
         if work_dir.exists() {
@@ -152,10 +130,9 @@ impl ServerProcess {
             .env("HOME", &work_dir)
             .env("TMPDIR", &work_dir);
 
-        if flavor == ServerFlavor::Rust {
-            let quote = |value: &str| serde_json::to_string(value).expect("quote TOML string");
-            let config = format!(
-                r#"bootstrap_token = {}
+        let quote = |value: &str| serde_json::to_string(value).expect("quote TOML string");
+        let config = format!(
+            r#"bootstrap_token = {}
 database_url = {}
 listen_addr = "{}"
 server_url = {}
@@ -167,35 +144,17 @@ owner_email = {}
 owner_password = {}
 owner_name = "CLI E2E Owner"
 "#,
-                quote(&credentials.bootstrap_token),
-                quote(&database_url),
-                address,
-                quote(&url),
-                quote(&attachment_dir.to_string_lossy()),
-                quote(&credentials.owner_email),
-                quote(&credentials.owner_password),
-            );
-            let config_path = work_dir.join("config.toml");
-            fs::write(&config_path, config).expect("write Rust server TOML config");
-            command.arg("--config").arg(&config_path);
-        } else {
-            command
-                .env("DSH_CONNECT_BOOTSTRAP_TOKEN", &credentials.bootstrap_token)
-                .env("DSH_CONNECT_ATTACHMENTS", "readwrite")
-                .env("DSH_CONNECT_ATTACHMENT_DIR", &attachment_dir)
-                .env("DSH_CONNECT_DATABASE_URL", &database_url)
-                .env("DSH_CONNECT_LISTEN_ADDR", address.to_string())
-                .env("DSH_CONNECT_SERVER_URL", &url)
-                .env(
-                    "DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL",
-                    &credentials.owner_email,
-                )
-                .env(
-                    "DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD",
-                    &credentials.owner_password,
-                )
-                .env("DSH_CONNECT_BOOTSTRAP_OWNER_NAME", "CLI E2E Owner");
-        }
+            quote(&credentials.bootstrap_token),
+            quote(&database_url),
+            address,
+            quote(&url),
+            quote(&attachment_dir.to_string_lossy()),
+            quote(&credentials.owner_email),
+            quote(&credentials.owner_password),
+        );
+        let config_path = work_dir.join("config.toml");
+        fs::write(&config_path, config).expect("write Rust server TOML config");
+        command.arg("--config").arg(&config_path);
 
         let stdout_log = work_dir.join("server.stdout.log");
         let stderr_log = work_dir.join("server.stderr.log");
@@ -214,11 +173,11 @@ owner_name = "CLI E2E Owner"
             stdout_log,
             stderr_log,
         };
-        process.wait_ready(flavor, credentials).await;
+        process.wait_ready(credentials).await;
         process
     }
 
-    async fn wait_ready(&mut self, flavor: ServerFlavor, credentials: &ServerCredentials) {
+    async fn wait_ready(&mut self, credentials: &ServerCredentials) {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
@@ -229,8 +188,7 @@ owner_name = "CLI E2E Owner"
                 let logs = self.read_logs();
                 let redacted = redact_static_secrets(&logs, credentials);
                 panic!(
-                    "{} Server exited before readiness ({status}): {}",
-                    flavor.label(),
+                    "Rust Server exited before readiness ({status}): {}",
                     tail_chars(&redacted, 4000)
                 );
             }
@@ -244,8 +202,7 @@ owner_name = "CLI E2E Owner"
         let logs = self.read_logs();
         let redacted = redact_static_secrets(&logs, credentials);
         panic!(
-            "{} Server did not become ready within 20s: {}",
-            flavor.label(),
+            "Rust Server did not become ready within 20s: {}",
             tail_chars(&redacted, 4000)
         );
     }

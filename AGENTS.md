@@ -4,9 +4,9 @@
 
 ## 项目概览
 
-DSH Connect 让移动端通过 Go Server 远程查看和推进桌面 DeepSeek Harness（DSH）会话，并提供 Web 管理后台、桌面 Connector、配对授权、远程审批和审计能力。
+DSH Connect 让移动端通过 Rust Server 远程查看和推进桌面 DeepSeek Harness（DSH）会话，并提供 Web 管理后台、桌面 Connector、配对授权、远程审批和审计能力。
 
-这不是单一应用或根级 npm workspace：Go Server 与四个独立 npm 工程分别构建和测试；`apps/mobile-shared/` 是两端共享的源码目录，不是独立 npm 工程。
+这不是单一应用或根级 npm workspace：Rust workspace 与各 npm 工程分别构建和测试；`apps/mobile-shared/` 是两端共享的源码目录，不是独立 npm 工程。
 
 ```text
 apps/admin/                  React 19 + Ant Design 6 + Vite 8 管理后台
@@ -15,13 +15,7 @@ apps/mobile-harmony/         Expo SDK 55 + RNOH 0.84.1 鸿蒙运行时壳
 apps/mobile-shared/          双端共享 TS/TSX 源码；通过 @shared/* 引用
 connector/dsh-plugin/        实际 DSH Connector、桌面面板与调试客户端
 protocol/                    v1 OpenAPI、AsyncAPI 与 JSON Schema 契约
-server/cmd/server/           Go Server 入口
-server/internal/protocol/    版本化 wire DTO 与错误模型
-server/internal/server/      REST/WSS、Hub、认证、授权与事件中继
-server/internal/store/       PostgreSQL/SQLite + ent 持久化
-server/ent/schema/           ent schema（手写）
-server/ent/                  ent 生成代码（除 schema 外不要手改）
-server-rs/                   Rust Server + AI/运维 CLI（PostgreSQL 18 only）
+server-rs/                   Rust Server、preview-worker + AI/运维 CLI（PostgreSQL 18 only）
 docs/                        架构、产品、实施路线与验收说明
 prototype/                   独立 HTML 交互原型（产品 + 官网），不连接真实服务
 ```
@@ -34,11 +28,9 @@ prototype/                   独立 HTML 交互原型（产品 + 官网），不
 
 ## 工具链与依赖
 
-- Go 版本以 `server/go.mod` 为准，当前为 **Go 1.26.0**。
-- `entgo.io/ent` 当前指向含 Go 1.27 代码生成修复的 master 伪版本；升级与退场条件见 `server/README.md` 的 ent schema 小节，改动 `ent/schema/` 前先确认生成器版本与 go.mod 一致。
 - 使用 **Node.js 24**；Connector 的 `engines.node` 明确要求 `^24.22.3 || >=26.13.1`。
-- 默认数据库为 **PostgreSQL 18**，单实例可选择 **SQLite**；PostgreSQL 集成测试需要 Docker，SQLite 测试使用临时文件。
-- Rust 工具链固定在 `server-rs/rust-toolchain.toml`；Rust Server 只支持 **PostgreSQL 18**，不兼容 SQLite，当前为迁移中的部分实现，主二进制默认仅健康模式。
+- 数据库只支持 **PostgreSQL 18**；PostgreSQL 集成测试需要 Docker 或显式配置的独立测试实例。
+- Rust 工具链固定在 `server-rs/rust-toolchain.toml`；Server 主二进制默认仅健康模式，业务 API 和 migration 需在 TOML 中分别显式启用。
 - Connector 通过 `engines.dsh` 声明兼容 **DSH `^0.4.0-alpha.1`**，不再支持 0.3.x 或 0.2.x。升级 DSH 到未验证版本后必须核对 Host 方法签名、事件 DTO、插件生命周期和真实 Agent 闭环，不能只改版本范围。
 - 各 npm 工程有独立 `package-lock.json`。在对应目录使用 `npm ci` 或 `npm install`，不要假设根目录能执行 npm 脚本。
 - 新增或升级 Expo 原生模块时，在对应 App 目录使用 `npx expo install <package>`，不要直接用普通 `npm install <package>` 选择版本。
@@ -51,9 +43,8 @@ prototype/                   独立 HTML 交互原型（产品 + 官网），不
 
 ```sh
 # 本地运行
-make db-up                 # 启动默认 PostgreSQL 18，保留数据卷（SQLite 不需要）
-make run-server            # 自动迁移并引导 Owner，默认 127.0.0.1:8787
-make run-server-rs         # 默认健康模式；Rust API/migration 需显式配置
+make db-up                 # 启动默认 PostgreSQL 18，保留数据卷
+make run-server            # 按 server-rs/config.toml 启动，默认仅健康模式
 make admin-install
 make run-admin             # Vite：http://127.0.0.1:5173
 make mobile-install
@@ -62,29 +53,25 @@ make mobile-harmony-install
 make run-mobile-harmony    # 鸿蒙 Metro；需要 DevEco/RNOH 环境与 HAP
 
 # 分层验证
-make vet                   # go vet ./...
-make test-server           # Go 单元/集成测试
 make check-server-rs       # Rust 格式、Clippy 与 workspace 测试
 make test-connector        # Connector 类型检查、构建与 Node 测试
-make test-e2e              # 真实 Go Server + Connector + 可控 Host 仿真
+make test-e2e              # 真实 Rust Server + Connector + 可控 Host 仿真
 make test-admin            # Admin TypeScript 检查
 make test-mobile           # 主线 Mobile ESLint + TypeScript + 单元测试
 make test-mobile-harmony   # 鸿蒙壳 ESLint + TypeScript
 make test                  # Server + Connector
 make check                 # 上述完整静态检查与测试组合
 
-# 构建与代码生成
+# 构建
 make admin-build           # Admin 类型检查 + 生产构建
 make mobile-build          # 导出 iOS/Android JS bundles，不等于原生构建
 make mobile-harmony-build  # 构建鸿蒙 HAP；需先 setup:native，签名材料另配
-make ent-gen               # 修改 ent/schema 后重新生成并 gofmt
 ```
 
 常用的定向命令：
 
 ```sh
-go -C server test ./internal/server -run TestName
-go -C server test ./...
+cargo --manifest-path server-rs/Cargo.toml test -p dsh-connect-infrastructure --test attachment_preview
 npm --prefix connector/dsh-plugin run typecheck
 npm --prefix connector/dsh-plugin test
 npm --prefix apps/admin run build
@@ -93,7 +80,7 @@ npm --prefix apps/mobile-harmony run check
 npm --prefix apps/mobile-harmony run setup:native
 ```
 
-Server 测试由 `internal/dbtest` 选择数据库，`make test-server` 会用同一套用例分别运行 PostgreSQL 和 SQLite。PostgreSQL 通过 `internal/pgtest` 自动启动临时 18 容器，每个测试使用独立数据库；没有 Docker 时相关测试可能跳过，CI 或必须执行时设置 `DSH_CONNECT_REQUIRE_PG=1`，可用 `DSH_CONNECT_TEST_DATABASE_URL` 复用已有实例。SQLite 使用独立临时文件，不需要 Docker。
+Server PostgreSQL 集成测试使用 `DSH_CONNECT_TEST_DATABASE_URL` 指向的独立维护库，每个用例创建并清理独立数据库；未配置时相关测试可能跳过，CI 或必须执行时设置 `DSH_CONNECT_REQUIRE_PG=1`。不要把该 URL 指向生产或日常开发业务库。
 
 `make db-reset` 会删除数据库数据卷，属于破坏性操作；未经用户明确确认不要执行。
 
@@ -106,18 +93,12 @@ Server 测试由 `internal/dbtest` 选择数据库，`make test-server` 会用�
 - 不手工编辑构建产物（如 `dist/`）或带 `Code generated ... DO NOT EDIT` 标记的文件。
 - 行为变化应补充或更新对应层测试；用户可见行为、配置或验证状态变化时同步相关 README/文档。
 
-### Go Server
-
-- 修改 Go 文件后运行 `gofmt`；至少执行相关包测试，提交前按影响范围运行 `make vet` 和 `make test-server`。
-- DSH 相关类型放在 Connector，稳定线上协议 DTO 放在 `server/internal/protocol/`，不要把 Host API 泄漏进 Server。
-- 数据持久化使用 PostgreSQL（默认）或单实例 SQLite + ent，共用同一套 schema 和 Store；SQLite 不启用多副本或网络文件系统。只手改 `server/ent/schema/`，随后运行 `make ent-gen`；不要手改其余 `server/ent/` 生成文件。
-- Server 不直接读取 DSH 文件，也不保存会话正文。
-- 新增 REST 输入时保持严格解码：未定义字段应被拒绝，而不是静默忽略。
-
 ### Rust Server 与 CLI
 
 - 修改 `server-rs/` 前阅读 `server-rs/AGENTS.md` 和 `server-rs/README.md`，保持 COLA 与 Rust crate 边界，不机械复制 Java 模式。
-- Rust 迁移不得改变现有 Go 命令和发布物语义；未完成差分、故障与真实链路验收前，不宣称协议兼容或生产可替换。
+- DSH 相关类型放在 Connector，稳定线上协议 DTO 放在 `server-rs/crates/protocol/`，不要把 Host API 泄漏进 Server。
+- Server 不直接读取 DSH 文件，也不保存会话正文；新增 REST 输入必须严格拒绝未定义字段。
+- 数据持久化只使用 PostgreSQL 18；migration 必须显式启用，并验证旧库数据与索引。
 
 ### Connector
 
@@ -149,7 +130,7 @@ Server 测试由 `internal/dbtest` 选择数据库，`make test-server` 会用�
 线上协议当前为 **v1**，WebSocket 信封使用 `v: 1`。修改契约时按实际影响同步检查：
 
 1. `protocol/openapi.yaml`、`protocol/asyncapi.yaml`、`protocol/schemas/v1/`。
-2. `server/internal/protocol/` 及 Server 校验、路由和测试。
+2. `server-rs/crates/protocol/` 及 Server 校验、路由和测试。
 3. `connector/dsh-plugin/src/types.ts`、命令/事件适配与测试。
 4. `apps/mobile-shared/types/`、两端 API/stream 客户端，以及 Admin 类型和调用方。
 5. 跨语言 E2E、协议 README 和相关用户文档。

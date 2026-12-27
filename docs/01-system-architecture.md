@@ -7,9 +7,9 @@
 
 ## 1. 背景与结论
 
-DSH Connect 的目标是让移动端安全地控制正在桌面端运行的 DeepSeek Harness，并由 Go Server 提供设备、协议、权限与中继能力。
+DSH Connect 的目标是让移动端安全地控制正在桌面端运行的 DeepSeek Harness，并由 Rust Server（`server-rs/`）提供设备、协议、权限与中继能力。
 
-采用 **React Native App + Go Server + DSH Connect Connector + Web 管理后台** 可行。关键约束是：Go Server 不应直接读取 DSH 会话文件，也不能直接调用 DSH 进程内 Service；真正的 DSH 操作由桌面 Connector 通过 Host API 完成。
+采用 **React Native App + Rust Server（`server-rs/`）+ DSH Connect Connector + Web 管理后台** 可行。关键约束是：Server 不应直接读取 DSH 会话文件，也不能直接调用 DSH 进程内 Service；真正的 DSH 操作由桌面 Connector 通过 Host API 完成。
 
 原型预览文件与 Connector 是两个完全不同的对象：
 
@@ -34,7 +34,7 @@ DSH Connect 的目标是让移动端安全地控制正在桌面端运行的 Deep
 - 远程桌面或屏幕共享。
 - 任意 Shell、任意文件路径读写。
 - 远程关闭 DSH 审批。
-- 用 Go Server 重新实现 Agent 或模型调用。
+- 用 Server 重新实现 Agent 或模型调用。
 - 直接读取、修改 DSH 内部存储格式。
 
 ## 4. DSH 能力依据
@@ -56,18 +56,18 @@ DSH Connect 的目标是让移动端安全地控制正在桌面端运行的 Deep
 
 `follow()` 返回 opening snapshot、可按照 cursor 继续的持久化事件，以及可选的实时 assistant stream，是断线恢复的主要接口。
 
-所有 DSH 版本相关类型和映射应限制在 Connector 内，外部 App 与 Go Server 使用稳定的版本化 DTO。
+所有 DSH 版本相关类型和映射应限制在 Connector 内，外部 App 与 Rust Server 使用稳定的版本化 DTO。
 
 ## 5. 总体架构
 
 ```mermaid
 flowchart LR
-    A[React Native App] <-- HTTPS / WSS --> S[Go Connect Server]
+    A[React Native App] <-- HTTPS / WSS --> S[Rust Connect Server]
     W[Web Admin] <-- HTTPS / WSS --> S
     S <-- Persistent outbound WSS --> C[DSH Connect Connector]
     C <-- Host Services / Events --> D[DeepSeek Harness Desktop]
     D --> L[(Session Log)]
-    S --> DB[(Device / Grant / Audit Store)]
+    S --> DB[(PostgreSQL 18: Device / Grant / Audit)]
     S --> P[APNs / FCM]
     P --> A
 ```
@@ -91,23 +91,25 @@ flowchart LR
 7. 限制可访问设备、工作区和动作。
 8. 在桌面展示 Server、设备指纹、工作区授权和连接状态。
 
-初版推荐 Connector 直接建立出站连接，不额外要求桌面 Go 守护进程。
+初版推荐 Connector 直接建立出站连接，不额外要求桌面本地守护进程。
 
-### 6.2 Go Server
+### 6.2 Rust Server（`server-rs/`）
+
+Server 代码位于 `server-rs/` workspace，按 COLA 分层组织：`crates/server` 是唯一业务组装入口（composition root），`crates/adapter` 承载 Axum REST/WSS 路由、Connector Hub 与事件分发，`crates/app` 承载 command/query 用例与 ports，`crates/domain` 承载纯领域规则，`crates/infrastructure` 承载 TOML 配置、SQLx PostgreSQL 适配与外部资源客户端，`crates/protocol` 承载版本化 wire DTO。
 
 | 模块 | 职责 |
 |---|---|
-| API Gateway | App/Admin REST 与 WebSocket 接入 |
+| API Gateway | App/Admin REST 与 WebSocket 接入（`crates/adapter`） |
 | Pairing & Auth | 一次性配对码、设备身份、令牌轮换与吊销 |
-| Device Hub | Connector/App 在线连接、心跳和设备代际管理 |
+| Device Hub | Connector/App 在线连接、心跳和设备代际管理（`crates/adapter/src/connector.rs`、`event_hub.rs`） |
 | Command Router | 按用户、设备、会话路由命令 |
-| Idempotency | 按 `requestId` 去重和保存处理状态 |
+| Idempotency | 按 actor + `requestId` 去重和保存处理状态（`crates/app/src/durable_command.rs`、`crates/infrastructure/src/idempotency.rs`） |
 | Event Fanout | 向多个 App/Admin 客户端广播事件 |
 | Push Service | 完成、失败、等待输入和审批通知 |
 | Audit | 记录敏感操作及权限变化 |
-| Storage | 用户、设备、授权、审计与幂等元数据 |
+| Storage | 用户、设备、授权、审计与幂等元数据（PostgreSQL 18 + SQLx） |
 
-单实例 MVP 可使用内存 Hub + SQLite/PostgreSQL。多实例生产部署再引入 PostgreSQL、Redis/NATS 和集中式在线状态。
+Server 只支持 **PostgreSQL 18**，通过 `server-rs/migrations/` 的内嵌 SQLx 迁移管理 schema，不引入其他数据库方言。业务配置只从 `--config` 指定的 TOML 文件加载（模板见 `server-rs/config.example.toml`），不读取 `.env` 或环境变量覆盖；默认 `api_enabled = false` 仅提供健康检查，业务联调需显式设置 `api_enabled = true`，首次迁移需同时设置 `run_migrations = true`。Device Hub 与命令 flight 为进程内状态，多实例扩展必须另行解决跨实例在线路由与命令协调，不能直接对同一数据库启动多个写入实例。
 
 ### 6.3 React Native App
 
@@ -128,7 +130,7 @@ flowchart LR
 
 ### 7.1 局域网/私有网络
 
-Go Server 可部署在桌面或局域网主机，App 与 Server 位于同一可信网络或 VPN。
+Server 可部署在桌面或局域网主机，App 与 Server 位于同一可信网络或 VPN。
 
 ### 7.2 VPS/中继部署
 
@@ -137,7 +139,7 @@ Go Server 可部署在桌面或局域网主机，App 与 Server 位于同一可�
 - Connector 主动出站连接 Server。
 - App 主动出站连接 Server。
 - DSH 桌面端口不对公网开放。
-- TLS 终止于 Go Server 或前置负载均衡。
+- TLS 终止于前置反向代理或负载均衡（Rust Server 默认监听明文 HTTP/WSS，生产跨不可信网络必须经 HTTPS/WSS 暴露）。
 
 如果需要 Server 运维者不可读消息，仅 TLS 不足，必须追加端到端加密。
 
@@ -148,7 +150,7 @@ Go Server 可部署在桌面或局域网主机，App 与 Server 位于同一可�
 ```mermaid
 sequenceDiagram
     participant A as Web Admin
-    participant S as Go Server
+    participant S as Rust Server
     participant C as Desktop Connector
     participant D as DSH Desktop User
 
@@ -185,7 +187,7 @@ code_generated
 - App/Admin ↔ Server：HTTPS REST + WSS 事件。
 - Server ↔ Connector：单条持久 WSS，JSON-RPC 2.0 或等价信封。
 - OpenAPI 定义 REST，AsyncAPI/JSON Schema 定义事件与命令。
-- 从同一 Schema 生成 Go 与 TypeScript 类型。
+- Rust wire DTO（`server-rs/crates/protocol`）与 TypeScript 类型共同对齐同一 OpenAPI/AsyncAPI/JSON Schema 契约。
 
 ### 9.2 外部命令与 DSH 映射
 
@@ -348,6 +350,6 @@ iOS/Android 不保证后台永久 WebSocket：
 | 会话事实源 | DSH Session Log | 支持恢复、桌面与 App 并发 |
 | Server 会话存储 | 默认不存完整正文 | 降低敏感数据和一致性成本 |
 | App 命令协议 | REST + WSS | 移动实现简单，支持幂等与恢复 |
-| 协议版本化 | OpenAPI + AsyncAPI | Go/TS 类型一致，降低升级风险 |
+| 协议版本化 | OpenAPI + AsyncAPI | Rust/TS 契约一致，降低升级风险 |
 | 远程审批 | 一次性、失败关闭 | 保留桌面安全边界 |
 | 原型交付 | 独立 HTML | 查看设计不应安装或影响 DSH |

@@ -62,11 +62,11 @@ async fn fresh_database(base: &PgConnectOptions) -> SidecarFingerprint {
         .await
         .expect("actual ent schema reference");
     // schema_fingerprint excludes only the new sidecar, so equality proves old
-    // ent/Go tables, columns and indexes are byte-for-byte unchanged.
+    // baseline tables, columns and indexes are byte-for-byte unchanged.
     assert_eq!(
         schema_fingerprint(database.pool()).await,
         schema_fingerprint(reference_database.pool()).await,
-        "fresh Rust schema must match the real Go/ent columns and indexes outside the sidecar"
+        "fresh schema must match the reference columns and indexes outside the sidecar"
     );
     reference_database.close().await;
     reference.cleanup().await;
@@ -447,7 +447,7 @@ type SidecarFingerprint = (String, String, String);
 
 async fn schema_fingerprint(pool: &PgPool) -> (String, String) {
     // Excludes `_sqlx_migrations` and the new sidecar so the result fingerprints
-    // only Go/ent tables, proving baseline/ent schema and indexes are unchanged.
+    // only baseline tables, proving baseline schema and indexes are unchanged.
     let columns = sqlx::query_scalar(
         "SELECT md5(string_agg(definition, E'\\n' ORDER BY definition))
          FROM (

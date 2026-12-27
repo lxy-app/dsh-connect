@@ -5,7 +5,7 @@
 - 日期：2026-11-30
 - 范围：桌面专家创作、组织审核发布、逐桌面安装、桌面/手机选择与会话使用
 
-> 本文是目标架构和实施门槛，不是已实现能力。[交互原型](../prototype/dsh-connect-prototype.html)仅模拟交互；本文的 `expert.*` API、会话事件和数据表均为**提案**，不得当成当前 DSH/Connect 的现成接口。2026-12-03 获准开始实现后，实际收窄范围、Host 证据和复审修正记录于 [首轮实现契约](14-expert-m1-implementation.md)；任何实现或仿真结果都不自动解除本文的发布门。
+> 本文是目标架构和实施门槛，不是已实现能力。[交互原型](../prototype/dsh-connect-prototype.html)仅模拟交互；本文的 `expert.*` API、会话事件和数据表均为**提案**，不得当成当前 DSH/Connect 的现成接口。2026-12-03 获准开始实现后，实际收窄范围、Host 证据和复审修正记录于 [首轮实现契约](14-expert-m1-implementation.md)；任何实现或仿真结果都不自动解除本文的发布门。当前唯一 Server 实现为 `server-rs`（Rust + PostgreSQL 18，TOML 配置）；旧组织 Expert 的写接口与移动专用接口已退役，`server-rs` 只实现其中未排除的现役/历史只读面（边界见 [server-rs 实施待办](../server-rs/TODO.md)），下文涉及退役旧接口的组织目录方案仅作历史 RFC 提案。
 
 ## 1. 产品决策与非目标
 
@@ -43,7 +43,7 @@
 ## 3. 组件与事实归属
 
 ```text
-Web Admin ── 审核/发布/撤回 ── Go Server（目录/审核/审计）
+Web Admin ── 审核/发布/撤回 ── Rust Server（server-rs：目录/审核/审计）
                                       │ 仅中继授权命令、目录元数据
 Mobile ───── HTTPS/WSS ───────────────┤
                                       ▼
@@ -89,7 +89,7 @@ interface SessionExpertRef {
 }
 ```
 
-约束：`requiredMcp ⊆ allowedMcp`；`allowedMcp=[]` 表示专家不能调用 MCP，而不是“不限制”。Skill 引用仅表明必须能从目标 Agent scope + workspace 解析，**不携带 Skill 内容、下载 URL、可执行脚本或凭据**；DSH SkillSummary 并不保证版本字段，因此以实际解析出的来源和内容摘要核验，不能把清单中的期望当成已安装事实。MCP 条目是精确 server/tool 标识，不允许 `*` 或动态匹配；运行期最终工具集合只能是 DSH 已授权可用集合与专家允许集合的交集。目录发布须冻结**最终角色文本、依赖引用及摘要**，不会因为编辑个人草稿改变既有发布版本。
+约束：`requiredMcp ⊆ allowedMcp`；`allowedMcp=[]` 表示专家不能调用 MCP，而不是“不限制”。Skill 引用仅表明必须能从目标 Agent scope + workspace 解析，**不携带 Skill 内容、下载 URL、可执行脚本或凭据**；DSH SkillSummary 并不保证版本字段，因此以实际解析出的来源和内容摘要核验，不能把清单中的期望当成已安装事实。MCP 条目是精确 `server`/`tool` 标识，不允许 `*` 或动态匹配；运行期最终工具集合只能是 DSH 已授权可用集合与专家允许集合的交集。目录发布须冻结**最终角色文本、依赖引用及摘要**，不会因为编辑个人草稿改变既有发布版本。
 
 状态分离：
 - 平台：`draft → submitted → approved/published | rejected(reason) → withdrawn`；新修订提交新版本，不覆盖旧版本。
@@ -130,7 +130,7 @@ interface SessionExpertRef {
 | 层 | 候选接口 | 权限/事实 | 注意 |
 |---|---|---|---|
 | Creator / Desktop | `POST /v1/connector/experts/submissions`（最终路由随设备身份入口确定） | 桌面所有者显式提交不可变审核快照；不使用 Admin token、移动 token | 本机草稿不得后台自动同步；提交确认来源与角色文案。 |
-| Admin | `GET /v1/admin/experts/submissions`，`POST .../{id}/approve|reject`，`POST .../versions/{version}/withdraw` | Owner/Admin 中细分审核权限，审计；发布清单不是会话正文 | 禁止审核读任意 Session 正文；发布和撤回带版本冲突保护。 |
+| Admin | `GET /v1/admin/experts/submissions`，`POST .../{id}/approve`、`POST .../{id}/reject`，`POST .../versions/{version}/withdraw` | Owner/Admin 中细分审核权限，审计；发布清单不是会话正文 | 禁止审核读任意 Session 正文；发布和撤回带版本冲突保护。 |
 | 设备目录 | 个人草稿和安装清单只保留本机；**仅用户显式提交审核的不可变专家快照**上传平台，设备只报告最小的安装版本/可用性/撤回水位元数据。桌面管理界面 GET 已发布版本、显式下载/更新；Server 按设备认证提供内容与摘要 | **桌面本机发起**安装；与手机 REST 完全隔离 | 现有桌面 WSS/HTTP 出口如何传输审核快照须设计，不沿用移动 Access Token；绝不自动同步个人草稿全文。 |
 | Mobile | `GET /v1/mobile/devices/{deviceId}/experts?workspaceId=…` | `read` 可看安装/就绪摘要，`prompt` 控制可选择性 | 列表仅是快照；真正命令必须 Connector 复核安装与真实 Session→workspace。 |
 | Mobile | `GET /v1/mobile/sessions/{sessionId}/expert?deviceId=…&workspaceId=…` | `read`，返回 DSH sequenced projection 或 unknown | 包含 current/pending、ID/版本/摘要/生效 Turn/seq/错误；不返回角色全文或凭据。 |
@@ -139,14 +139,14 @@ interface SessionExpertRef {
 
 建议错误代码语义（最终名称依项目错误模型）：`expert_not_installed`、`expert_version_conflict`、`expert_revoked_known`、`expert_dependency_missing`、`expert_mcp_unavailable`、`expert_switch_busy`、`expert_selection_unknown`、`expert_unsupported_host`。每个失败附可操作的修复建议；`unknown` 不当作失败后可无脑重试。
 
-改动矩阵：`protocol/openapi.yaml`、`protocol/asyncapi.yaml`、`protocol/schemas/v1/` → `server/internal/protocol/`、REST/Router/ent schema/审计 → `connector/dsh-plugin/src/types.ts`、`src/host-api.ts` 与 Host adapter → `apps/mobile-shared/` DTO/API/hooks/组件和两端路由壳 → `apps/admin/`。ent 仅手改 `server/ent/schema/`，之后按仓库流程生成；不要手改生成物。
+改动矩阵：`protocol/openapi.yaml`、`protocol/asyncapi.yaml`、`protocol/schemas/v1/` → `server-rs/crates/protocol/`（wire DTO）、`server-rs/crates/app/`（用例与 port）、`server-rs/crates/adapter/`（REST/WS 路由与鉴权）、`server-rs/crates/infrastructure/`（PostgreSQL Store 与审计）及 `server-rs/migrations/`（显式 SQL migration） → `connector/dsh-plugin/src/types.ts`、`src/host-api.ts` 与 Host adapter → `apps/mobile-shared/` DTO/API/hooks/组件和两端路由壳 → `apps/admin/`。数据库结构变更只在 `server-rs/migrations/` 新增 SQL migration，由 SQLx `Migrator` 按版本账本执行，不改写已应用的 migration 文件。
 
 ## 7. 授权、幂等与隐私
 
 - 目录读取不赋予远程控制。手机列可用专家和读取当前状态要求目标桌面/工作区的 `read`；选择、切换和发送必须同时满足用户策略、桌面 grant、`prompt`，Connector 通过 Host 再验证实际 Session→workspace。桌面本机使用不要求手机 grant，但始终受 DSH 的工具/审批边界约束。
-- 专家 `allowedMcp` 只收窄当前可用工具集合，**不能自行开通 MCP 服务器、授权数据范围、允许 Shell 或批准工具**。每条 MCP 工具调用最终由 DSH Host 的同步 guard（包括共享资源工具的 server/URI 参数）及目标 MCP 的真实用户/数据范围强制，Prompt 文案不是安全边界。
+- 专家 `allowedMcp` 只收窄当前可用工具集合，**不能自行开通 MCP 服务器、授权数据范围、允许 Shell 或批准工具**。每条 MCP 工具调用最终由 DSH Host 的同步 guard（包括共享资源工具的 `server`/`URI` 参数）及目标 MCP 的真实用户/数据范围强制，Prompt 文案不是安全边界。
 - **手机发起 MCP-backed 专家的身份传递**：当前移动 `session.prompt` relay 只有会话/内容等字段，尚无可信移动操作者身份传至目标 Turn/MCP 的机制。提案是 Server 根据已认证手机上下文签发受众绑定、短时有效、不可由手机伪造的执行上下文（actorId、mobileDeviceId、desktopId、workspaceId、scope、requestId、有效期与策略修订），Connector/Host 验证并将其绑定该 Turn 及异步工具调用；MCP 必须支持可验证的**用户级委托/数据域授权**，不能拿桌面所有者凭据替手机访问业务数据。若委托和每次执行校验未通过实测，Server 列表返回 `selectable=false` 且 Host 再次拒绝手机对所有需要该 MCP 的专家的选择/发送，仅允许桌面本机使用；不可只靠角色说明或手机 UI 过滤。
-- Server 现有 Router 以 `requestId + method + deviceId + params hash` 做结果去重，但 Host 应用成功与 Server 结果持久化之间有崩溃窗口，Connector 缓存也不跨重启。Host 中的**持久意图与选择/输入事实**须能按 requestId 和请求摘要对账；无法确认是否执行时返回 `outcome_unknown`，原 ID 留待恢复，不因超时生成新 key；绝不声称现有 Router 已提供跨重启 exactly-once。`expertSelection` 进入 hash；同 ID 不同版本返回 `idempotency_conflict`。
+- `server-rs` 的 `DurableCommandService` 与 `PgIdempotencyStore` 按 actor + `requestId` 做持久幂等，并结合 method/device/params hash 判定同参回放或 `idempotency_conflict`，但 Host 应用成功与 Server 结果持久化之间仍有崩溃窗口，Connector 缓存也不跨重启。Host 中的**持久意图与选择/输入事实**须能按 requestId 和请求摘要对账；无法确认是否执行时返回 `outcome_unknown`，原 ID 留待恢复，不因超时生成新 key；绝不声称 Server 在进程硬崩溃后相对 DSH Host 提供端到端 exactly-once。`expertSelection` 进入 hash。
 - 不保存密钥、MCP 原始调用结果、工作区文件或会话正文到专家库/审计。审计仅含 actor、deviceId、workspaceId、sessionId、expertId、version/digest、requestId、动作和结果；组织管理员不凭审核角色获得会话内容。
 - 发布配置即使只是文本也属于不可信输入：限制长度/字符、审核社会工程和伪装权限要求，清晰标出组织发布者与版本，保留普通系统/安全指令的优先级；禁止执行包和任意 URL。
 
@@ -172,7 +172,7 @@ interface SessionExpertRef {
 0. **Host spike / 决策门**：在真实 DSH `0.2.2-rc.5` 分别验证 H1a（新会话的持久专家身份/首条生效/恢复）、H1b（同会话下一 Turn 的原子与崩溃对账）、Agent 重建、step 前角色贡献、包含共享资源工具的默认拒绝策略，以及 H2 原生「＋」扩展。记录真实接口、错误及不可行项；**H1a 不通过则不开发专家会话执行，H1b 不通过则只可先做 H1a 已验证的新会话专家，H2 不通过不得用 DOM 注入伪装原生入口**。
 1. **桌面本机闭环**：先做个人专家 schema/版本、本机安装与能力诊断、blank 新会话第一条、重启与已知撤回；在真实 Agent 验证日志投影/模型输入和工具权限。**仅 H1b 通过后**加入已开始会话下一 Turn 切换。
 2. **组织目录闭环**：审核/驳回/发布/撤回、设备下载校验、手动更新、审计与离线同步；权限审核不读取会话正文。
-3. **远程闭环**：协议/Server Router 双重授权和幂等、只读列表/投影、手机/Pad 新会话展示与首条使用、跨端 E2E；**仅 H1b 通过后**开放已有会话切换。旧服务端显式不支持，不静默回退。
+3. **远程闭环**：协议/Server 用例与适配层双重授权和幂等、只读列表/投影、手机/Pad 新会话展示与首条使用、跨端 E2E；**仅 H1b 通过后**开放已有会话切换。不支持该能力的旧版本 Server 显式返回不支持，不静默降级。
 4. **交付验收**：真实 DSH 安装、启停、升级、卸载、重连、Agent 执行；两移动壳检查、主线 bundle 导出，并分别做真机/原生验收。仿真 E2E、静态检查和原型浏览器点击均不能替代真实 Host/移动设备验收。
 
 ## 11. 验证矩阵与发布阻断
@@ -194,6 +194,6 @@ interface SessionExpertRef {
 
 ## 13. 依据与当前验证状态
 
-- 仓库：[产品设计](02-product-design.md#L137-L145)、[系统架构](01-system-architecture.md#L8-L18)、[实施路线](04-implementation-roadmap.md#L7-L13)、[原型边界](03-prototype-guide.md#L23-L39)、[Connector Host API](../connector/dsh-plugin/src/host-api.ts#L77-L115)、[创建限制](../connector/dsh-plugin/src/lib/host-session-adapter.ts#L291-L309)、[Router 幂等](../server/internal/server/router.go#L49-L116)、[手机创建授权](../server/internal/server/mobile_access.go#L299-L345)、[协议 Schema](../protocol/schemas/v1/commands.schema.json#L28-L45)。
+- 仓库：[产品设计](02-product-design.md#L137-L145)、[系统架构](01-system-architecture.md#L8-L18)、[实施路线](04-implementation-roadmap.md#L7-L13)、[原型边界](03-prototype-guide.md#L23-L39)、[Connector Host API](../connector/dsh-plugin/src/host-api.ts#L77-L115)、[创建限制](../connector/dsh-plugin/src/lib/host-session-adapter.ts#L291-L309)、[Server 持久命令幂等](../server-rs/crates/app/src/durable_command.rs)、[移动 prompt 授权](../server-rs/crates/infrastructure/src/prompt.rs)、[协议 Schema](../protocol/schemas/v1/commands.schema.json#L28-L45)。
 - 本机 DSH `0.2.2-rc.5` 的只读 Host Inspect 确认 `sessionController`、`systemPrompt`、`skills`、`mcpManager`、`sessionProjections` 等方法；[插件实践](</Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-agent-preset/skills/dsh-doc/references/practices.md#L7-L21>)明确未知 Session 事件和实验性 plugin record 不可作为长期插件数据方案，[系统提示词说明](</Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-system-prompt/README.md#L25-L70>)说明 Agent scope 与每步装配，[本机持久域说明](</Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-storage-domain/README.md#L25-L73>)说明非会话持久数据存储边界。
 - 本文没有运行 DSH 插件、变更 profile、执行真实 Agent 或移动端测试。工作树原有多处未提交变更；此文档不表示那些源码已构建或已加载到当前 DSH。所有拟定接口须在实施时重新以目标运行版本 Host Inspect 和端到端验证确认。

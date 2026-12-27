@@ -5,9 +5,9 @@
 
 ## 1. 事实与不能复用的授权
 
-- 桌面 `Device` 当前只有设备身份、配对状态和工作区授权，没有 `userId`；已认证 Connector WSS 只证明设备令牌。旧专家提交以 WSS `deviceId` 为来源，**设备身份、配对码创建者、管理员身份、远控 `read/prompt` grant 均不是个人资产所有权证明**。[Device schema](../server/ent/schema/device.go)、[Connector WSS](../server/internal/server/connector.go)、[旧专家提交](../server/internal/server/expert_connector.go)。
-- Server 有真实的登录用户身份：Mobile access token 对应 `userId`，Admin 登录 session 也有真实用户；Admin bootstrap bearer 是合成 Owner，**不得持有或认领个人私有资产**。[Mobile 路由](../server/internal/server/routes_mobile.go)、[Admin 身份](../server/internal/server/admin_auth.go)。
-- 当前旧移动专家列表用工作区 `read` grant 列出桌面所有 installed 快照（含 `origin=personal`），`prompt` grant 还可选择使用；旧组织提交的正文对 Owner/Admin/Auditor 开放。**新目录 ACL 无法补救旧接口的个人可见性**，旧组织发布不能自动提升为私有。[移动专家接口](../server/internal/server/expert_mobile.go)、[旧专家本机快照](../connector/dsh-plugin/src/lib/experts/store.ts)、[Admin 路由](../server/internal/server/routes_admin.go)。
+- 桌面 `Device` 虽有可选归属字段 `owner_user_id`（个人配对归属，见 [app 设备模型](../server-rs/crates/app/src/device.rs)），但设备配对归属、设备身份与本文的个人资产 Owner 认领不是同一证明；已认证 Connector WSS 只证明设备令牌。旧专家提交以 WSS `deviceId` 为来源，**设备身份、配对码创建者、管理员身份、远控 `read/prompt` grant 均不是个人资产所有权证明**。[设备 Store](../server-rs/crates/infrastructure/src/devices.rs)、[Connector WSS](../server-rs/crates/adapter/src/connector/route.rs)；旧专家提交接口已退役，`server-rs` 不实现。
+- Server 有真实的登录用户身份：Mobile access token 对应 `userId`，Admin 登录 session 也有真实用户；Admin bootstrap bearer 是合成 Owner，**不得持有或认领个人私有资产**。[Mobile 路由](../server-rs/crates/adapter/src/mobile.rs)、[Admin 身份](../server-rs/crates/adapter/src/admin.rs)。
+- 旧设计针对的移动专家列表用工作区 `read` grant 列出桌面所有 installed 快照（含 `origin=personal`），`prompt` grant 还可选择使用；旧组织提交的正文对 Owner/Admin/Auditor 开放。**新目录 ACL 无法补救旧接口的个人可见性**，旧组织发布不能自动提升为私有（这是设计时针对旧接口的核查结论；旧移动专家专用列表与旧本机快照目录此后已退役/删除，现行移动路由与保留的 Admin 历史只读路由见 [Mobile 路由](../server-rs/crates/adapter/src/mobile.rs) 与 [Admin 访问路由](../server-rs/crates/adapter/src/admin_access.rs)）。
 
 ## 2. P1 切片与不可变边界
 
@@ -48,10 +48,10 @@ P1a/b 在 P1c/d 上线前完成。资产种类按实际 Host 能力分别开关�
 
 ## 6. 发布门的验证矩阵
 
-- 身份：同一设备并发两用户认领、挑战超时/重放/被盗用、错误实例或设备、bootstrap、禁用用户、换主及 revision 失效；PostgreSQL 18 与 SQLite 同事务语义。
+- 身份：同一设备并发两用户认领、挑战超时/重放/被盗用、错误实例或设备、bootstrap、禁用用户、换主及 revision 失效；PostgreSQL 18 事务与并发语义。
 - 访问：本人双设备成功，另一人有 `read/prompt` grant 却列不到个人正文且不能发送旧 personal 专家；管理员/Auditor 不可读个人正文；老客户端不能降级为普通 prompt；撤权与下载竞态、离线缓存、目录不触发正文传输。
 - 版本与内容：重复 requestId、并行发布、摘要冲突、坏包/路径穿越/软链接、Skill scope 同名冲突、MCP 凭据字段拒绝、设备安装中断补偿、旧历史只读。
-- 验收口径：契约测试、Server 两种 DB、Connector Node 测试、跨组件 E2E 与真实 DSH 两设备/断网/恢复；静态检查、仿真与本机测试均不能替代真实 Host 或手机真机验收。
+- 验收口径：契约测试、Server PostgreSQL 18 集成测试（`make check-server-rs`）、Connector Node 测试、跨组件 E2E 与真实 DSH 两设备/断网/恢复；静态检查、仿真与本机测试均不能替代真实 Host 或手机真机验收。
 
 ## 7. 尚待决定（不自动假定）
 

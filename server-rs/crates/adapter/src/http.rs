@@ -29,12 +29,12 @@ const DEFAULT_LOOPBACK_ORIGIN_PREFIXES: [&str; 4] = [
     "https://localhost:",
 ];
 
-/// Go `serveMethodNotAllowed` method iteration order (alphabetical) joined with `", "`.
+/// Standard method iteration order for `Allow` headers (alphabetical).
 const GO_ALLOW_ORDER: [&str; 9] = [
     "CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE",
 ];
 
-/// Go `corsMiddleware` origin policy backed by the TOML `admin_origin` setting.
+/// CORS origin policy backed by the TOML `admin_origin` setting.
 ///
 /// An empty `admin_origin` allows loopback development origins; a non-empty value
 /// is split on commas, each entry is trimmed, and origins are matched exactly
@@ -67,7 +67,7 @@ impl CorsPolicy {
     }
 }
 
-/// Go `corsMiddleware` for Axum. Mount outermost, ahead of path cleaning and auth.
+/// CORS middleware for Axum. Mount outermost, ahead of path cleaning and auth.
 ///
 /// Allowed origins receive exact ACAO/`Vary: Origin`/credentials/allow headers and
 /// methods/max-age; disallowed or absent origins receive no CORS headers at all.
@@ -191,7 +191,7 @@ struct HealthState {
 /// Builds the bootstrap HTTP surface with process-local (no-DB) readiness.
 ///
 /// Mount [`with_route_error_fallbacks`] after merging business routers and wrap
-/// with [`with_cors`] outermost for the full Go production HTTP surface.
+/// with [`with_cors`] outermost for the full production HTTP surface.
 pub fn router(health_service: HealthService) -> Router {
     router_with_readiness(
         health_service,
@@ -234,7 +234,7 @@ fn readiness_json(status: StatusCode, value: &str) -> Response {
 #[derive(Clone, Copy)]
 struct RouteMethodNotAllowedMarker;
 
-/// Applies Go production-baseline route-level 404/405 responses.
+/// Applies the v1 route-level 404/405 responses.
 ///
 /// Must be applied once on the final merged `Router` because Axum's
 /// `method_not_allowed_fallback` only configures `MethodRouter`s already present.
@@ -302,8 +302,7 @@ async fn normalize_route_allow(request: Request, next: Next) -> Response {
         .collect();
 
     if allowed.is_empty() {
-        // Mirrors Go `serveMethodNotAllowed` falling back to `http.NotFound` when
-        // none of the standard methods match the path.
+        // Fall back to 404 when none of the standard methods match the path.
         let mut not_found = plain_route_error(StatusCode::NOT_FOUND, "404 page not found\n");
         if is_head {
             *not_found.body_mut() = Body::empty();
@@ -678,7 +677,7 @@ mod tests {
         assert_eq!(ok.status(), StatusCode::OK);
         assert_full_cors_headers(&ok, "http://localhost:5173");
 
-        // Echo request origin verbatim (case preserved) like Go Header().Set("...", origin).
+        // Echo the allowed request origin verbatim (case preserved).
         let policy = CorsPolicy::new("https://admin.example.com");
         assert!(policy.origin_allowed("HTTPS://ADMIN.EXAMPLE.COM"));
         let app = with_cors(sample_app_router(), policy);
@@ -866,13 +865,13 @@ mod tests {
             assert_eq!(body_bytes(response).await, b"Method Not Allowed\n");
         }
 
-        // Unsupported method on an unknown path stays 404 like Go.
+        // Unsupported method on an unknown path stays 404.
         assert_eq!(
             send(&app, "PURGE", "/v1/not-a-route", None).await.status(),
             StatusCode::NOT_FOUND
         );
 
-        // HEAD has no body, with Go-equivalent Content-Length.
+        // HEAD has no body, with the corresponding GET Content-Length.
         let head_404 = send(&app, "HEAD", "/v1/not-a-route", None).await;
         assert_eq!(head_404.status(), StatusCode::NOT_FOUND);
         assert_eq!(

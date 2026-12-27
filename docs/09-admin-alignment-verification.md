@@ -31,15 +31,15 @@ M2 后，手机不再仅凭已有 active grant 获得访问。有效权限为：
 
 M4 的远程审批策略由 Server 持久化，包含 `remoteEnabled`、`ttlSeconds` 和 `revision`。TTL 默认 600 秒，上限为 86400 秒（1 天）；缩短 TTL 时，现有待处理项按新规则收紧，提高 TTL 不延长已有卡片。现行 Connector 对共享跨端卡以 Server TTL 扣除 1 秒传输裕量作为截止，`DSH_CONNECT_INTERACTION_GRACE_MS` 仅用于旧 Server 无 TTL 提示时的兼容窗口。Server 重启会清空内存中的待处理交互并失败关闭。关闭远程审批不会伪造批准，也不会删除桌面原生审批链。
 
-生物识别、APNs/FCM 和其他未接入能力不得在 Admin 中显示为已生效。部署凭据继续由环境变量或秘密管理设施提供，不进入 Admin API。
+生物识别、APNs/FCM 和其他未接入能力不得在 Admin 中显示为已生效。Rust Server 的业务配置与凭据由挂载的 TOML 文件（`--config` 指定，限制文件权限，如 `0600`）或秘密管理设施提供，Server 不读取 `.env` 或环境变量覆盖，也不经 Admin API 下发。
 
 ### 数据库迁移
 
-新增 schema 由 Server 启动时的 ent 迁移创建。升级前按数据库类型执行既有备份流程；SQLite 使用 Online Backup API 或 `VACUUM INTO`，不要直接复制可能仍有 WAL 的数据库文件。PostgreSQL 使用既有备份与恢复流程。
+数据库 schema 由 SQLx 版本化迁移管理（脚本位于 `server-rs/migrations/`，内嵌于 Rust Server 二进制）。仅在 TOML 同时设置 `api_enabled = true` 与 `run_migrations = true` 时，启动阶段才执行迁移；`api_enabled = true` 但 `run_migrations = false` 时只校验 baseline 与关键表，未迁移或不兼容则拒绝启动。数据库仅为 **PostgreSQL 18**；升级前使用 `pg_dump`/`pg_restore` 或实例快照等既有 PostgreSQL 备份恢复流程备份，并在备份副本上验证迁移后再切换。
 
 ## 3. 回退边界
 
-- 新增表和列属于加法式迁移，但不能据此认定所有旧二进制都安全。
+- 新增表和列属于加法式迁移，但不能据此认定回退到旧版本 Rust Server 二进制都安全；回退前须确认目标版本能读取当前 schema 与 `idempotency_records`/`durable_command_states` 中的在途状态。
 - **回退到不包含访问策略强制的版本会改变安全边界。** 必须暂停移动控制或经过单独的安全评审，不能把数据库可打开等同于业务安全回退。
 - 回退到不包含审批策略的版本会恢复该版本的固定审批行为；不得假设新的动态 TTL/开关仍然生效。回退到 TTL 上限 600 秒的旧版本前，应先把策略降回 600 秒或以下；旧 Connector 收到超过 600000 毫秒的 TTL 会失败关闭并交还桌面链，不能按一天窗口执行。
 - 任何回退都不能删除 DSH 本地会话。会话事实源仍是 Connector 通过 Host API 获取的 Session Log。
@@ -47,29 +47,33 @@ M4 的远程审批策略由 Server 持久化，包含 `remoteEnabled`、`ttlSeco
 ## 4. 验证命令
 
 ```sh
-# Server：同一套用例分别跑 PostgreSQL 和 SQLite
-DSH_CONNECT_REQUIRE_PG=1 make test-server
+# Server：Rust 格式、Clippy（含 PG-only 依赖检查）与 workspace 测试
+make check-server-rs
 
-# Go 静态检查
-make vet
+# Server：真实 PostgreSQL 18 集成测试（使用具备 CREATEDB 权限的独立维护库）
+DSH_CONNECT_REQUIRE_PG=1 \
+DSH_CONNECT_TEST_DATABASE_URL='postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable' \
+make check-server-rs
 
 # Admin：TypeScript + Vitest
 make test-admin
 
 # Admin：独立 Chromium/Chrome 浏览器测试
-cd apps/admin && npx playwright install chromium   # 首次需要
-make test-admin-e2e                                # 从仓库根目录执行
+(cd apps/admin && npx playwright install chromium)   # 首次需要
+make test-admin-e2e                                  # 从仓库根目录执行
 # 已有系统 Chrome 时：
 PLAYWRIGHT_CHANNEL=chrome make test-admin-e2e
 
-# Connector + Server 可控 Host 仿真，分别跑 PostgreSQL/SQLite
-DSH_CONNECT_REQUIRE_PG=1 make test-e2e
+# Connector + Rust Server 可控 Host 仿真（PostgreSQL 18）
+make test-e2e
 
 # Admin 生产构建
 make admin-build
 ```
 
-浏览器测试通过 `page.route` 模拟 Admin API，验证真实浏览器中的导航、表单、状态和错误反馈；不连接真实 Server。Server 权限与协议由 Go 测试验证，Connector E2E 使用可控 Host 仿真。
+`make check-server-rs` 在未提供 `DSH_CONNECT_TEST_DATABASE_URL` 时可能跳过数据库集成测试，发布前必须显式执行带 `DSH_CONNECT_REQUIRE_PG=1` 的用例；`DSH_CONNECT_TEST_DATABASE_URL` 不要指向日常开发库或生产库。`make test-e2e` 默认使用独立临时 PostgreSQL 18（需 Docker），也可用 `DSH_CONNECT_E2E_DATABASE_URL` 指定专用测试库。
+
+浏览器测试通过 `page.route` 模拟 Admin API，验证真实浏览器中的导航、表单、状态和错误反馈；不连接真实 Server。Server 权限与协议由 Rust Server 测试（含 PostgreSQL 18 集成测试与 v1 契约 fixture）验证，Connector E2E 使用可控 Host 仿真。
 
 ## 5. 发布前仍需单独验收
 

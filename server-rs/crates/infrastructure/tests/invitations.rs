@@ -549,7 +549,7 @@ async fn invitation_admin_rbac_strict_json_created_by_and_audit() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(boot_revoked["revokedBy"], "bootstrap");
 
-    // Audit rows: success only, Go actor convention, invitationId details, never plaintext or hash.
+    // Audit rows: success only, actor labels, invitationId details, never plaintext or hash.
     let rows = sqlx::query(
         "SELECT actor, result, error_code, source_ip, details, request_id
          FROM audit_entries WHERE action = 'admin.invitation.create' ORDER BY id",
@@ -1262,7 +1262,7 @@ async fn invitation_validate_rate_limit_per_source_ip_and_success_reset() {
         "too many invitation attempts; try again later",
         false,
     );
-    // Blocked IP with malformed format still gets format error first (Go order).
+    // Blocked IP with malformed code still gets format error first (validation precedes rate-limit check).
     let (status, malformed_while_blocked) = validate_at(ip_a, "still-bad").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(malformed_while_blocked["error"]["code"], "invalid_request");
@@ -1272,7 +1272,7 @@ async fn invitation_validate_rate_limit_per_source_ip_and_success_reset() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ok["invitationId"], expected_id);
 
-    // Lifecycle conflicts (revoked/expired) also count as failures just like Go.
+    // Lifecycle conflicts (revoked/expired) also count as limiter failures.
     let revoked_inv = env.create_invitation(BOOTSTRAP_TOKEN, json!({})).await;
     env.post(
         &format!(

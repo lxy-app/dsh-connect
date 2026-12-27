@@ -71,7 +71,7 @@ fn upload_extension(name: &str) -> Option<&str> {
 
 fn extension_mime(extension: &str) -> Option<&'static str> {
     let extension = extension.strip_prefix('.')?.to_ascii_lowercase();
-    // Go's builtinTypesLower after the server's Split(..., ";")[0].
+    // Built-in lowercase file-extension to MIME type mapping.
     Some(match extension.as_str() {
         "ai" | "eps" | "ps" => "application/postscript",
         "apk" => "application/vnd.android.package-archive",
@@ -123,7 +123,8 @@ fn extension_mime(extension: &str) -> Option<&'static str> {
     })
 }
 
-/// Match Go http.DetectContentType, including its 512-byte and text rules.
+/// Sniffs a MIME type from content bytes using signature rules over the first
+/// 512 bytes and text heuristics.
 pub(crate) fn sniff_mime(bytes: &[u8]) -> &'static str {
     let data = &bytes[..bytes.len().min(512)];
     let first_non_ws = data

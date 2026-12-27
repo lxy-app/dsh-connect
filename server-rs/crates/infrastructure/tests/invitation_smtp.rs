@@ -249,7 +249,7 @@ async fn smtp_command_failures_timeouts_and_injection_are_bounded() {
         0
     );
 
-    // Config validation rejects invalid settings; localhost unencrypted AUTH is allowed like Go PlainAuth.
+    // Config validation rejects invalid settings; localhost unencrypted AUTH is allowed.
     for bad in [
         SmtpEmailConfig {
             address: "127.0.0.1".to_owned(),
@@ -290,7 +290,7 @@ async fn smtp_command_failures_timeouts_and_injection_are_bounded() {
         assert!(SmtpInvitationEmailSender::new(bad).is_err());
     }
 
-    // Localhost `off` with AUTH permitted (matches Go PlainAuth localhost exception).
+    // Localhost `off` with AUTH is permitted (localhost exception to TLS requirement).
     let mut local_behavior = FakeSmtpBehavior::plain();
     local_behavior.username = "smtp-user".to_owned();
     local_behavior.password = "smtp-password".to_owned();

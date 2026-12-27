@@ -1,6 +1,6 @@
 # DSH Connect Web Admin
 
-React 19 + Ant Design 6 + Vite 8 的管理后台，管理页对接 Go Server 的 `/v1/admin` API，Member 个人工作台仅对接 `/v1/me` API。
+React 19 + Ant Design 6 + Vite 8 的管理后台，管理页对接 Rust Server 的 `/v1/admin` API，Member 个人工作台仅对接 `/v1/me` API。
 
 ## 开发
 
@@ -14,9 +14,9 @@ make admin-install
 make run-admin      # http://127.0.0.1:5173
 ```
 
-Vite 开发服务器把 `/v1` 代理到 `http://127.0.0.1:8787`（可用 `DSH_CONNECT_SERVER_URL` 覆盖目标），因此浏览器看到的是同源请求，开发期不需要 CORS。直接访问后端时 Server 也已按 `DSH_CONNECT_ADMIN_ORIGIN`（默认仅 loopback）放行 CORS。
+Vite 开发服务器把 `/v1` 代理到 `http://127.0.0.1:8787`（可用 `DSH_CONNECT_SERVER_URL` 覆盖目标），因此浏览器看到的是同源请求，开发期不需要 CORS。直接访问后端时 Server 按 TOML 的 `admin_origin`（默认仅 loopback）放行 CORS。
 
-首位 Owner 来自 Server 引导，即 `.env` 里的 `DSH_CONNECT_BOOTSTRAP_OWNER_EMAIL` / `DSH_CONNECT_BOOTSTRAP_OWNER_PASSWORD`。受邀 Member 通过 `/activate` 完成账号激活；Owner/Admin 也可通过用户管理执行受信 break-glass 开户。
+首位 Owner 来自 Server TOML 的 `owner_email` / `owner_password` 引导配置。受邀 Member 通过 `/activate` 完成账号激活；Owner/Admin 也可通过用户管理执行受信 break-glass 开户。
 
 ## 页面
 
@@ -45,7 +45,7 @@ Owner/Admin 在 `/invitations` 创建邀请，Auditor 可查看同一列表但�
 
 激活成功固定得到 `active` 的 Member 和 Admin session，页面跳转 `/my/devices?guide=first-device`，自动打开首台桌面配对向导。邀请码不是桌面配对码，不授予任何设备、空间或 scope；设备接入和桌面显式授权仍是独立步骤。
 
-默认邮件模式为 `disabled`，因此未配置 SMTP 时邀请管理和邀请码校验仍可用，但发送邮箱验证码会提示 `invitation_email_unavailable`，不能完成后续激活。部署方需按 [Server 邀请配置](../../server/README.md#邀请制账号激活-api) 启用 SMTP；页面不会用开发验证码或日志明文替代真实邮件投递。
+默认邮件模式为 `disabled`，因此未配置 SMTP 时邀请管理和邀请码校验仍可用，但发送邮箱验证码会提示 `invitation_email_unavailable`，不能完成后续激活。部署方需按 [Server 邀请配置](../../server-rs/README.md#邀请邮件验证与确认) 启用 SMTP；页面不会用开发验证码或日志明文替代真实邮件投递。
 
 `/users` 的创建能力没有邀请或邮箱验证前置，保留为 Owner/Admin 的受信 break-glass 运维通道。账号列表可能同时包含引导 Owner、运维创建账号和邀请激活账号，不能宣称所有 active 用户均经过邀请验证。公开无邀请注册和找回密码尚未实现。
 
@@ -69,7 +69,7 @@ Member 在 `/my/devices` 点击“添加设备”使用同一向导，但创建�
 3. 让用户在 DSH Connect App 内扫描二维码，或手动输入 Server 地址与配对码。
 4. 二维码含一次性凭据，页面只显示当前生成结果，不提供历史明文回读。
 
-Server 返回的 `serverUrl` 必须能被手机访问。若页面提示回环地址或 `0.0.0.0` 不可达，请在 Server 配置中将 `DSH_CONNECT_SERVER_URL` 改为局域网 IP 或 HTTPS 域名后重启并重新生成。
+Server 返回的 `serverUrl` 必须能被手机访问。若页面提示回环地址或 `0.0.0.0` 不可达，请在 Server TOML 中将 `server_url` 改为局域网 IP 或 HTTPS 域名后重启并重新生成。
 
 ## 访问策略与用户预览
 
@@ -91,7 +91,7 @@ Web Admin 的 `/experts` 页面与审核操作入口已下线；旧 Server 仍�
 
 `/approvals` 的待处理列表和详情对 owner/admin/auditor 均为只读，不提供审批决定操作。交互只能明确决定一次，超时、离线、撤回或协议错误均失败关闭；Connector 未处理时保留桌面审批链。Owner/Admin 可修改远程审批开关和 TTL，PATCH 必须携带 revision；冲突时保留当前草稿。生物识别仅显示“移动端待接入”。
 
-`/settings` 仅 owner/admin 可访问，展示 Server 地址、各类 TTL、附件限制、实际 Rust/Go 工具链版本、数据库连接状态和配置生成时间。Rust 专属资源区展示当前主进程的归一化 CPU、RSS、运行时长和线程数，页面可见时每 10 秒读取缓存快照，隐藏/卸载时中止；首次 CPU 采样、失败、30 秒未更新和不支持状态分别展示，旧后端 404 时停止自动轮询且不影响配置与数据库卡片。APNs/FCM 与锁屏通知隐私明确标为未接入，由部署配置管理；页面不读取或展示配对码、Token、数据库凭据或推送密钥。
+`/settings` 仅 owner/admin 可访问，展示 Server 地址、各类 TTL、附件限制、Rust 工具链版本、数据库连接状态和配置生成时间。资源区展示当前主进程的归一化 CPU、RSS、运行时长和线程数，页面可见时每 10 秒读取缓存快照，隐藏/卸载时中止；首次 CPU 采样、失败和 30 秒未更新分别展示。APNs/FCM 与锁屏通知隐私明确标为未接入，由部署配置管理；页面不读取或展示配对码、Token、数据库凭据或推送密钥。
 
 ## 视觉与响应式
 
@@ -120,7 +120,7 @@ Admin 使用独立的紫底应用图标，不随移动 App 的银白＋炭黑图
 make admin-build     # 产出 apps/admin/dist
 ```
 
-构建产物是纯静态文件，可交给任意静态服务器或反向代理；需把 `/v1` 反向代理到 Go Server，并对 SPA 路由做 fallback 到 `index.html`。
+构建产物是纯静态文件，可交给任意静态服务器或反向代理；需把 `/v1` 反向代理到 Rust Server，并对 SPA 路由做 fallback 到 `index.html`。
 
 页面按路由 `React.lazy` 分包，首屏只加载登录页与共享依赖。注意：不要给 antd/rc 配置手动 vendor 分组或 `maxSize` 切包——rolldown 会产生 chunk 循环依赖（`Cannot destructure property 'Title' ... undefined`），生产构建直接白屏。共享 chunk 的划分交给 rolldown 默认算法。
 
@@ -142,4 +142,4 @@ npx playwright install chromium
 
 已有系统 Chrome 时也可执行 `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e`，无需下载独立 Chromium。
 
-浏览器测试由 Playwright 启动 Vite，并通过 `page.route` 模拟 Admin API，覆盖设备 Tab、旧深链、配对状态轮询和 Member 路由拦截；不连接真实 Server。真实权限与协议行为由 Go Server 集成测试及跨端 E2E 验证。
+浏览器测试由 Playwright 启动 Vite，并通过 `page.route` 模拟 Admin API，覆盖设备 Tab、旧深链、配对状态轮询和 Member 路由拦截；不连接真实 Server。真实权限与协议行为由 Rust Server 集成测试及跨端 E2E 验证。

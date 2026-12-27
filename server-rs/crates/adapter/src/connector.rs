@@ -413,7 +413,7 @@ impl ConnectorDriver {
                         {
                             frame
                         }
-                        // Go rejects malformed result envelopes without closing the connection.
+                        // Malformed result envelopes are ignored without closing the connection.
                         _ => return true,
                     };
                 self.resolve(frame.request_id, Ok(frame.result.get().as_bytes().to_vec()));

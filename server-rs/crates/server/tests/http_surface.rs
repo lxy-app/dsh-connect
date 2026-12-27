@@ -179,7 +179,7 @@ async fn in_memory_merged_router_cors_404_405_and_readiness() {
     assert_eq!(header_str(&nf, "allow"), None);
     assert_eq!(body_of(nf).await, b"404 page not found\n");
 
-    // 405 Allow uses Go's fixed order + ", " even for path parameter routes.
+    // 405 Allow uses the fixed alphabetical method order joined by ", " even for path parameter routes.
     let mna = oneshot(&app, "PUT", "/v1/admin/users/usr_42", None).await;
     assert_eq!(mna.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(header_str(&mna, "allow"), Some("DELETE, PATCH"));
@@ -517,7 +517,7 @@ async fn binary_health_mode_serves_cors_plain_404_405_and_readyz_without_db() {
         }
     }
 
-    // OPTIONS * also answered 204 by outermost CORS before ServeMux asterisk handling.
+    // OPTIONS * is also answered 204 by outermost CORS before asterisk-target rejection.
     let star = raw_request(
         addr,
         b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost:5173\r\nConnection: close\r\n\r\n",

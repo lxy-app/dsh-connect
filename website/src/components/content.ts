@@ -84,7 +84,7 @@ export const faqs = [
   },
   {
     question: '桌面需要开放公网端口吗？',
-    answer: '不需要。桌面 Connector 主动建立到 Go Server 的持久出站 WSS 连接。跨不可信网络部署时，Server 与手机之间仍应使用 HTTPS/WSS。',
+    answer: '不需要。桌面 Connector 主动建立到 Rust Server 的持久出站 WSS 连接。跨不可信网络部署时，Server 与手机之间仍应使用 HTTPS/WSS。',
   },
   {
     question: '断线重连会重复发送同一条指令吗？',
@@ -92,6 +92,6 @@ export const faqs = [
   },
   {
     question: '可以私有部署吗？',
-    answer: '可以。项目提供 Go Server、Web Admin、桌面 Connector 与移动 App，并支持使用 Docker 部署 Server 与 Admin。原创代码以 GNU AGPLv3（仅第 3 版）发布；修改后提供网络服务需遵守对应源代码义务，官方品牌素材另有使用政策。',
+    answer: '可以。项目提供 Rust Server、Web Admin、桌面 Connector 与移动 App，并支持使用 Docker 部署 Server 与 Admin。原创代码以 GNU AGPLv3（仅第 3 版）发布；修改后提供网络服务需遵守对应源代码义务，官方品牌素材另有使用政策。',
   },
 ] as const;

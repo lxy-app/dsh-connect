@@ -437,7 +437,7 @@ export function SettingsPage() {
               { key: 'attachmentTTL', label: '附件保留时间', children: formatSeconds(settings.attachmentTTLSeconds) },
               {
                 key: 'goVersion',
-                label: settings.goVersion.startsWith('rustc ') ? 'Rust 版本' : 'Go 版本',
+                label: 'Rust 版本',
                 children: <Text code style={{ wordBreak: 'break-all', whiteSpace: 'pre-wrap' }}>{settings.goVersion}</Text>,
               },
             ]}

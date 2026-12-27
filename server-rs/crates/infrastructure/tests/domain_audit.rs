@@ -692,7 +692,7 @@ async fn auth_domain_audit_records_login_failures_refresh_logout_and_secrets_exc
         format!("user:{owner_id}")
     );
 
-    // Empty filter strings behave like Go (no filter).
+    // Empty filter strings are ignored (no filter applied).
     let empty_filters = env.audit_query("action=&deviceId=").await;
     assert!(empty_filters["total"].as_i64().expect("total") > 5);
 
@@ -1923,7 +1923,7 @@ async fn attachment_and_speech_domain_audit_cover_lifecycle_and_exclude_secrets(
     assert_eq!(tts_audits["entries"][0]["sessionId"], "ses_1");
     assert_eq!(tts_audits["entries"][0]["deviceId"], "dev_1");
 
-    // High-frequency chunk must not create audit rows (Go parity).
+    // High-frequency chunk events must not create audit rows.
     let chunk_audits = env.audit_query("action=mobile.speech.asr.chunk").await;
     assert_eq!(chunk_audits["total"], 0);
 

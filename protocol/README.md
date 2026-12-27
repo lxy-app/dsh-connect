@@ -9,17 +9,17 @@
 - `schemas/v1/personal.schema.json`：Web 自助配对、本人桌面/手机设备管理、display-safe 共享设备投影与按账号移动空间显示偏好 DTO。个人 `pair.challenge` 另带 Server 派生的 `ownerAccount`（显示名和邮箱），供桌面在授权前核对目标账号；旧 Admin/bootstrap 配对省略该字段。
 - `schemas/v1/interaction.schema.json`：远程审批/提问事件、一次性决定与手机投影 DTO。
 - `schemas/v1/speech.schema.json`：DSH 原生 ASR/TTS 手机 REST DTO 与 Connector command params；音频只作为临时 unary 结果，不进入 Session 事件。
-- `fixtures/v1/server_compat.json`：Go/Rust 共用的兼容 golden，固定持久 requestHash、Mobile wire requestId、结果 requestId 反映射与 durable params 的 Go JSON 编码。
+- `fixtures/v1/server_compat.json`：兼容 golden，固定持久 requestHash、Mobile wire requestId、结果 requestId 反映射与 durable params 的 JSON 编码。
 
 所有 WebSocket 信封的 `v` 均为 `1`。REST 错误响应为 `{v:1,error:{code,message,retryable,details?}}`。Connector 可按 `requestId` 返回扩展错误码，Server 原样中继。
 
 Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DSH Host API 获得，不能通过读取 DSH 文件生成。事件持久游标与实时流坐标不能混用；`assistant.stream` 不携带持久 `seq`。
 
-兼容 golden 的期望值以 Go 现行行为为基线，由 `server/internal/server/compat_golden_test.go` 和 Rust workspace 同时读取验证，不能在任一端单独改写。新增数值、raw JSON 或持久参数形状时，应先补充 fixture，再扩展实现；不能用未版本化的 JSON canonicalization 替代旧哈希算法。
+兼容 golden 由 Rust workspace 读取验证，用于保持线上编码与哈希稳定。新增数值、raw JSON 或持久参数形状时，应先补充 fixture，再扩展实现；不能用未版本化的 JSON canonicalization 替代既有哈希算法。
 
 ## Admin 当前进程资源指标（Rust Server 扩展）
 
-`GET /v1/admin/system-metrics` 是 **Rust Server 专属扩展**，Go Server 不实现该路由（Go 回退返回 `text/plain` 的路由级 404，客户端应以 `err instanceof ApiError && err.status === 404` 判定「当前后端不支持」并停止自动轮询）。`api_enabled=false` 的 health-only 模式不挂载该管理路由。该路径不改变 `/v1/admin/settings` 的 12 字段契约。
+`GET /v1/admin/system-metrics` 返回 Rust Server 当前进程指标。`api_enabled=false` 的 health-only 模式不挂载该管理路由。该路径不改变 `/v1/admin/settings` 的 12 字段契约。
 
 - **鉴权与缓存**：权限与 `/v1/admin/settings` 相同（复用写级校验：Owner/Admin 与 bootstrap token 可读；无凭据、错误凭据、Mobile access token、Connector device token 均 401；Auditor/Member 403）。响应为裸 JSON 对象（无 `{data: ...}` 信封），200 与错误响应均带 `Cache-Control: no-store`。handler 只读取后台采样器的容量 1 `watch` 最新状态，不等待下次采样、不重新采样，也不探测 PostgreSQL。
 - **`AdminSystemMetrics` 字段**：9 个字段全部 `required`，`additionalProperties: false`：
@@ -35,7 +35,7 @@ Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DS
   2. 采样任务已终止、panic 退出或正在关停；
   3. 服务端按单调时钟计算最近成功快照年龄 `> 15` 秒。
   采样日志只在失败状态迁移时写一条 WARN（白名单 `failure_kind`、`consecutive_failures`），持续失败不逐周期刷屏，恢复时写一条 INFO，正常采样不写 INFO。
-- **`goVersion` 兼容槽位**：`AdminRuntimeSettings.goVersion` 保留历史字段名不变。Go Server 返回 `runtime.Version()`（如 `go1.26.0`）；Rust Server 返回由 `crates/server/build.rs` 构建期注入并经 `AdminSettingsConfig.rust_version` 传入的规范化工具链版本（如 `rustc 1.100.1`）。Admin 前端以 `goVersion.startsWith('rustc ')` 决定显示「Rust 版本」或「Go 版本」。
+- **`goVersion` 兼容槽位**：`AdminRuntimeSettings.goVersion` 保留既有线上字段名不变，值是由 `crates/server/build.rs` 构建期注入并经 `AdminSettingsConfig.rust_version` 传入的规范化 Rust 工具链版本（如 `rustc 1.100.1`），Admin 固定显示为「Rust 版本」。
 
 ## 邀请制账号准入 v1
 
@@ -119,7 +119,7 @@ Mobile REST:
   POST /v1/mobile/speech/tts/stop
 ```
 
-- 除下述 cancel/stop 清理例外，所有方法都要求目标 desktop + workspace 的有效 `speech` 授权。请求体严格匹配 `server/internal/protocol/speech.go`，拒绝未定义字段；直接中继的 REST `requestId` 由 Server 放进 Connector command 信封，Connector params 另带 Server 派生的 `ownerId`，手机不能直接提供 `ownerId`。
+- 除下述 cancel/stop 清理例外，所有方法都要求目标 desktop + workspace 的有效 `speech` 授权。请求体严格匹配 `server-rs/crates/protocol/src/speech.rs`，拒绝未定义字段；直接中继的 REST `requestId` 由 Server 放进 Connector command 信封，Connector params 另带 Server 派生的 `ownerId`，手机不能直接提供 `ownerId`。
 - ASR start 返回 `uploadId` 与限制。chunk 的 `audioBase64` 是**无文件头的 little-endian PCM16、16 kHz、mono**，按 canonical standard base64 编码，每片 decoded bytes 为偶数且不超过 16 KiB；手机不得发送 WAV/RIFF。`seq` 从 0 连续递增，同 seq + 同音频可重放，异音频冲突。Connector 只在内存按序拼接 PCM，finish 时才增加 Host 所需 WAV 头并一次转写；没有边说边出的临时字幕。
 - TTS start 只返回 playback plan。next 是 unary pull，body 必须含本次 `requestId`，可选 `maxFrames=1|2`（默认 1）；一次不确定 pull 用相同 requestId 和 body 重试，下一批音频使用新的 requestId。响应含最多两个 canonical base64 的 little-endian PCM16 mono frames，采用 start 返回的 `sampleRate`，另有 `done/segmentIndex`；音频不是 WAV。start/finish/TTS start 的 requestId 依赖 Connector 进程内命令去重；next 由 Connector 或启用预取的 Server 提供有界重放，均不是 Server 持久幂等记录。Server 可在 playback 内做有界串行预取，但必须保留手机逻辑 pull 的顺序、backpressure 和同 requestId 重放语义；内部预取 ID 不改变手机请求契约，有界历史窗口内响应淘汰后的旧 ID 必须失败关闭，不能消费新音频。
 - 音频不加入 AsyncAPI 的 Connector/App/Mobile Session events，也不写入 Session Log、附件或审计详情。音频是临时操作结果，不是可恢复的 `(sessionId,seq)` 事实；unary REST → command 让每片 ASR 和每次 TTS 响应保持有界，并由手机与 Server 的有界缓冲共同实现播放 backpressure，避免临时音频游标与持久事件恢复混用。

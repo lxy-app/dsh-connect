@@ -156,7 +156,7 @@ Bearer token 只通过 `Authorization: Bearer <token>` header 发送（header �
 - Windows：Windows Credential Manager（`windows-sys`）。
 - Linux / Unix：Secret Service over D-Bus（`zbus-secret-service-keyring-store` + `secret-service` `crypto-rust`，使用纯 Rust `zbus` 与 RustCrypto AES/CBC/HKDF/SHA2）。
 
-整条 CLI 依赖树（含 musl target tree）**不包含** `openssl`/`openssl-sys`、`native-tls`、`aws-lc`/`aws-lc-sys`、C `libdbus`（`dbus` crate）、`sqlx` 或 SQLite。
+整条 CLI 依赖树（含 musl target tree）**不包含** `openssl`/`openssl-sys`、`native-tls`、`aws-lc`/`aws-lc-sys`、C `libdbus`（`dbus` crate）或 `sqlx` 等任何 SQL 数据库驱动。
 
 Keyring 键格式固定为：
 
@@ -230,7 +230,7 @@ Keyring 键格式固定为：
 | `audit list` | `GET` | `/v1/admin/audit` | `owner`/`admin`/`auditor` 或 bootstrap | `--actor`、`--action`、`--device-id`（别名 `--device`）、`--result`、`--from`、`--to`、`--limit`（1..=500）、`--offset`（≥0）；空字符串参数省略不发送 |
 | `settings get` | `GET` | `/v1/admin/settings` | **仅 `owner`/`admin` 或 bootstrap**（`auditor`/`member` → 403 / exit 6） | 运行时 TTL/附件设置与 DB 连通状态 |
 
-说明：`mobile-devices list` 在 Go `routes_admin.go` 与 Rust `admin_mobile_device_router` 中均使用 `authenticate_read`（owner/admin/auditor），`settings get` 在两端均为 owner/admin。所有角色/bootstrap 强制均由 Server 执行，CLI 只做参数与本地凭据准入，绝不把权限检查留给客户端自觉。
+说明：`mobile-devices list` 在 `admin_mobile_device_router` 中使用 `authenticate_read`（owner/admin/auditor），`settings get` 仅允许 owner/admin。所有角色/bootstrap 强制均由 Server 执行，CLI 只做参数与本地凭据准入，绝不把权限检查留给客户端自觉。
 
 ### 4.1 普通业务写命令（第二阶段）
 
@@ -368,7 +368,7 @@ cd server-rs
 cargo test -p dsh-connect-cli --locked
 ```
 
-- 测试分两层（当前共 **65 项** CLI 测试：33 项单元测试 + **32 个真实进程测试函数**）：
+- 测试分两层（当前共 **65 项**：33 项单元测试 + **32 个真实进程测试函数**）：
   1. 单元测试（`src/`）：URL/HTTP/编码策略、envelope 单行格式、脱敏器、错误码映射、keyring `NoEntry`/错误字节映射纯函数（不调用 OS API）、`CredentialStore` 优先级与失败分支、写 body/path/requestId/密码脱敏构造纯函数。
   2. **真实进程测试**（`tests/` 下 `process_contract.rs`、`process_auth_flow.rs`、`process_read_commands.rs`、`process_write_commands.rs` 四个文件共 32 个测试函数，通过 `env!("CARGO_BIN_EXE_dsh-connect")` 启动二进制）：连接测试内真实 `127.0.0.1` TCP HTTP/1.1 mock 及 `tokio-rustls`（ring）HTTPS mock（含自签测试 CA）。其中写命令测试覆盖：全部 17 个写命令未带 `--yes` 时 exit `3` 零请求（并用**保持打开且为空的 stdin 管道**证明零 stdin 读取）、`--yes`+`--dry-run` 互斥 exit `2`、`--dry-run` 脱敏与零请求零 stdin 零 keyring、全部 17 个写端点精确 method/path/query/body/Authorization header 与 `204 -> data:null`、`requestId` 默认生成回显与显式同 ID 同输入重放、超时与 `outcome_unknown` exit `11`（不自动重发）、CAS `409` exit `8`（不自动重发）、一次性配对码/邀请码默认零泄漏与 `--print-code`、对抗性 code 嵌套回显守卫拒写与密码错误脱敏、角色与 bootstrap 边界。
 - **环境隔离**：每个子进程先执行 `.env_clear()` 清除测试 runner 继承的全部环境变量（包含所有 `DSH_CONNECT_*`），随后只显式设置隔离的 `HOME`、`TMPDIR` 和测试用环境变量。测试用例覆盖 env 优先级、清除变量后的无凭据行为，以及 `--token` 泄密回归。
@@ -377,6 +377,7 @@ cargo test -p dsh-connect-cli --locked
   - 在 `test-support` 下，`default_store` 仅当显式设置了 `DSH_CONNECT_TEST_KEYRING_FILE` 且该路径位于隔离 `HOME` 之内时，选用 `FileTestCredentialStore`（0600 权限、0700 目录、原子写入、限制在 HOME 内；越界路径直接拒绝退出 `14`）。它与 `OsKeyringStore` 实现同一个 `CredentialStore` trait，因此 `auth login`（写）→ `auth status`/`overview`（读）→ `auth logout`（删）的**真实进程凭据存取链路**被完整执行。
   - **默认构建、`make build-cli` 与 `make package-cli`（均为 `cargo build --release` 默认 feature，无 `--features test-support`）完全不包含 `FileTestCredentialStore` 代码，也从不读取 `DSH_CONNECT_TEST_KEYRING_FILE`**（默认 feature 构建已由 `clippy --lib --bins` 与默认二进制字符串检查验证）。
   - 自动化测试**不调用**真实 macOS Keychain / Windows Credential Manager / Linux Secret Service 的增删改查；真实 OS 钥匙串的实际读写与弹窗/解锁交互属于**手工验收项**，当前不宣称已通过。
+- **跨 crate 真实 Server 进程测试**：`crates/infrastructure/tests/cli_server.rs` 启动真实 Server 与 CLI 进程时使用隔离 `HOME`，登录采用 `--print-token` 后改用 `DSH_CONNECT_TOKEN` 环境变量，同样不读写真实 OS 钥匙串（运行门禁与命令见 §9）。
 
 ---
 
@@ -389,6 +390,16 @@ cargo test -p dsh-connect-cli --locked
    - **退役 Expert 写**：`experts approve/reject/withdraw` 等 Server 已退役或拒绝新评审的写接口永不实现。
    - **Admin 代答 interaction**：Server v1 契约明确 Admin 只读投影 pending interaction，只有 mobile decision 流程可以作答；CLI 不在 Admin 面声明 `interactions decide/respond`（除非未来先变更协议与安全模型）。
 3. **跨平台分发产物的跨平台实测与发布**：本地可复现打包目标 `make package-cli`（及 `make package-cli-host`，见 §1.1）和发布工作流 `.github/workflows/release-cli.yml`（见 §1.2）已提供；但当前仅在本机（`Darwin x86_64` / `x86_64-apple-darwin`）实测了 host 包构建、smoke、SHA256 与可复现性。CI 的 macOS arm64、macOS x64 交叉包、Linux x64 矩阵、dry-run、Environment 审批与真实 GitHub Release 上传均尚未执行，不宣称跨平台产物已在对应系统实测或已发布；Windows、Linux arm64、macOS 代码签名/公证不在当前分发范围内。
-4. **真实环境验收（当前未执行，不宣称通过）**：
-   - 在强制 PostgreSQL 18（`DSH_CONNECT_REQUIRE_PG=1`）下针对真实 Server 二进制/进程执行 CLI 写命令端到端验收，以及 Go/Rust 双 Server 差分验收（由主代理在环境恢复后统一执行）。
-   - 真实 OS keyring（macOS Keychain / Windows Credential Manager / Linux Secret Service）的实际读写与解锁交互手工验收（自动化测试只用隔离 HOME 内的 `test-support` 凭据替身，不触碰真实钥匙串）。
+4. **真实环境验收（未实际运行的项不宣称通过）**：
+   - **真实 Server 进程 E2E（`crates/infrastructure/tests/cli_server.rs`）**：用例 `cli_process_e2e_against_real_rust_server_and_pg18` 针对真实 Server 二进制与独立 PostgreSQL 18 临时数据库启动 Server 子进程（测试不停止数据库实例），执行 `auth login --password-stdin --print-token` 获取真实 `adm_` token，再经 `DSH_CONNECT_TOKEN` 环境变量运行 `auth status`、`overview`、`users list/create/delete`、`sessions list`、`invitations list/create/revoke`、`approval-policy get/update` 等命令，断言 JSON envelope、退出码、stdout/stderr、确认门零请求零 stdin、`--dry-run`、CAS 409、一次性 code 不泄漏及敏感字段排除。默认二进制路径为 `server-rs/target/debug/dsh-connect-server` 与 `server-rs/target/debug/dsh-connect`（可分别用 `DSH_CONNECT_RUST_SERVER_BINARY`、`DSH_CONNECT_CLI_BINARY` 覆盖）；未设置 `DSH_CONNECT_REQUIRE_SERVER_E2E=1` 时缺二进制或 PG URL 会显式跳过。强制执行方式（`DSH_CONNECT_TEST_DATABASE_URL` 需指向具备 `CREATEDB` 权限的独立维护库，切勿指向生产或日常开发库）：
+
+     ```sh
+     # 在仓库根目录执行（本次文档更新未运行）
+     (cd server-rs && cargo build --locked -p dsh-connect-server -p dsh-connect-cli)
+     DSH_CONNECT_REQUIRE_SERVER_E2E=1 \
+     DSH_CONNECT_TEST_DATABASE_URL='postgres://dsh:dsh@127.0.0.1:5432/postgres?sslmode=disable' \
+     cargo test --manifest-path server-rs/Cargo.toml -p dsh-connect-infrastructure --test cli_server -- --nocapture
+     ```
+
+     当前 `.github/workflows/ci.yml` 尚未设置 `DSH_CONNECT_REQUIRE_SERVER_E2E=1`，CI 强制执行接入属于后续项。
+   - 真实 OS keyring（macOS Keychain / Windows Credential Manager / Linux Secret Service）的实际读写与解锁交互手工验收（mock 进程测试只用隔离 HOME 内的 `test-support` 凭据替身，`cli_server` 进程测试使用 `--print-token` + `DSH_CONNECT_TOKEN` 环境变量并隔离 `HOME`，均不访问真实系统钥匙串）。

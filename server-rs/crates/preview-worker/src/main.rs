@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
 /// Single total shutdown budget within the container's 15s `stop_grace_period`.
-/// Coordinates with Go's 10s HTTP shutdown budget while leaving a 5s margin
-/// before Docker's SIGKILL at 15s. A second SIGINT/SIGTERM force-exits immediately.
+/// Keeps the HTTP shutdown budget at 10s while leaving a 5s margin before
+/// Docker's SIGKILL at 15s. A second SIGINT/SIGTERM force-exits immediately.
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 
 #[tokio::main]

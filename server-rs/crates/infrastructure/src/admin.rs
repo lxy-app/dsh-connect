@@ -492,7 +492,7 @@ impl AdminStore for PgAdminStore {
 
         let owned_device_ids = revoke_user_personal_resources(&mut tx, user_id.as_str()).await?;
         // Remove dependents before their referenced mobile_devices and users rows; owned
-        // desktop rows stay revoked for audit, matching Go's DeleteUser.
+        // desktop rows stay revoked for audit.
         sqlx::query(
             "DELETE FROM mobile_access_grants
              WHERE user_id = $1

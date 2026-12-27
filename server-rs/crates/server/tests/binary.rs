@@ -252,8 +252,8 @@ async fn binary_transport_normal_cleaning_limits_and_404_405() {
     assert_eq!(trailing.status, 404);
     assert!(trailing.header("location").is_none());
 
-    // Outer CORS intercepts every OPTIONS (including `*`) ahead of ServeMux cleaning,
-    // returning 204 rather than ServeMux's 400 asterisk rejection.
+    // Outer CORS intercepts every OPTIONS (including `*`) ahead of path canonicalization,
+    // returning 204 rather than the 400 asterisk rejection.
     let mut star = TcpStream::connect(addr).await.expect("connect star");
     star.write_all(b"OPTIONS * HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .await
@@ -388,7 +388,7 @@ async fn binary_slow_header_timer_and_exact_keepalive_idle_gap() {
         idle_started,
         Duration::from_secs(9),
         Duration::from_secs(13),
-        "keep-alive idle reclamation (expected 10s hyper limit, < 60s Go target)",
+        "keep-alive idle reclamation (expected 10s hyper limit)",
     );
 
     process.force_kill().await;

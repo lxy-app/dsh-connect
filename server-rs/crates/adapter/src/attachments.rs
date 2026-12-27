@@ -1518,7 +1518,7 @@ fn attachment_name(headers: &HeaderMap) -> Result<String, Response> {
                 false,
             ),
             DisplayNameDecodeError::InvalidUtf8 => {
-                // Go accepts the bytes and its PostgreSQL insert fails. Keep the
+                // PostgreSQL text columns reject invalid UTF-8 bytes. Return the
                 // observable error without first writing an orphaned local blob.
                 api_error(
                     StatusCode::INTERNAL_SERVER_ERROR,

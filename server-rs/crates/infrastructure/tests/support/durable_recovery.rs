@@ -7,14 +7,12 @@
 //! child exited.
 //!
 //! Environment gating (semantics kept separate):
-//! - `DSH_CONNECT_REQUIRE_PG=1`: handled by `support::configured_postgres()` — the
-//!   PostgreSQL URL must be present and non-empty, otherwise it panics (never skips PG).
-//! - `DSH_CONNECT_REQUIRE_DIFFERENTIAL=1`: all required Server binaries and the
-//!   PostgreSQL URL must be configured, otherwise the scenario panics (never skips).
-//! - Without `REQUIRE_DIFFERENTIAL=1`: when neither binary variable is set, binary
-//!   scenarios report an explicit skip (used by `server_rs` CI jobs that only run
-//!   store/migration PG tests). Partial binary configuration (e.g. Rust binary set
-//!   without Go binary) always panics instead of silently skipping a Go scenario.
+//! - `DSH_CONNECT_REQUIRE_PG=1`: handled by `configured_postgres()` — the PostgreSQL
+//!   URL must be present and non-empty, otherwise it panics (never skips PG).
+//! - `DSH_CONNECT_REQUIRE_SERVER_E2E=1`: `DSH_CONNECT_RUST_SERVER_BINARY` and the
+//!   PostgreSQL URL must both be configured, otherwise the scenario panics.
+//! - Without `DSH_CONNECT_REQUIRE_SERVER_E2E=1`: scenarios report an explicit skip
+//!   when `DSH_CONNECT_RUST_SERVER_BINARY` or the PostgreSQL URL is unset.
 
 use std::{
     env,
@@ -68,8 +66,6 @@ const SIGTERM: i32 = 15;
 
 /// Rust `SHUTDOWN_BUDGET` is 45s; require clean exit strictly inside that budget.
 const SIGTERM_BUDGET: Duration = Duration::from_secs(40);
-/// Go's internal HTTP shutdown timeout is 10s; allow margin without hanging.
-const GO_SIGTERM_BUDGET: Duration = Duration::from_secs(20);
 
 static NEXT_WORK_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -102,14 +98,6 @@ struct RustFixture {
     database_url: String,
 }
 
-struct GoRustFixture {
-    test: TestDatabase,
-    pool: PgPool,
-    rust_binary: String,
-    go_binary: String,
-    database_url: String,
-}
-
 fn env_non_empty(key: &str) -> Option<String> {
     env::var(key)
         .ok()
@@ -119,20 +107,6 @@ fn env_non_empty(key: &str) -> Option<String> {
 
 fn flag_enabled(key: &str) -> bool {
     env::var(key).as_deref() == Ok("1")
-}
-
-fn configured_database_options() -> Option<PgConnectOptions> {
-    let require_diff = flag_enabled("DSH_CONNECT_REQUIRE_DIFFERENTIAL");
-    match configured_postgres() {
-        Some(options) => Some(options),
-        None => {
-            assert!(
-                !require_diff,
-                "DSH_CONNECT_TEST_DATABASE_URL is required when DSH_CONNECT_REQUIRE_DIFFERENTIAL=1"
-            );
-            None
-        }
-    }
 }
 
 async fn prepare_database(base: &PgConnectOptions) -> (TestDatabase, PgPool, String) {
@@ -156,14 +130,18 @@ async fn prepare_database(base: &PgConnectOptions) -> (TestDatabase, PgPool, Str
 }
 
 async fn rust_fixture() -> Option<RustFixture> {
-    let require_diff = flag_enabled("DSH_CONNECT_REQUIRE_DIFFERENTIAL");
+    let require = flag_enabled("DSH_CONNECT_REQUIRE_SERVER_E2E");
     let rust_binary = env_non_empty("DSH_CONNECT_RUST_SERVER_BINARY");
-    if require_diff && rust_binary.is_none() {
-        panic!(
-            "DSH_CONNECT_RUST_SERVER_BINARY is required when DSH_CONNECT_REQUIRE_DIFFERENTIAL=1"
-        );
+    if require && rust_binary.is_none() {
+        panic!("DSH_CONNECT_RUST_SERVER_BINARY is required when DSH_CONNECT_REQUIRE_SERVER_E2E=1");
     }
-    let base = configured_database_options()?;
+    let Some(base) = configured_postgres() else {
+        assert!(
+            !require,
+            "DSH_CONNECT_TEST_DATABASE_URL is required when DSH_CONNECT_REQUIRE_SERVER_E2E=1"
+        );
+        return None;
+    };
     let Some(rust_binary) = rust_binary else {
         eprintln!(
             "durable recovery process scenario skipped; set DSH_CONNECT_RUST_SERVER_BINARY to run Rust binary recovery tests"
@@ -175,38 +153,6 @@ async fn rust_fixture() -> Option<RustFixture> {
         test,
         pool,
         rust_binary,
-        database_url,
-    })
-}
-
-async fn go_rust_fixture() -> Option<GoRustFixture> {
-    let require_diff = flag_enabled("DSH_CONNECT_REQUIRE_DIFFERENTIAL");
-    let rust_binary = env_non_empty("DSH_CONNECT_RUST_SERVER_BINARY");
-    let go_binary = env_non_empty("DSH_CONNECT_GO_SERVER_BINARY");
-    if require_diff {
-        assert!(
-            rust_binary.is_some() && go_binary.is_some(),
-            "DSH_CONNECT_GO_SERVER_BINARY and DSH_CONNECT_RUST_SERVER_BINARY are both required when DSH_CONNECT_REQUIRE_DIFFERENTIAL=1"
-        );
-    }
-    assert_eq!(
-        rust_binary.is_some(),
-        go_binary.is_some(),
-        "Go/Rust takeover scenarios require both DSH_CONNECT_GO_SERVER_BINARY and DSH_CONNECT_RUST_SERVER_BINARY; refusing to skip only because one binary is missing"
-    );
-    let base = configured_database_options()?;
-    let (Some(rust_binary), Some(go_binary)) = (rust_binary, go_binary) else {
-        eprintln!(
-            "Go/Rust takeover scenario skipped; set both DSH_CONNECT_GO_SERVER_BINARY and DSH_CONNECT_RUST_SERVER_BINARY to run it"
-        );
-        return None;
-    };
-    let (test, pool, database_url) = prepare_database(&base).await;
-    Some(GoRustFixture {
-        test,
-        pool,
-        rust_binary,
-        go_binary,
         database_url,
     })
 }
@@ -291,44 +237,6 @@ pg_max_connections = 8
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn Rust Server binary");
-
-        let mut process = Self {
-            child,
-            addr,
-            url: format!("http://{addr}"),
-            work_dir,
-            exited: false,
-        };
-        process.wait_ready().await;
-        process
-    }
-
-    async fn start_go(database_url: &str, binary: &str) -> Self {
-        let listener = StdTcpListener::bind("127.0.0.1:0").expect("reserve loopback port");
-        let addr = listener.local_addr().expect("reserved address");
-        drop(listener);
-
-        let work_dir = std::env::temp_dir().join(format!(
-            "dsh-connect-durable-recovery-{}-{}",
-            std::process::id(),
-            NEXT_WORK_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
-        let attachment_dir = work_dir.join("attachments");
-        std::fs::create_dir_all(&attachment_dir).expect("create attachment directory");
-
-        let child = Command::new(binary)
-            .current_dir(&work_dir)
-            .env("DSH_CONNECT_BOOTSTRAP_TOKEN", BOOTSTRAP_TOKEN)
-            .env("DSH_CONNECT_ATTACHMENTS", "readwrite")
-            .env("DSH_CONNECT_ATTACHMENT_DIR", &attachment_dir)
-            .env("DSH_CONNECT_DATABASE_URL", database_url)
-            .env("DSH_CONNECT_LISTEN_ADDR", addr.to_string())
-            .env("DSH_CONNECT_SERVER_URL", format!("http://{addr}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn Go Server binary");
 
         let mut process = Self {
             child,
@@ -483,8 +391,8 @@ fn prompt_body(request_id: &str) -> Value {
 }
 
 fn prompt_params_bytes() -> Vec<u8> {
-    // Byte-for-byte match of Rust PromptParams and Go prompt params map for
-    // prompt_body(...): keys `clientTimeZone`, `content` (`type`, `text`), `mode`,
+    // Byte-for-byte canonical PromptParams JSON for prompt_body(...):
+    // keys `clientTimeZone`, `content` (`type`, `text`), `mode`,
     // `sessionId`; no `workspaceId` or `expert` for non-expert prompt.
     br#"{"clientTimeZone":"UTC","content":[{"type":"text","text":"continue"}],"mode":"queue","sessionId":"ses-1"}"#
         .to_vec()
@@ -782,13 +690,6 @@ async fn idem_count(pool: &PgPool, request_id: &str) -> i64 {
     .fetch_one(pool)
     .await
     .expect("count idempotency_records")
-}
-
-async fn sidecar_total_count(pool: &PgPool) -> i64 {
-    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM durable_command_states")
-        .fetch_one(pool)
-        .await
-        .expect("count durable_command_states")
 }
 
 async fn wait_sidecar_state(pool: &PgPool, request_id: &str, expected: &str) -> SidecarRow {
@@ -1259,172 +1160,6 @@ pub async fn sigterm_stops_accept_settles_in_flight_and_replays_on_restart() {
         .sigterm_and_expect_clean(Duration::from_secs(20))
         .await;
     drop(connector2);
-    pool.close().await;
-    test.cleanup().await;
-}
-
-/// Scenario 4: Rust produces `outcome_unknown` and stops; Go takes over the same
-/// database (ent migration preserves sidecar + ledger), replays `outcome_unknown`
-/// with 502 and zero frames; Go records a new terminal, then Rust returns and
-/// replays both outcomes without executing transport.
-pub async fn rust_unknown_go_takeover_then_back_to_rust_replays_terminals() {
-    let Some(fixture) = go_rust_fixture().await else {
-        return;
-    };
-    let GoRustFixture {
-        test,
-        pool,
-        rust_binary,
-        go_binary,
-        database_url,
-    } = fixture;
-    let http = http_client(Duration::from_secs(30));
-
-    // Phase 1: Rust genuinely produces outcome_unknown from an interrupted prompt.
-    let mut rust1 = ServerChild::start_rust(&database_url, &rust_binary).await;
-    let access = login_mobile(&http, &rust1.url).await;
-    let mut conn1 = connect_connector(&rust1.url).await;
-    wait_device_online(&http, &rust1.url).await;
-
-    let unknown_req = "req-rust-ou-for-go-takeover";
-    let unknown_body = prompt_body(unknown_req);
-    let pending_http = spawn_prompt(&http, &rust1.url, &access, &unknown_body);
-    let command1 = next_prompt_command(&mut conn1, Duration::from_secs(5)).await;
-    assert_eq!(command1["method"], "session.prompt");
-    assert_eq!(
-        command1["requestId"].as_str().expect("wire request id"),
-        expected_wire_id(unknown_req)
-    );
-    wait_sidecar_state(&pool, unknown_req, "submitted").await;
-    assert!(idem_row(&pool, unknown_req).await.is_none());
-
-    rust1.sigkill_and_wait().await;
-    settle_prompt_task(pending_http, Duration::from_secs(5)).await;
-    drop(conn1);
-
-    let mut rust2 = ServerChild::start_rust(&database_url, &rust_binary).await;
-    let mut conn2 = connect_connector(&rust2.url).await;
-    wait_device_online(&http, &rust2.url).await;
-    assert_outcome_unknown_replay(&http, &rust2.url, &access, &unknown_body, &mut conn2).await;
-    drop(conn2);
-    rust2
-        .sigterm_and_expect_clean(Duration::from_secs(20))
-        .await;
-
-    // Rust produced and persisted outcome_unknown, then stopped before Go starts.
-    assert_eq!(
-        sidecar_state(&pool, unknown_req).await.as_deref(),
-        Some("outcome_unknown")
-    );
-    let sidecar_before_go = sidecar_row(&pool, unknown_req)
-        .await
-        .expect("outcome_unknown sidecar row before Go");
-    let sidecar_count_before_go = sidecar_total_count(&pool).await;
-
-    // Phase 2: Go binary takes over the same database and runs ent migration.
-    let mut go = ServerChild::start_go(&database_url, &go_binary).await;
-
-    let sidecar_table_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT to_regclass('public.durable_command_states') IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("check sidecar table exists after Go ent migration");
-    assert!(
-        sidecar_table_exists,
-        "Go ent migration must not drop durable_command_states"
-    );
-    assert_eq!(
-        sidecar_total_count(&pool).await,
-        sidecar_count_before_go,
-        "Go ent migration must not delete sidecar rows"
-    );
-    let sidecar_after_go = sidecar_row(&pool, unknown_req)
-        .await
-        .expect("sidecar row still present after Go migration");
-    assert_eq!(
-        sidecar_after_go, sidecar_before_go,
-        "Go ent migration must not alter sidecar row content"
-    );
-    let ledger_versions = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM _sqlx_migrations WHERE version IN (202612210001, 202612270002)",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("count sqlx migration ledger rows after Go migration");
-    assert_eq!(
-        ledger_versions, 2,
-        "Go ent migration must preserve sqlx ledger"
-    );
-
-    let mut go_conn = connect_connector(&go.url).await;
-    wait_device_online(&http, &go.url).await;
-    assert_outcome_unknown_replay(&http, &go.url, &access, &unknown_body, &mut go_conn).await;
-    assert_eq!(idem_count(&pool, unknown_req).await, 1);
-
-    // Phase 3: Go records a brand-new terminal outcome through real transport.
-    let go_req = "req-go-new-terminal-for-rust";
-    let go_body = prompt_body(go_req);
-    let go_http = spawn_prompt(&http, &go.url, &access, &go_body);
-    let go_command = next_prompt_command(&mut go_conn, Duration::from_secs(5)).await;
-    respond_prompt_accepted(&mut go_conn, &go_command, Some("go-new-terminal"))
-        .await
-        .expect("respond to Go session.prompt command");
-
-    let go_response = go_http
-        .await
-        .expect("Go prompt task join")
-        .expect("Go prompt HTTP response");
-    assert_eq!(go_response.status(), reqwest::StatusCode::OK);
-    let go_response_json: Value = go_response.json().await.expect("Go prompt result JSON");
-    let expected_go_result = json!({
-        "requestId": go_req,
-        "status": "accepted",
-        "origin": "go-new-terminal",
-    });
-    assert_eq!(go_response_json, expected_go_result);
-    expect_no_frames(&mut go_conn, Duration::from_millis(200)).await;
-
-    let go_idem = idem_row(&pool, go_req)
-        .await
-        .expect("Go must persist new terminal outcome in idempotency_records");
-    assert!(go_idem.error_code.is_none());
-    let go_stored_result: Value =
-        serde_json::from_slice(go_idem.result.as_deref().expect("Go terminal result bytes"))
-            .expect("Go result JSON");
-    assert_eq!(go_stored_result, expected_go_result);
-
-    drop(go_conn);
-    go.sigterm_and_expect_clean(GO_SIGTERM_BUDGET).await;
-
-    // Phase 4: Rust takes over the same database again (run_migrations=false uses
-    // verify_ready, proving Go ent migration kept schema + ledger intact).
-    let mut rust3 = ServerChild::start_rust(&database_url, &rust_binary).await;
-    let mut conn3 = connect_connector(&rust3.url).await;
-    wait_device_online(&http, &rust3.url).await;
-    expect_no_frames(&mut conn3, Duration::from_millis(200)).await;
-
-    let replay_go_terminal = send_prompt(&http, &rust3.url, &access, &go_body).await;
-    assert_eq!(replay_go_terminal.status(), reqwest::StatusCode::OK);
-    let replay_go_json: Value = replay_go_terminal
-        .json()
-        .await
-        .expect("Rust replay of Go terminal JSON");
-    assert_eq!(replay_go_json, expected_go_result);
-    expect_no_frames(&mut conn3, Duration::from_millis(300)).await;
-
-    assert_outcome_unknown_replay(&http, &rust3.url, &access, &unknown_body, &mut conn3).await;
-    assert_eq!(idem_count(&pool, unknown_req).await, 1);
-    assert_eq!(idem_count(&pool, go_req).await, 1);
-    assert_eq!(
-        sidecar_row(&pool, unknown_req).await,
-        Some(sidecar_before_go)
-    );
-
-    rust3
-        .sigterm_and_expect_clean(Duration::from_secs(20))
-        .await;
-    drop(conn3);
     pool.close().await;
     test.cleanup().await;
 }

@@ -20,17 +20,17 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存；CLI dry-run 还�
 - `main`、`develop`、`v0.4` 分支推送。
 - 手动 `workflow_dispatch`；此时变更检测直接输出 `full=true`，运行全部组件检查和 actionlint。
 
-工作流使用 Node.js 24、Rust 1.100.1 和 PostgreSQL 18；`Workflow Lint` 仅为安装 `actionlint` 使用 Go 1.26，不构建或测试 Go Server。`Rust Server + PostgreSQL 18` 与 `Rust Cross-component E2E` 两个 job 都在 job `env` 中显式设置 `DSH_CONNECT_REQUIRE_PG=1`，Rust PG 集成测试在 `DSH_CONNECT_TEST_DATABASE_URL` 缺失或为空时失败而不是跳过。
+工作流使用 Node.js 24、Rust 1.100.1 和 PostgreSQL 18；`Workflow Lint` 下载固定版本 `actionlint` v1.7.7 官方发布包并校验 SHA256 后检查 `.github/workflows/*.yml` 语法，不安装额外语言运行时。`Rust Server + PostgreSQL 18` 与 `Rust Cross-component E2E` 两个 job 都在 job `env` 中显式设置 `DSH_CONNECT_REQUIRE_PG: '1'`；其中 `server_rs` 同时设置 `DSH_CONNECT_TEST_DATABASE_URL`，Rust PG 集成测试在该 URL 缺失或为空时失败而不是跳过。
 
 下表与 `.github/workflows/ci.yml` 的真实 job 一一对应（括号内为 job id），job 内部的步骤或测试文件不另列为独立 job：
 
 | Job（job id） | 内容 | 变更触发范围（命中 `full` 时全部运行） |
 |---|---|---|
 | Changes (`changes`) | 完整 git 检出后用 `dorny/paths-filter` 计算组件输出；`workflow_dispatch` 直接置 `full=true` | 始终运行 |
-| Workflow Lint (`workflow_lint`) | 安装固定版本 `actionlint@v1.7.7` 检查 `.github/workflows/*.yml` | `full`（`Makefile`、`.github/workflows/**`、`.github/dependabot.yml`、`scripts/ci/**` 或手动触发） |
+| Workflow Lint (`workflow_lint`) | 下载 `actionlint` v1.7.7 发布 tar.gz 与 checksums 文件，`sha256sum --check --ignore-missing` 校验后安装并运行 `/home/runner/bin/actionlint .github/workflows/*.yml` | `full`（`Makefile`、`.github/workflows/**`、`.github/dependabot.yml`、`scripts/ci/**` 或手动触发） |
 | Connector (`connector`) | 严格 TypeScript typecheck、构建（含 `strip-client-export.mjs`）、Node 测试、`npm pack --dry-run` | `connector/dsh-plugin/**`、`protocol/**` |
 | Rust Server + PostgreSQL 18 (`server_rs`) | `make check-server-rs`（rustfmt、Clippy `-D warnings`、PG-only 检查、`cargo test --workspace --locked`，其中包含连接 PostgreSQL 18 的 migration、Store、认证、prompt、Mobile/事件 WS 以及 Admin Owner 幂等、登录/session、approval policy、审计等集成测试） | `server-rs/**`、`protocol/**`、根 `Dockerfile`、根 `.dockerignore` |
-| Rust Cross-component E2E (`e2e`) | 安装固定 Rust 工具链并只构建 Rust Server，随后运行 `Run Rust cross-component E2E (active surface)`：使用已编译的 Rust Server 二进制 + PostgreSQL 18 + Connector + 可控 Host 跑现役跨组件 E2E（显式跳过 TODO 排除的退役 Expert 段，口径见下文专节） | `server-rs/**`、`connector/dsh-plugin/**`、`protocol/**`、根 `Dockerfile`、根 `.dockerignore` |
+| Rust Cross-component E2E (`e2e`) | 安装固定 Rust 工具链并构建 Rust Server，随后运行 `Run Rust cross-component E2E (active surface)`：使用已编译的 Rust Server 二进制 + 独立 PostgreSQL 18 库 + Connector + 可控 Host 跑现役跨组件 E2E（覆盖口径见下文专节） | `server-rs/**`、`connector/dsh-plugin/**`、`protocol/**`、根 `Dockerfile`、根 `.dockerignore` |
 | Admin (`admin`) | 类型检查、组件测试、生产构建、Chromium Playwright；失败时上传报告 artifact | `apps/admin/**`、`protocol/**` |
 | Mobile JS (`mobile`) | ESLint、TypeScript、单元测试、iOS/Android JS bundle 导出 | `apps/mobile/**`、`apps/mobile-shared/**`、`protocol/**` |
 | HarmonyOS Static Checks (`harmony`) | ESLint、TypeScript、单元测试 | `apps/mobile-harmony/**`、`apps/mobile-shared/**`、`protocol/**` |
@@ -39,26 +39,20 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存；CLI dry-run 还�
 
 `apps/mobile-shared/` 同时触发主线 Mobile 和 HarmonyOS。根 `Dockerfile` 与 `.dockerignore` 同时命中 `server_rs`、`e2e` 和 `docker` 过滤，因此 Rust 镜像或构建上下文配置变化不会漏跑 Rust workspace、跨组件 E2E 和镜像冒烟。Rust Admin 等 PG 集成测试包含在 `server_rs` 的 workspace 测试中。
 
-**Go Server CI 已移除**：GitHub Actions 不再运行 Go Server 的格式化、构建、单元/集成测试、ent 一致性检查、SQLite E2E、Go/Rust 差分、Go 回滚或双 Server CLI E2E；`server/**` 也不再触发组件检查。Go 仅用于安装工作流 lint 工具 `actionlint`。
-
 ### Cross-component E2E：Rust 现役面步骤（`Run Rust cross-component E2E (active surface)`）
 
-该步骤在 `Rust Cross-component E2E` (`e2e`) job 内执行，**直接复用前置 `Build Rust Server` 已构建的 `${{ runner.temp }}/rust-target/debug/dsh-connect-server`**（通过 `DSH_CONNECT_E2E_SERVER_BINARY` 指定），通过 `npm --prefix connector/dsh-plugin run test:e2e` 运行 `connector/dsh-plugin/test/server-e2e.ts`。
+该步骤在 `Rust Cross-component E2E` (`e2e`) job 内执行，通过 `npm --prefix connector/dsh-plugin run test:e2e` 运行 `connector/dsh-plugin/test/server-e2e.ts`。脚本只支持 **Rust Server（TOML 启动）+ PostgreSQL**，没有数据库方言或配置模式切换开关。
 
-- **数据库与启动模式**：job `env` 已设 `DSH_CONNECT_REQUIRE_PG: '1'`；步骤自身显式设置 `DSH_CONNECT_TEST_DATABASE_DIALECT=postgres`、`DSH_CONNECT_E2E_SERVER_TOML=1`、`DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1`，并在同一 PostgreSQL 18 service 容器上先用 `psql` 新建独立空库 `dsh_connect_e2e_rust`，由 Rust Server 在 TOML `api_enabled = true`、`run_migrations = true` 下从空库执行 migration 启动。脚本自动清理临时 Server、Connector 与状态目录。
-- **`DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1` 边界**：
-  - 仅接受字面量 `'1'`（其他非空值直接报错退出），且仅允许与 `DSH_CONNECT_E2E_SERVER_TOML=1` 同用（TOML 模式本身要求预编译二进制、`DSH_CONNECT_TEST_DATABASE_DIALECT=postgres` 与 `postgres://` URL）；不满足条件在启动 Server 前 fail-closed。
-  - 只跳过 `server-rs/TODO.md`「用户明确排除的 5 个退役 Expert 接口」中本脚本实际覆盖的 **2 个 Mobile 退役接口墓碑断言**（Go 保留返回 `method_not_supported` 的墓碑路由，Rust 按边界既不注册业务路由也不注册墓碑路由）：
-    1. `GET /v1/mobile/devices/{deviceId}/experts`
-    2. `POST /v1/mobile/sessions/{sessionId}/expert/prompt`
-  - 跳过时脚本启动即打印跳过名单，JSON 汇总写入 `skippedRetiredExpert` 数组并移除对应 `coverage` 项；未开启开关时 `skippedRetiredExpert` 为空数组且完整执行原断言。其余 3 个 Admin 退役写接口（`approve`/`reject`/`withdraw`）本就不在 `server-e2e.ts` 内，不由本步骤声称覆盖。
-  - **其余断言一律不动**：包括现役 Generated Expert 目录、精确 revision prompt、重放与 `expert_changed` 拒绝，以及 transcript Expert 展示投影等照常执行。
-- **Mobile 事件流就绪屏障**：原脚本 `mobileEvents.open()` 只等 WebSocket HTTP 101 升级完成，随后立即发 `GET /model` 与 `POST /model`。Rust 在升级后于 `run_stream` 内重新做 Mobile token 鉴权与 `allow_read` PG 校验再发 `session.follow`，Host follow 在 `open()` 后约 9ms 才建立；未等就绪时 `model.select` 常在 Host follow 建立前完成，`model/selection` 事件被 Host fixture 丢弃（本地实测 10 次中 7 次非退役超时）。现与脚本 Bootstrap `/v1/events/ws` 等待 `session.snapshot` 的做法一致，在 `mobileEvents.open()` 后增加 `await mobileEvents.waitFor((message) => message.type === 'follow.result')` 就绪屏障（不修改、不放宽任何断言；Go 与 Rust 都在 Connector 完成 `session.follow` 后才下发 `follow.result`）。
-- **本地实测与边界（诚实口径）**：本地隔离原生 PostgreSQL **18.3**（macOS x86_64）+ `server-rs/target/debug/dsh-connect-server` + 可控 Host 实测：开启开关连续 **10/10 通过**；未加就绪屏障前为 3/10 通过（7 次均超时于 `model/selection` WS 断言）；Go 预编译二进制默认路径（不开关）PostgreSQL 与 SQLite 均通过；Connector `npm test` 442 项单测与 `typecheck` 通过。GitHub `ubuntu-24.04` runner 上的真实 `e2e` job 尚未在 GitHub Actions 实际运行，首次云端结果以后续 CI 为准。可控 Host E2E 不等于真实 DSH 安装/启停/升级/卸载/真实 Agent 验收，也不代表 Rust 已获生产替换资格。
+- **二进制选择与构建**：脚本读取 `DSH_CONNECT_E2E_SERVER_BINARY`；CI 步骤通过它传入前置 `Build Rust Server` 步骤产物 `${{ runner.temp }}/rust-target/debug/dsh-connect-server`（`cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-server`，`CARGO_TARGET_DIR` 为 `${{ runner.temp }}/rust-target`），设置后脚本不再自行编译。未设置该变量时（如本地直接运行），脚本在 `server-rs/` 执行 `cargo build --locked -p dsh-connect-server` 并使用 `server-rs/target/debug/dsh-connect-server`（Windows 为 `.exe`）。
+- **数据库与 TOML 启动**：脚本只读取 E2E 专用变量 `DSH_CONNECT_E2E_DATABASE_URL`（必须是 `postgres://` 或 `postgresql://` URL，否则启动前报错），不读取环境里的开发库地址，避免误连开发者数据库。CI 步骤显式设为 `postgres://dsh:dsh@127.0.0.1:5432/dsh_connect_e2e_rust?sslmode=disable`，并先用 `PGPASSWORD=dsh psql ... -c "CREATE DATABASE dsh_connect_e2e_rust"` 在 service 容器上建独立空库。脚本在临时目录生成 `server.toml`（`api_enabled = true`、`run_migrations = true`、`attachments_mode = "readwrite"`、独立附件目录、回环随机端口与测试 Owner 引导凭据），以 `--config <temp>/server.toml` 启动二进制从空库执行 migration。
+- **本地无环境变量运行**：本地不带 `DSH_CONNECT_E2E_DATABASE_URL` 直接执行 `npm --prefix connector/dsh-plugin run test:e2e`（或 `make test-e2e`）时，脚本自动通过 Docker 启动一次性 PostgreSQL 18 容器（默认镜像 `docker.m.daocloud.io/library/postgres:18`，可用 `DSH_CONNECT_TEST_PG_IMAGE` 覆盖、`DSH_CONNECT_E2E_PG_PORT` 指定宿主端口），等待 `pg_isready`（上限 60 秒）后使用，并在结束时 `docker rm -f` 清理；也可显式设置 `DSH_CONNECT_E2E_DATABASE_URL` 复用已有 PostgreSQL 实例，脚本只删除本次测试创建的设备记录，不执行清库。
+- **覆盖口径与退役接口边界**：最终 JSON 汇总字段为 `ok: true`、`coverage` 字符串数组与 `host: "controlled Host simulation; real DSH smoke test remains separate"`，不输出跳过名单字段。覆盖项包括配对与日志不泄露配对码、会话 CRUD/`prompt`/`follow`/`unfollow`/`cancel`、持久事件与 `assistant.stream`、Host unfollow、幂等回放/冲突、preset 与模型目录/选择事件、**现役 Generated Expert 目录 + 精确 revision prompt + 重放与 `expert_changed` 拒绝 + transcript Expert 展示投影**、设备重连、用户策略∩桌面 grant、共享审批一次性结果、附件上传/下载/预览/仅附件 prompt、个人配对与 ownership/visibility/actor 幂等隔离、feedback 与离线快速失败等现役面。已退役的旧 Expert 目录/专用发送/审核写接口不在 `coverage` 中断言覆盖（`server-rs` 对退役子集既不注册业务路由也不注册墓碑路由），本步骤也不宣称覆盖它们。
+- **Mobile 事件流就绪屏障**：脚本在 `mobileEvents.open()`（WebSocket HTTP 101 升级完成）之后固定执行 `await mobileEvents.waitFor((message) => message.type === 'follow.result')` 再发后续模型请求。因为 Server 在升级后还要重新校验 Mobile token 与 PG 授权并建立 Host `session.follow`（完成后才下发 `follow.result`），该屏障避免 `model.select` 在 Host follow 建立前完成而丢失 `model/selection` 事件；屏障只同步就绪时序，不放宽任何断言。
+- **资源清理与验证边界**：`finally` 中脚本停止 Connector runtime、先对 Server 发 SIGTERM（最多等待 3 秒后按需 SIGKILL）、删除本次创建的桌面设备记录（防止复用库积累脏设备）、移除自建的临时 PostgreSQL 容器并删除 `mktemp` 状态目录。本次仅做文档与代码/`ci.yml` 对齐，**未实际运行该 E2E**，也不沿用早期脚本形态下的本地测试次数作为当前证据；GitHub Actions 云端结果以最新 CI 实际运行记录为准。可控 Host E2E 不等于真实 DSH 安装/启停/升级/卸载/真实模型 Agent 执行验收。
 
 ### Docker Smoke：真实 Compose 栈冒烟（`scripts/ci/compose-smoke.sh`）
 
-Compose 冒烟步骤为 `Smoke test the Compose stack and graceful shutdown`，在独立 `preview-worker` LibreOffice 冒烟之后执行 `bash scripts/ci/compose-smoke.sh`（`PLATFORM` / `BUILDPLATFORM` 均为 `linux/amd64`）。它只验证现有 Rust/Admin 镜像与 Compose 配置，不构建或运行 Go Server，所有 GitHub Action 仍固定完整 commit SHA。
+Compose 冒烟步骤为 `Smoke test the Compose stack and graceful shutdown`，在独立 `preview-worker` LibreOffice 冒烟之后执行 `bash scripts/ci/compose-smoke.sh`（`PLATFORM` / `BUILDPLATFORM` 均为 `linux/amd64`）。它只验证现有 Rust Server、Rust `preview-worker` 与 Admin 镜像及 Compose 配置，所有 GitHub Action 仍固定完整 commit SHA。
 
 1. **mktemp 隔离与测试秘密（不读仓库 `.env` / `config.toml`）**：
    - 脚本以 `umask 077` 起步，用 `mktemp -d` 创建本次专属目录 `$WORK`（权限改为 `0711`，属主可写可读、其他用户只能穿越不能列目录），把仓库的 `docker-compose.server-rs.yml` 与 `server-rs/config.example.toml` 复制进 `$WORK`，从不读取仓库根的 `.env` 或 `server-rs/config.toml`（Docker build context 的 `.dockerignore` 也本就排除这两者）。
@@ -76,7 +70,7 @@ Compose 冒烟步骤为 `Smoke test the Compose stack and graceful shutdown`，�
    - 轮询 `server-rs`、`preview-worker`、`admin` 三个容器直到 Docker `HEALTHCHECK` 全部 `healthy`（默认超时 `HEALTH_TIMEOUT_SECONDS=150` 秒；出现 `unhealthy` 或容器退出立即打印日志失败退出）；再检查宿主机回环端口上 Server 与 Admin 的 `/healthz` 均为 200 且 body 为 `{"status":"ok"}`。
    - Admin 静态与反代：Admin `/` 和深链 `/login` 均返回含 `<div id="root">` 的 SPA 页面；未认证 `GET /v1/admin/users` 在 Server 直连和 Admin Nginx 反代下均为 401；错误密码 `POST /v1/admin/auth/login` 在直连和反代下均为 401。
    - 登录与 Bearer 会话：Server 直连 Owner 登录返回 200，提取 token 后 `GET /v1/admin/auth/me` 返回 200 且 `email` 匹配；经 Admin 反代 Owner 登录返回 200 拿到 token，携带它经反代访问 `/v1/admin/auth/me`（200 且 email 匹配）与 `/v1/admin/users`（200 且 `users` 含 Owner）成功；经 Admin 反代 `POST /v1/admin/auth/logout` 返回 204，随后原 token 访问 `/me` 返回 401（证明反代透传与 Server 吊销均真实生效）。
-   - Worker 健康、网络隔离与 token 对齐：容器内 `/healthz` 返回 `ok`，从 `server-rs` 跨 `preview-internal` 访问 `http://preview-worker:8788/healthz` 返回 `ok`；断言 `preview-worker` 只挂载一个以 `_preview-internal` 结尾的网络且该 Docker network `Internal=true`；再从 `server-rs` 容器对 `http://preview-worker:8788/convert` 做 `/convert` Bearer 差分探测——无 token 返回 `401`、错误 token 返回 `401`，而匹配 token + 合法扩展名 `doc` + busybox `wget --post-data` 默认的 form Content-Type 返回 `415`（根据 Worker handler 顺序，`doc` 不会触发 `preview_unsupported` 415，因此该 415 必然是已通过 Bearer 鉴权和扩展名校验后的 `octet_stream_required`）。这证明跨容器网络与 `preview_worker_token` / `DSH_CONNECT_PREVIEW_WORKER_TOKEN` 一致；真实 LibreOffice DOC→PDF 转换仍由前置独立 Worker 冒烟步骤负责，避免在 Compose 里重复转换成本。
+   - Worker 健康、网络隔离与 token 对齐：容器内 `/healthz` 返回 `ok`，从 `server-rs` 跨 `preview-internal` 访问 `http://preview-worker:8788/healthz` 返回 `ok`；断言 `preview-worker` 只挂载一个以 `_preview-internal` 结尾的网络且该 Docker network `Internal=true`；再从 `server-rs` 容器对 `http://preview-worker:8788/convert` 做 `/convert` Bearer 对比探测——无 token 返回 `401`、错误 token 返回 `401`，而匹配 token + 合法扩展名 `doc` + busybox `wget --post-data` 默认的 form Content-Type 返回 `415`（根据 Worker handler 顺序，`doc` 不会触发 `preview_unsupported` 415，因此该 415 必然是已通过 Bearer 鉴权和扩展名校验后的 `octet_stream_required`）。这证明跨容器网络与 `preview_worker_token` / `DSH_CONNECT_PREVIEW_WORKER_TOKEN` 一致；真实 LibreOffice DOC→PDF 转换仍由前置独立 Worker 冒烟步骤负责，避免在 Compose 里重复转换成本。
 
 4. **优雅停机断言（`docker compose stop` / `down`）**：
    - 先单独对 Server 计时执行 `docker compose stop server-rs`（不传 `-t`，使用 Compose 文件的 `stop_grace_period: 60s`），随后检查：容器 `Running=false`、`ExitCode` 明确 `!= 137`（未被 SIGKILL）且 `== 0`（干净退出）、`OOMKilled=false`、墙钟停机耗时严格小于 `SERVER_STOP_BUDGET_SECONDS`（默认 **45s**，对应 Rust Server `SHUTDOWN_BUDGET=45s`，在 60s grace 预算内留 15s 余量），并且 `docker logs` 含 `"shutdown signal received; stopping admission"` 优雅停机日志。
@@ -99,7 +93,7 @@ Compose 冒烟步骤为 `Smoke test the Compose stack and graceful shutdown`，�
 
 ## 3. Rust Server + Worker 镜像发布
 
-根 Dockerfile 的主 Server 镜像与独立 `preview-worker` 镜像均使用 Rust 构建，不包含 Go Server 工具链或发布物。CI 与发布流水线均不构建、测试或发布 Go Server，也不执行 Go 回滚。Admin 不内嵌于 Server 镜像，继续使用独立 Nginx 容器；Rust Server 的完整业务兼容与生产替换资格仍以专项验收为准。
+根 `Dockerfile` 的主 Server 镜像与独立 `preview-worker` 镜像均使用 Rust 构建（二进制分别来自 `dsh-connect-server` 与 `dsh-connect-preview-worker`），CI 与发布流水线也只构建、测试和发布这组 Rust 镜像。Admin 不内嵌于 Server 镜像，继续使用独立 Nginx 容器；发布前仍需完成专项功能与真实环境验收。
 
 工作流：`.github/workflows/release-server.yml`。
 

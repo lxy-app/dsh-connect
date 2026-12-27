@@ -635,7 +635,7 @@ async fn legacy_idempotency_rows_and_old_schema_without_sidecar_are_safe() {
         return;
     };
 
-    // 1) Migrated schema with pre-existing Go/ent idempotency_records rows and no
+    // 1) Migrated schema with pre-existing idempotency_records rows and no
     // sidecar rows: pure terminal replay/conflict short-circuits before sidecar.
     let test = TestDatabase::create(&base).await;
     let database = migrated_database(&test).await;

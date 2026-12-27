@@ -2,7 +2,7 @@
 
 - 文档状态：当前实现说明
 - 日期：2026-12-20
-- 范围：Go Server、Web Admin、iOS/Android Mobile、HarmonyOS Mobile
+- 范围：Rust Server（`server-rs`）、Web Admin、iOS/Android Mobile、HarmonyOS Mobile
 - 边界：邀请制账号激活；不是公开无邀请注册，也不改变桌面配对和访问授权协议
 
 ## 1. 已实现范围与角色
@@ -59,32 +59,32 @@ POST /v1/invitations/validate
 
 ## 4. 邮件配置与默认关闭行为
 
-`DSH_CONNECT_INVITATION_EMAIL_MODE` 默认是 `disabled`。此模式下：
+TOML 配置 `invitation_email_mode` 默认是 `"disabled"`（`AppConfig` 只读取 `--config` 指定的 TOML 文件，不用环境变量覆盖 Server 业务配置；示例见 [config.example.toml](../server-rs/config.example.toml)）。此模式下：
 
 - 创建、列表、作废邀请和公开 `validate` 正常工作。
 - `POST /v1/invitations/email-verifications` 返回可重试的 `invitation_email_unavailable`。
 - 无法取得有效 activation token，因此不能完成公开激活。
 - Server 不把验证码写入响应或日志，也不提供跳过邮箱验证的公开回退。
 
-启用真实激活流程时设置 `DSH_CONNECT_INVITATION_EMAIL_MODE=smtp`，并配置以下环境变量：
+启用真实激活流程时在 TOML 中设置 `invitation_email_mode = "smtp"`，并按需配置以下键（完整校验逻辑见 [config.rs](../server-rs/crates/infrastructure/src/config.rs)）：
 
-| 环境变量 | 默认值 | 说明 |
+| TOML 键 | 默认值 | 说明 |
 |---|---|---|
-| `DSH_CONNECT_INVITATION_EMAIL_MODE` | `disabled` | `disabled` 或 `smtp` |
-| `DSH_CONNECT_INVITATION_CODE_TTL` | `15m` | 邮箱验证码有效期，正 Go duration |
-| `DSH_CONNECT_INVITATION_ACTIVATION_TTL` | `15m` | 邮箱确认后 activation token 有效期，正 Go duration |
-| `DSH_CONNECT_INVITATION_SMTP_ADDR` | 空 | SMTP `host:port`，`smtp` 模式必填 |
-| `DSH_CONNECT_INVITATION_SMTP_TLS` | `starttls` | TLS 模式：`starttls`、`implicit`、`off` |
-| `DSH_CONNECT_INVITATION_SMTP_USERNAME` | 空 | SMTP 用户名；与密码必须同时设置或同时留空 |
-| `DSH_CONNECT_INVITATION_SMTP_PASSWORD` | 空 | SMTP 密码；仅放在本地秘密配置中 |
-| `DSH_CONNECT_INVITATION_SMTP_FROM` | 空 | 发件邮箱，`smtp` 模式必填 |
-| `DSH_CONNECT_INVITATION_SMTP_TIMEOUT` | `15s` | SMTP 连接和读写超时，正 Go duration |
+| `invitation_email_mode` | `"disabled"` | `"disabled"` 或 `"smtp"` |
+| `invitation_code_ttl_seconds` | `900` | 邮箱验证码有效期（秒），正整数（`> 0`） |
+| `invitation_activation_ttl_seconds` | `900` | 邮箱确认后 activation token 有效期（秒），正整数（`> 0`） |
+| `invitation_smtp_address` | 空字符串 | SMTP `host:port`，`smtp` 模式必填 |
+| `invitation_smtp_tls` | `"starttls"` | TLS 模式：`"starttls"`、`"implicit"`、`"off"` |
+| `invitation_smtp_username` | 空字符串 | SMTP 用户名；与密码必须同时设置或同时留空 |
+| `invitation_smtp_password` | 空字符串 | SMTP 密码；只写入权限受限的本地 `config.toml`，不要提交秘密 |
+| `invitation_smtp_from` | 空字符串 | 发件邮箱，`smtp` 模式必填 |
+| `invitation_smtp_timeout_ms` | `15000` | SMTP 连接和读写超时（毫秒），正整数（`> 0`） |
 
 TLS 模式语义：
 
 - `starttls`：先连接 SMTP，再强制升级 STARTTLS；服务端不支持时发送失败。
 - `implicit`：从 TCP 连接建立时使用 TLS。
-- `off`：明文 SMTP，只用于明确受控的可信环境，不用于跨不可信网络。
+- `off`：不启用 TLS 的明文 SMTP，只用于明确受控的可信环境；配置了用户名/密码时，Rust 端仅允许发往 `localhost`、`127.0.0.1` 或 `::1`，对非本机地址会在发送认证前失败关闭。
 
 `starttls` 和 `implicit` 最低使用 TLS 1.2。地址或发件人非法、用户名/密码未成对配置等无效 SMTP 配置会导致 Server 启动失败；实际投递失败时公开接口返回 `invitation_email_failed`，不会伪报验证码已发送。
 

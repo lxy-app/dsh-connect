@@ -2,7 +2,7 @@
 
 - 状态：**本机专家创建/编辑及逐条调用的弹窗与短引用源码已在用户确认后重载当前链接 Profile；Connector 339 项测试通过，当前 `conversation.input.left` 的 `dsh-connect-generated-expert-picker` Slot 为 active。用户刷新后手动确认：点「＋ 专家」打开搜索弹窗、选中后显示短标识、原纯文本保留；随后在新测试会话按 DSH 原生 Send/Enter 发送一条不含敏感信息且要求不调用工具的消息，反馈“正常生效”，本次会话收到精确 `dshc-expert-ai-application-product-manager-2b32da27748a` Skill 指令注入，模型按该角色一句话回答。** 这是单条实际调用证据，不覆盖插件缺席、撤回竞态或长文本/附件；Skill/MCP 依赖、持续会话切换、跨设备发布仍不在此范围。
 - 状态补充（2026-12-12，Issue #116 附件切片）：**带附件/截图选择专家的源码已完成并通过 Connector 全套测试，但尚未重载当前 Profile，也未在真实浏览器用真实 PNG 与文件完成交互和持久消息验收；下述发送、留稿与守卫行为以 DSH `0.2.2-rc.5` 源码语义核对和合成器模型测试为依据，不等同于真实 DSH 验收。**
-- 状态补充（2026-12-19，移动端按消息选择本机专家）：协议/Server/Connector 与双端移动 App 代码已接入；Connector 412 项测试、SQLite/PostgreSQL Server 集成 E2E、Server 测试（SQLite 全量、PostgreSQL 协议与服务包）、主线 Mobile 270 项测试及 bundle 导出、鸿蒙壳 174 项应用测试与 14 项脚本测试及静态检查通过。**尚未进行真实手机、真实 DSH Host 与真实模型的本机交互验收；E2E 的 Host 仿真不等同于真实安装、插件完全缺席或模型执行验证。**
+- 状态补充（2026-12-19，移动端按消息选择本机专家）：协议/Server/Connector 与双端移动 App 代码已接入；当时非 Server 验证中，Connector 412 项测试、主线 Mobile 270 项测试及 bundle 导出、鸿蒙壳 174 项应用测试与 14 项脚本测试及静态检查通过（旧 Server 测试记录已删除，现行 Server 验证需运行 `make check-server-rs`，此处不回填）。**尚未进行真实手机、真实 DSH Host 与真实模型的本机交互验收；E2E 的 Host 仿真不等同于真实安装、插件完全缺席或模型执行验证。**
 - 参考：[experts-management 固定提交](https://github.com/weibaohui/experts-management/tree/5c76bf3c3cf0481ad393da121a84d0d0165604d9)；其中用户输入自然语言、独立 Agent 生成 JSON+角色 MD、预览编辑后明确创建的两阶段流程可借鉴。插件对专家的会话调用通过 Skill 和字面 slash；后续逐条使用切片只借用此**单条调用语义**，不复刻其可变文件名、技能依赖或持久会话身份。
 
 ## 当前首个切片

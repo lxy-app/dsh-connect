@@ -1111,7 +1111,7 @@ async fn delete_user_cleans_dependents_in_fk_safe_order_and_returns_owned_device
     .await
     .expect("seed pairing codes");
 
-    // Enforce foreign keys that ent/baseline leaves implicit so PostgreSQL itself rejects
+    // Enforce foreign keys that the baseline schema leaves implicit so PostgreSQL itself rejects
     // any wrong delete order or orphaned child reference.
     for ddl in [
         "ALTER TABLE admin_sessions ADD CONSTRAINT fk_test_as_user FOREIGN KEY (user_id) REFERENCES users(id)",

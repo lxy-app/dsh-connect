@@ -978,7 +978,7 @@ async fn historical_expert_releases_are_read_only_and_schema_compatible() {
         ]
     );
 
-    // Exact immutable manifestJson and Go ExpertRelease field projection.
+    // Exact immutable manifestJson and v1 ExpertRelease field projection.
     let sub_item = items.last().expect("oldest item");
     assert_eq!(sub_item["manifestJson"], json!(RAW_MANIFEST_SUBMITTED));
     assert_eq!(

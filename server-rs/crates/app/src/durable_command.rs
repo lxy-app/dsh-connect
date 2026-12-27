@@ -59,7 +59,7 @@ pub struct CommandRequest {
 #[async_trait]
 pub trait CommandAuthorization: Send + Sync {
     /// Runs after any durable replay lookup and before transport selection.
-    /// Failures are persisted as the first terminal outcome, just like Go.
+    /// Failures are persisted as the first terminal outcome.
     async fn authorize(&self) -> Result<(), StoredCommandError>;
 }
 
@@ -391,7 +391,7 @@ impl Inner {
 
     async fn run_request(&self, request: &CommandRequest) -> Arc<CommandResult> {
         // Terminal outcomes always live in `idempotency_records` and replay first,
-        // including legacy Go rows that have no sidecar entry.
+        // including pre-sidecar rows that have no sidecar entry.
         match self.store.find(&request.key).await {
             Ok(Some(record)) => return stored_record_result(&record, &request.identity),
             Err(_) => {

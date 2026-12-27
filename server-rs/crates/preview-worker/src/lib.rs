@@ -1,6 +1,6 @@
 //! Isolated Office-to-PDF conversion Worker.
 //!
-//! The public HTTP surface and environment configuration match the Go Worker.
+//! The crate exposes the stable internal HTTP surface and environment configuration.
 //! LibreOffice is the only process executed by this crate, always without a
 //! shell and always with a minimal environment inside a per-request directory.
 

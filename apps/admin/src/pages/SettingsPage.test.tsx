@@ -42,7 +42,7 @@ const settings: AdminSettings = {
   attachmentsMode: 'read',
   maxAttachmentBytes: 20 * 1024 * 1024,
   attachmentTTLSeconds: 604800,
-  goVersion: 'go1.26.0',
+  goVersion: 'rustc 1.100.1',
   databaseDialect: 'postgres',
   databaseConnected: true,
   generatedAt: '2026-01-03T04:05:06Z',
@@ -142,14 +142,13 @@ describe('SettingsPage', () => {
 
     await screen.findByText('https://connect.example.com');
     await screen.findByText('3.8%');
-    expect(screen.getByText('Go 版本')).toBeInTheDocument();
-    expect(screen.queryByText('Rust 版本')).not.toBeInTheDocument();
+    expect(screen.getByText('Rust 版本')).toBeInTheDocument();
     expect(screen.getByText('300 秒')).toBeInTheDocument();
     expect(screen.getByText('900 秒')).toBeInTheDocument();
     expect(screen.getByText('30 秒')).toBeInTheDocument();
     expect(screen.getByText('read')).toBeInTheDocument();
     expect(screen.getByText(/20 MiB/)).toBeInTheDocument();
-    expect(screen.getByText('go1.26.0')).toBeInTheDocument();
+    expect(screen.getByText('rustc 1.100.1')).toBeInTheDocument();
     expect(screen.getByText('postgres')).toBeInTheDocument();
     expect(screen.queryByText('postgresql')).not.toBeInTheDocument();
     expect(screen.getByText('已连接')).toBeInTheDocument();
@@ -178,18 +177,14 @@ describe('SettingsPage', () => {
   });
 
   it.each([
-    ['rustc 1.100.1', 'Rust 版本'],
-    ['rustc 1.100.1 (0123456789abcdef 2026-12-01)', 'Rust 版本'],
-    ['go1.26.0', 'Go 版本'],
-    ['rustc', 'Go 版本'],
-  ])('labels goVersion %s with exact prefix rule as %s', async (goVersion, expectedLabel) => {
+    'rustc 1.100.1',
+    'rustc 1.100.1 (0123456789abcdef 2026-12-01)',
+  ])('labels the runtime toolchain value %s as Rust', async (goVersion) => {
     apiMocks.settings.mockResolvedValue({ ...settings, goVersion });
     renderSettingsPage();
 
-    await screen.findByText(expectedLabel);
+    await screen.findByText('Rust 版本');
     expect(screen.getByText(goVersion)).toBeInTheDocument();
-    const otherLabel = expectedLabel === 'Rust 版本' ? 'Go 版本' : 'Rust 版本';
-    expect(screen.queryByText(otherLabel)).not.toBeInTheDocument();
   });
 
   it.each(['auditor', 'member'] as const)('blocks %s before requesting settings or system-metrics', async (role) => {

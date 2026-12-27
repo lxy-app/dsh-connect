@@ -327,7 +327,7 @@ async fn full_flow_201_replay_200_session_auth_and_audit() {
     assert!(first["user"].get("passwordHash").is_none());
     assert!(
         first["user"].get("lastLoginAt").is_none(),
-        "first 201 user omits lastLoginAt like Go (loaded before session update)"
+        "first 201 user omits lastLoginAt (loaded before session update)"
     );
     assert_eq!(first["user"]["email"], "e2e-guest@example.test");
     assert_eq!(first["user"]["displayName"], "受邀 Guest");
@@ -464,7 +464,7 @@ async fn full_flow_201_replay_200_session_auth_and_audit() {
     .unwrap();
     assert_eq!(
         agent_sessions, 2,
-        "each activate/replay mints one session like Go (excludes admin.login session)"
+        "each activate/replay mints one session (excludes admin.login session)"
     );
 
     let success_audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_entries WHERE action = 'invitation.activate' AND result = 'success' AND request_id = 'req-e2e-act-1'")

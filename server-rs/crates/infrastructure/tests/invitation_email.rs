@@ -615,7 +615,7 @@ async fn email_fake_sender_persistence_happy_path_resend_and_audit() {
     assert!(row.get::<Option<String>, _>(8).is_none());
     assert!(
         row.get::<Option<String>, _>(9).is_none(),
-        "activation_request_hash NULL on insert (Go omits unset field)"
+        "activation_request_hash remains NULL when unset on insert"
     );
     assert!(
         row.get::<Option<String>, _>(10).is_none(),

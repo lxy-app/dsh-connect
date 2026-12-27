@@ -68,17 +68,17 @@
 
 | 边界 | 新增候选 | 复用/注意 |
 |---|---|---|
-| Server 资产库 | `GET /v1/assets?scope=mine|team&kind=...`（仅元数据）、`POST /v1/assets/{id}/releases`（明确发布）、`GET /v1/assets/{id}/releases/{releaseId}/download`（明确下载）、`POST .../share`、`POST .../withdraw` | 严格 DTO、RBAC 和审计；原文下载单独按用户身份及设备归属授权，sha256/版本冲突；个人不可被团队管理员默认读取。不得将目录查询变成隐式正文拉取。 |
+| Server 资产库 | `GET /v1/assets?scope=mine&kind=...`（或 `scope=team`；仅元数据）、`POST /v1/assets/{id}/releases`（明确发布）、`GET /v1/assets/{id}/releases/{releaseId}/download`（明确下载）、`POST .../share`、`POST .../withdraw` | 严格 DTO、RBAC 和审计；原文下载单独按用户身份及设备归属授权，sha256/版本冲突；个人不可被团队管理员默认读取。不得将目录查询变成隐式正文拉取。 |
 | Connector 出站 | `asset.release.publish`, `asset.catalog.list`, `asset.release.download`, `asset.device.report`（均认证 WSS，具体 wire/幂等另定） | 可复用既有 `expert.submission.create/catalog.*` 的连接身份与下载摘要校验思路；不得把新方法强塞入旧 DTO 或拿设备身份冒充用户。发布和下载分别由本机 Owner 发起并绑定可信 `userId`；不能由设备 WSS 身份自行发布或批量下载。 |
 | 本机 Owner RPC | `asset.local.list`, `asset.publish.preview/apply`, `asset.download.preview/apply`, `asset.install.preview/apply`, `asset.enable/disable`, `asset.device.status` | 与当前 `expert.personal.save` 同级的 Owner-only 本机能力；下载/安装命令需阶段令牌/内容摘要、明确确认、作用域固定枚举、不可任意 cwd/Shell。 |
 | Mobile | 目标桌面的可用摘要/状态 + 已支持的专家选择 | 继续 `read/prompt` 双闸和 Connector 二次校验；M1 不开放远程安装、配置凭据或 MCP-backed 专家。 |
 
-Server 侧 DB 只增资产/不可变发布版本/ACL/设备报告与审计，不建第二个 Session 日志，也不建自动推送安装队列。大文件用受控 blob 存储并在 ent 记录元数据，PostgreSQL/SQLite 同一 schema；不要一次通过 ExpertRelease 表强行容纳三种资产。线上 v1 契约改动须同步 OpenAPI/AsyncAPI/schema、Server/Connector/Admin/双壳客户端与 E2E；旧版本明确不支持、不降级为普通 prompt。
+Server 侧 DB 只增资产/不可变发布版本/ACL/设备报告与审计，不建第二个 Session 日志，也不建自动推送安装队列。大文件用受控 blob 存储，元数据由 `server-rs` 通过 SQLx 写入 PostgreSQL 18，表结构变更通过 `server-rs/migrations/` 新增 SQL migration 完成；不要一次通过旧 `ExpertRelease` 表强行容纳三种资产。线上 v1 契约改动须同步 OpenAPI/AsyncAPI/schema、`server-rs` DTO/Store、Connector/Admin/双壳客户端与 E2E；旧版本明确不支持、不降级为普通 prompt。
 
 ## 8. 现有专家实现如何迁移
 
 - **保留但先隔离**：本机草稿与不可变安装快照、`ExpertRef` 三元组、精确本机选择/移动端专用准入、Session Log 投影、组织审核/撤回单调水位、Admin RBAC、只读历史。当前移动专家列表按目标工作区 `read` grant 枚举该桌面**全部**已安装快照（含 `origin=personal`），不能以新资产库的个人 ACL 遮住旧接口后宣称“仅本人可见”：P1 上线前必须同时修改旧移动列表/选择接口与 Connector 投影，给本机个人专家绑定可验证 owner 或在无法归属时从远程目录和 prompt 中隐藏；历史已选会话的继续使用与失败关闭须单独评审。P0 只读盘点不可扩大这个可见面。
-- **提升但不直接归私**：现有 `ExpertRelease` 映射为资产库 `kind=expert` 的只读兼容视图或一次性迁移记录；发布/撤回并行期间，原 releaseId/摘要映射必须可追溯，不能重编译 `roleText` 或改变 SHA。旧组织提交的原文原本可被 Owner/Admin/Auditor 查看，且 Expert 的 `original_device_id` 与 `expert_id+version` 唯一约束按设备/全局设计；**不能未经所有者确认把历史提交提升为本人私有库，更不能直接共用旧唯一约束做跨设备编辑**。新个人库使用独立命名空间/版本表与 ACL；旧客户端继续旧接口，待新客户端的目录/安装路径在两种 DB 与离线条件下验证后再收敛。
+- **提升但不直接归私**：现有 `ExpertRelease` 映射为资产库 `kind=expert` 的只读兼容视图或一次性迁移记录；发布/撤回并行期间，原 releaseId/摘要映射必须可追溯，不能重编译 `roleText` 或改变 SHA。旧组织提交的原文原本可被 Owner/Admin/Auditor 查看，且 Expert 的 `original_device_id` 与 `expert_id+version` 唯一约束按设备/全局设计；**不能未经所有者确认把历史提交提升为本人私有库，更不能直接共用旧唯一约束做跨设备编辑**。新个人库使用独立命名空间/版本表与 ACL；旧客户端继续旧接口，待新客户端的目录/安装路径在 PostgreSQL 18 与离线条件下验证后再收敛。
 - **拆开**：原“提交审核”只用于分享到团队；个人保存成功仅在本机启用，不向 Server 发起发布。用户日后逐项选择“发布到 Server”、确认预览后才尝试将不可变版本发布到**本人**的私有目录；网络失败保留本机即可用，并只对这次明确发起的操作标识“待发布”。其他设备仅浏览目录，用户主动下载安装；跨设备安装的个人专家不能冒充已安装的团队 release。
 - **推迟**：专家关联 Skill/MCP 作为独立资产的**可选引用**，不把依赖数组非空直接写进当前 role-only v1/v2 manifest（现行双端均拒绝）；新契约/编译版本要独立设计、失败关闭，并先通过真实工具策略与移动身份验证。
 - **不清理**：旧快照、版本水位、既有未提交工作树中的专家文件及其他用户改动。本 RFC 不批准执行 `db-reset`、修改安装中的 DSH Profile 或自动迁移数据库。
@@ -93,10 +93,10 @@ Server 侧 DB 只增资产/不可变发布版本/ACL/设备报告与审计，不
 | P3 会话调用和用量 | 仅目标设备真实 ready 的专家/技能/工具出现在召唤入口；本机工具账本从 DSH 事件聚合，若要跨设备统计仅上传脱敏聚合。 | 恢复/fork、工具集合与 guard、子 Agent、移动 actor 数据授权；无真实 Host 验证不开放 MCP-backed 移动专家。 |
 | P4 外部市场（可选） | 第三方目录只做发现、来源/许可证/风险提示；引入前先快照审查，不直连云市场变成本地永久信任。 | 供应链、签名/摘要、许可、下架、外网/私有化离线部署、安装脚本审批。 |
 
-验证口径：Server PostgreSQL 18 + SQLite 一致测试、Connector Node 测试、Admin 构建、移动双壳检查与跨组件 E2E；这些**不替代**真实 DSH 创建/恢复/卸载、项目/全局工具可见性、浏览器视觉、手机原生与鸿蒙 HAP/真机。P1 的单一 Owner 认领、旧接口隔离与主动发布安全边界详见[安全契约设计稿](18-ai-asset-p1-security-contract.md)；先评审该契约与凭据边界，再动协议、ent 或 Profile。
+验证口径：Server PostgreSQL 18 集成测试（`make check-server-rs`）、Connector Node 测试、Admin 构建、移动双壳检查与 Rust Server 跨组件 E2E（`make test-e2e`，口径见 [CI/CD 与发布运维](11-ci-cd.md)）；这些**不替代**真实 DSH 创建/恢复/卸载、项目/全局工具可见性、浏览器视觉、手机原生与鸿蒙 HAP/真机。P1 的单一 Owner 认领、旧接口隔离与主动发布安全边界详见[安全契约设计稿](18-ai-asset-p1-security-contract.md)；先评审该契约与凭据边界，再动协议、`server-rs` migration/Store 或 Profile。
 
 ## 10. 参考资料与证据等级
 
 - 上游功能描述：[README](https://github.com/2026heshao/dsh-armory/blob/aef319d2387aeb5dd04c0ec0fdd6b24b4670293c/README.md)、[设计与限制](https://github.com/2026heshao/dsh-armory/blob/aef319d2387aeb5dd04c0ec0fdd6b24b4670293c/docs/design.md)、[JSON 导入](https://github.com/2026heshao/dsh-armory/blob/aef319d2387aeb5dd04c0ec0fdd6b24b4670293c/docs/json-import.md)、[项目 MCP 生命周期](https://github.com/2026heshao/dsh-armory/blob/aef319d2387aeb5dd04c0ec0fdd6b24b4670293c/docs/project-mcp-lifecycle.md)。README 的市场数量/兼容声明是上游自述，**不是**本机 DSH `0.2.2-rc.5` 或 Connect 的验收事实。
-- Connect 当前代码：[本机专家 RPC](../connector/dsh-plugin/src/lib/experts/local-rpc.ts)、[本机快照](../connector/dsh-plugin/src/lib/experts/store.ts)、[组织专家接口](../server/internal/server/expert_connector.go)、[移动专家准入](../server/internal/server/expert_mobile.go)、[既有专家 RFC](12-expert-module-technical-design.md)、[首轮实施记录](14-expert-m1-implementation.md)。这些文件在当前工作树中有大量**未提交**内容，不等于已发布产品。
+- Connect 相关代码入口：[Connector 入口](../connector/dsh-plugin/src/client.ts)、[Server prompt 用例与 Generated Expert 准入](../server-rs/crates/app/src/prompt.rs)、[Server 移动路由](../server-rs/crates/adapter/src/mobile.rs)、[Admin 历史只读 Expert Release 路由](../server-rs/crates/adapter/src/admin_access.rs)、[既有专家 RFC](12-expert-module-technical-design.md)、[首轮实施记录](14-expert-m1-implementation.md)。旧本机 `experts/` 运行时目录与旧移动/组织专家写接口此后已删除或退役；本节资产库接口仍为未实施的 RFC 草案，不等于已发布产品。
 - DSH 已安装版文档：`dsh-doc/references/practices.md`（Session Log 事实源、作用域工具策略与组件注册）、`compositions.md`（preset 与 Bundle 关系）、`mcp-bundle.md`（MCP 配置由 Bundle/Profile 承载）。参考插件的私有 RPC/项目文件不是 DSH 官方公开接口；未安装或运行该插件验证本机 GUI。当前会话未提供 OpenViking 的专用 `rule_search` 工具，未完成该项专项规则检索；按仓库 AGENTS 和可用官方文档进行了约束核对。

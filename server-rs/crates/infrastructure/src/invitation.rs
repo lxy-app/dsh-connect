@@ -151,7 +151,7 @@ impl InvitationStore for PgInvitationStore {
             .begin()
             .await
             .map_err(InvitationError::storage)?;
-        // Lock parent invitation first (invitation -> verification lock order matches Go).
+        // Lock parent invitation first to keep a consistent invitation -> verification lock order.
         let invitation_row = sqlx::query(
             "SELECT id, code_suffix, created_by, internal_note, created_at, expires_at,
                     redeemed_by_user_id, redeemed_at, revoked_by, revoked_at
@@ -290,7 +290,7 @@ impl InvitationStore for PgInvitationStore {
             return Err(InvitationError::EmailCodeInvalid);
         };
 
-        // Go status check order: invitation lifecycle -> consumed -> attempts lock -> expiry -> code.
+        // Status check order: invitation lifecycle -> consumed -> attempts lock -> expiry -> code.
         invitation_from_row(&invitation_row).ensure_active(input.now)?;
         let consumed_at: Option<OffsetDateTime> = verification.get(4);
         if consumed_at.is_some() {
@@ -355,7 +355,7 @@ impl InvitationStore for PgInvitationStore {
             .begin()
             .await
             .map_err(InvitationError::storage)?;
-        // Identity read then invitation -> verification lock order (matches Go lockInvitationVerificationWithInvitation).
+        // Read verification's invitation_id first, then lock in invitation -> verification order.
         let identity: Option<String> =
             sqlx::query_scalar("SELECT invitation_id FROM invitation_verifications WHERE id = $1")
                 .bind(&input.verification_id)
@@ -402,7 +402,8 @@ impl InvitationStore for PgInvitationStore {
         let verified_at: Option<OffsetDateTime> = verification.get(6);
         let email: String = verification.get(7);
 
-        // Exact Go order: token hash -> activation expiry -> replay/conflict/user -> consumed/verified -> invitation status -> email.
+        // Validation order: token hash -> activation expiry -> replay/conflict/user ->
+        // consumed/verified -> invitation status -> email.
         if stored_token_hash.as_deref() != Some(input.activation_token_hash.as_str()) {
             return Err(InvitationError::ActivationInvalid);
         }

@@ -1,4 +1,4 @@
-//! HTTP/1.1 transport hardening and Go `http.ServeMux` path canonicalization.
+//! HTTP/1.1 transport hardening and outer path canonicalization.
 //!
 //! Both composition roots (`dsh-connect-server` and `dsh-connect-preview-worker`)
 //! use this module instead of bare `axum::serve` so transport invariants live
@@ -10,9 +10,10 @@
 //! - Header byte ceiling (`max_header_size`) default 16 KiB -> HTTP 431 + close.
 //! - Keep-alive enabled, bounded by the header read timer on every request head.
 //!
-//! # Keep-alive idle reclamation gap (10s vs Go's 60s target)
+//! # Keep-alive idle reclamation gap (10s vs 60s idle target)
 //!
-//! Go sets `IdleTimeout: 60s` separately from `ReadHeaderTimeout: 10s`. Hyper's
+//! Idle connections target a 60s timeout separate from the 10s header read timeout.
+//! Hyper's
 //! `http1` server has no independent keep-alive idle timer: when a response
 //! finishes and the connection waits for the next request head, hyper sets
 //! `notify_read` specifically so `poll_read_head` starts `header_read_timeout`
@@ -60,7 +61,7 @@ use tower::{Service, ServiceExt};
 
 /// Default time allowed to read one complete request header block.
 pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
-/// Default maximum header block size (including request line), matching Go 16 KiB.
+/// Default maximum header block size (including request line): 16 KiB.
 pub const DEFAULT_MAX_HEADER_SIZE: usize = 16 * 1024;
 /// Default cap on concurrent accepted connections and connection tasks.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
@@ -371,7 +372,7 @@ fn into_axum_request(request: hyper::Request<hyper::body::Incoming>) -> Request 
     request.map(Body::new)
 }
 
-/// Go `http.ServeMux` outer canonicalization middleware:
+/// Outer path canonicalization middleware:
 /// - `RequestURI == "*"` (including `OPTIONS *`) -> 400 with `Connection: close`
 ///   and empty body; the socket closes immediately after the response.
 /// - Non-CONNECT requests whose *escaped* path contains literal `//`, `.` or `..`
@@ -383,7 +384,7 @@ fn into_axum_request(request: hyper::Request<hyper::body::Incoming>) -> Request 
 /// - Trailing slashes are preserved by `clean_path` (e.g. `/a//b/` -> `/a/b/`) and
 ///   never cause an extra trailing-slash redirect of their own (`/healthz/` is
 ///   passed straight to the router and yields 404 rather than a redirect).
-/// - CONNECT requests are not path-canonicalized (matching Go ServeMux).
+/// - CONNECT requests are not path-canonicalized.
 pub async fn serve_mux_clean(request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let uri = request.uri();
@@ -432,8 +433,8 @@ pub async fn serve_mux_clean(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Exact port of Go's `ServeMux` `cleanPath` (which calls `path.Clean` on the
-/// escaped path and restores a single trailing slash when present and non-root).
+/// Cleans the escaped path lexically (collapsing duplicate slashes and resolving
+/// `.`/`..` segments) and restores a single trailing slash when present and non-root.
 pub fn clean_path(path: &str) -> String {
     if path.is_empty() {
         return "/".to_owned();
@@ -452,7 +453,7 @@ pub fn clean_path(path: &str) -> String {
     String::from_utf8(cleaned).expect("cleaned UTF-8 path remains valid UTF-8")
 }
 
-/// Rooted `path.Clean` (Go `path/path.go`): `input` always starts with `/`.
+/// Lexically cleans a rooted path: `input` always starts with `/`.
 fn clean_rooted(input: &[u8]) -> Vec<u8> {
     let n = input.len();
     let mut out = Vec::with_capacity(n);

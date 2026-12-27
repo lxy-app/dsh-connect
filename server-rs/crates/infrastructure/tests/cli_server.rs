@@ -1,14 +1,13 @@
-//! Process-level E2E for the `dsh-connect` CLI against real Go and Rust Server
-//! binaries backed by isolated PostgreSQL 18 databases (never stopping the cluster).
+//! Process-level E2E for the `dsh-connect` CLI against a real Rust Server binary
+//! backed by an isolated PostgreSQL 18 database (never stopping the cluster).
 //!
 //! Required environment to execute (otherwise explicitly skipped unless required):
 //! - `DSH_CONNECT_TEST_DATABASE_URL` (PostgreSQL 18 admin/base URL)
-//! - Go Server binary: `DSH_CONNECT_GO_SERVER_BINARY` or `.tmp/dsh-connect-go-server-differential`
 //! - Rust Server binary: `DSH_CONNECT_RUST_SERVER_BINARY` or `server-rs/target/debug/dsh-connect-server`
 //! - CLI debug binary: `DSH_CONNECT_CLI_BINARY` or `server-rs/target/debug/dsh-connect`
 //!
-//! With `REQUIRE_DIFFERENTIAL=1` (or `DSH_CONNECT_REQUIRE_DIFFERENTIAL=1`), any missing
-//! Go/Rust Server or CLI binary fails the test instead of skipping.
+//! With `DSH_CONNECT_REQUIRE_SERVER_E2E=1`, missing Rust Server, CLI binary, or
+//! PostgreSQL URL fails the test instead of skipping.
 
 use std::{
     env,
@@ -25,7 +24,7 @@ mod support;
 mod cli_server_support;
 
 use cli_server_support::{
-    BinarySet, CliEnv, CliOutput, ExpectedFailure, ServerCredentials, ServerFlavor, ServerProcess,
+    BinarySet, CliEnv, CliOutput, ExpectedFailure, ServerCredentials, ServerProcess,
     assert_failure_envelope, assert_no_keys, assert_no_secrets, assert_success_envelope,
     assert_zero_connections, check_required_binaries, prepare_database, run_cli_process,
     run_cli_with_open_stdin, unique_suffix,
@@ -33,13 +32,8 @@ use cli_server_support::{
 use support::{TestDatabase, configured_postgres};
 
 #[tokio::test]
-async fn cli_process_e2e_against_real_go_server_and_pg18() {
-    run_against_real_server(ServerFlavor::Go).await;
-}
-
-#[tokio::test]
 async fn cli_process_e2e_against_real_rust_server_and_pg18() {
-    run_against_real_server(ServerFlavor::Rust).await;
+    run_against_real_server().await;
 }
 
 #[test]
@@ -52,19 +46,13 @@ fn binary_requirement_policy_covers_each_missing_binary() {
     assert!(!nonexistent.exists());
 
     let all_present = BinarySet {
-        go_server: existing.clone(),
         rust_server: existing.clone(),
         cli: existing.clone(),
     };
     assert_eq!(check_required_binaries(&all_present, true), Ok(true));
 
-    for label in ["go", "rust", "cli"] {
+    for label in ["rust", "cli"] {
         let missing_one = BinarySet {
-            go_server: if label == "go" {
-                nonexistent.clone()
-            } else {
-                existing.clone()
-            },
             rust_server: if label == "rust" {
                 nonexistent.clone()
             } else {
@@ -79,7 +67,7 @@ fn binary_requirement_policy_covers_each_missing_binary() {
         let strict = check_required_binaries(&missing_one, true);
         assert!(
             strict.is_err(),
-            "REQUIRE_DIFFERENTIAL=1 must fail when {label} binary is missing"
+            "DSH_CONNECT_REQUIRE_SERVER_E2E=1 must fail when {label} binary is missing"
         );
         assert_eq!(
             check_required_binaries(&missing_one, false),
@@ -102,14 +90,10 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-async fn run_against_real_server(flavor: ServerFlavor) {
-    let require = ["REQUIRE_DIFFERENTIAL", "DSH_CONNECT_REQUIRE_DIFFERENTIAL"]
-        .iter()
-        .any(|key| env::var(key).as_deref() == Ok("1"));
+async fn run_against_real_server() {
+    let require = env::var("DSH_CONNECT_REQUIRE_SERVER_E2E").as_deref() == Ok("1");
     let root = repo_root();
     let candidates = BinarySet {
-        go_server: env_path("DSH_CONNECT_GO_SERVER_BINARY")
-            .unwrap_or_else(|| root.join(".tmp/dsh-connect-go-server-differential")),
         rust_server: env_path("DSH_CONNECT_RUST_SERVER_BINARY")
             .unwrap_or_else(|| root.join("server-rs/target/debug/dsh-connect-server")),
         cli: env_path("DSH_CONNECT_CLI_BINARY")
@@ -121,8 +105,7 @@ async fn run_against_real_server(flavor: ServerFlavor) {
     };
     if !present {
         eprintln!(
-            "CLI {} process E2E skipped; missing Go/Rust Server or CLI binary (build debug binaries or set DSH_CONNECT_GO_SERVER_BINARY / DSH_CONNECT_RUST_SERVER_BINARY / DSH_CONNECT_CLI_BINARY)",
-            flavor.label()
+            "CLI Rust process E2E skipped; missing Rust Server or CLI binary (build debug binaries or set DSH_CONNECT_RUST_SERVER_BINARY / DSH_CONNECT_CLI_BINARY)"
         );
         return;
     }
@@ -130,26 +113,23 @@ async fn run_against_real_server(flavor: ServerFlavor) {
     let Some(base) = configured_postgres() else {
         if require {
             panic!(
-                "REQUIRE_DIFFERENTIAL=1 requires DSH_CONNECT_TEST_DATABASE_URL for PostgreSQL 18"
+                "DSH_CONNECT_REQUIRE_SERVER_E2E=1 requires DSH_CONNECT_TEST_DATABASE_URL for PostgreSQL 18"
             );
         }
         return;
     };
 
-    let label = flavor.label();
+    let label = "rust";
     let suffix = unique_suffix(label);
     let credentials = ServerCredentials {
         owner_email: format!("cli-owner-{label}-{suffix}@example.test"),
         owner_password: format!("Owner-Pw-{suffix}-A9x!"),
         bootstrap_token: format!("boot-e2e-{suffix}"),
     };
-    let server_binary = match flavor {
-        ServerFlavor::Go => &candidates.go_server,
-        ServerFlavor::Rust => &candidates.rust_server,
-    };
+    let server_binary = &candidates.rust_server;
 
     let test_db = prepare_database(&base).await;
-    let mut server = ServerProcess::start(&test_db, flavor, server_binary, &credentials).await;
+    let mut server = ServerProcess::start(&test_db, server_binary, &credentials).await;
     let server_url = server.url.clone();
     let server_url_ref = server_url.as_str();
     let home_dir = server.work_dir.join("cli-home");
@@ -669,10 +649,7 @@ async fn run_against_real_server(flavor: ServerFlavor) {
     test_db.cleanup().await;
     assert_database_dropped(&base, &db_name).await;
 
-    eprintln!(
-        "CLI {} process E2E against real Server + PostgreSQL 18 passed",
-        flavor.label()
-    );
+    eprintln!("CLI Rust process E2E against real Server + PostgreSQL 18 passed");
 }
 
 fn confirmation_error() -> ExpectedFailure {

@@ -172,8 +172,8 @@ fn look_path(program: &Path) -> Option<PathBuf> {
     }
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|directory| directory.join(program))
-        // Match Go's ErrDot protection: a PATH entry resolving through the
-        // current directory is not executed after switching to the job directory.
+        // Skip relative PATH entries so an executable resolved through the
+        // current directory is never run after switching to the job directory.
         .filter(|candidate| candidate.is_absolute())
         .find_map(|candidate| absolute_executable(&candidate))
 }

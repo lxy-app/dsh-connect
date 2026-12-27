@@ -316,7 +316,7 @@ async fn confirm_email_verification(
     Path(verification_id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    // Go parses JSON body before validating path verificationId and code.
+    // Parse and validate the JSON body before checking path verificationId and code.
     let bytes = match body {
         Ok(bytes) => bytes,
         Err(_) => return payload_too_large(),
@@ -457,7 +457,7 @@ async fn audit_invitation_email(
     invitation_id: &str,
     source_ip: &str,
 ) {
-    // Public routes run without adminAuth in Go, so auditActor is always "anonymous".
+    // Public routes run without admin authentication, so auditActor is always "anonymous".
     let details = serde_json::to_vec(&serde_json::json!({ "invitationId": invitation_id })).ok();
     let _ = admin
         .audit_with_details(
@@ -692,11 +692,11 @@ async fn audit_invitation_success(
         .await;
 }
 
-/// Go `decodeJSON` parity: one strict JSON value, `DisallowUnknownFields`, and
-/// distinct trailing-value vs trailing-garbage messages. Size limit is enforced
-/// by Axum `DefaultBodyLimit` before bytes are handed here.
+/// Strict JSON decoding: one JSON value, unknown fields rejected, and distinct
+/// trailing-value vs trailing-garbage messages. Size limit is enforced by Axum
+/// `DefaultBodyLimit` before bytes are handed here.
 fn decode_go_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Response> {
-    // serde accepts [] for all-default structs while Go encoding/json only accepts objects (or null).
+    // serde accepts [] for all-default structs, but the v1 contract only accepts objects (or null).
     match bytes.iter().find(|byte| !byte.is_ascii_whitespace()) {
         Some(b'{' | b'n') => {}
         _ => {

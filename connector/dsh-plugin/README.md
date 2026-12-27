@@ -137,7 +137,7 @@ Host `ctx.provide('dshConnectConnector')` 供 Host 内集成使用，Web 面板�
 
 ## 调试客户端
 
-先启动 Go Server，再使用源码目录中的客户端（不会打入 Connector 运行时包）：
+先按 `server-rs/config.toml` 启动 Rust Server，再使用源码目录中的客户端（不会打入 Connector 运行时包）：
 
 ```sh
 export DSH_CONNECT_URL='http://127.0.0.1:8787'
@@ -165,30 +165,21 @@ npm run test:e2e
 ```
 
 - `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试；其中 Host DTO 合约测试按 `devDependencies` 里的 `@deepseek-ai/dsh-api-session-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-api-settings-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-system-prompt@0.4.0-alpha.1` 与 `@deepseek-ai/dsh-workspace@0.4.0-alpha.1` 类型编译。
-- `npm run test:e2e`：执行类型检查后，构建并启动真实 Go Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server 和状态。PostgreSQL 模式默认在随机空闲端口（例如 35432）启动独立 PostgreSQL 18 容器并自动删除，不读取 `DSH_CONNECT_DATABASE_URL`，避免触碰 5432 开发联调库；可用 `DSH_CONNECT_E2E_PG_PORT` 指定容器宿主端口。仅显式设置 `DSH_CONNECT_E2E_DATABASE_URL` 时才复用既有实例，日常开发库不要通过该变量注入。
+- `npm run test:e2e`：执行类型检查后，构建并启动真实 Rust Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server、TOML 和状态。默认在随机空闲端口（例如 35432）启动独立 PostgreSQL 18 容器并自动删除，不读取 `DSH_CONNECT_DATABASE_URL`，避免触碰 5432 开发联调库；可用 `DSH_CONNECT_E2E_PG_PORT` 指定容器宿主端口。仅显式设置 `DSH_CONNECT_E2E_DATABASE_URL` 时才复用既有实例，日常开发库不要通过该变量注入。
 
-默认仍构建 Go Server。需要验证其他预编译实现时，设置 `DSH_CONNECT_E2E_SERVER_BINARY` 为绝对路径（或相对仓库根目录的路径）；测试会跳过 `go build`，但以相同环境变量启动该二进制，并保留全部 HTTP/WSS/Connector 断言。Rust Server 另设 `DSH_CONNECT_E2E_SERVER_TOML=1`，测试会生成临时 TOML（写入 `api_enabled = true`、`run_migrations = true`、`attachments_mode = "readwrite"` 与 Owner 引导配置）并通过 `--config` 启动，业务配置不再使用环境变量；该模式强制要求预编译二进制且 `DSH_CONNECT_TEST_DATABASE_DIALECT=postgres`（并提供 `postgres://` 数据库 URL）。
+默认构建 `server-rs/target/debug/dsh-connect-server`。需要复用预编译二进制时，将 `DSH_CONNECT_E2E_SERVER_BINARY` 设为绝对路径或相对仓库根目录的路径；测试仍生成临时 TOML（写入 `api_enabled = true`、`run_migrations = true`、`attachments_mode = "readwrite"` 与 Owner 引导配置）并通过 `--config` 启动，保留全部 HTTP/WSS/Connector 断言。
 
-针对 Rust 明确排除退役旧 Expert 接口的边界（见 [server-rs/TODO.md](../../server-rs/TODO.md)「用户明确排除的 5 个退役 Expert 接口」），脚本提供显式开关 **`DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1`**：
-
-- 仅允许字面量 `'1'`，且仅允许与 `DSH_CONNECT_E2E_SERVER_TOML=1` 同用（其他非空取值、或非 Rust TOML 模式都会在启动 Server 前报错退出）。
-- 只集中跳过上述 5 个排除接口中本 E2E 覆盖的 **2 个 Mobile 退役接口断言**：`GET /v1/mobile/devices/{deviceId}/experts` 与 `POST /v1/mobile/sessions/{sessionId}/expert/prompt`（原断言期望 Go 墓碑路由返回 `method_not_supported`，而 Rust 按边界既不注册业务路由也不注册墓碑路由）。跳过时启动日志会打印跳过名单，末尾 JSON 输出 `skippedRetiredExpert` 名单且不将其计入 `coverage`。
-- **其他断言全部保留不变**，包括现役 Generated Expert 目录、精确 revision prompt/重放/变更拒绝和 transcript Expert 展示投影。不开该开关时默认行为与原先完全一致（含完整退役墓碑断言）。
-
-本地用 Rust 二进制 + PostgreSQL 18 运行现役跨组件 E2E（需先建一个独立空库，Rust 会按 TOML `run_migrations = true` 自动迁移）：
+本地用预编译 Rust 二进制 + 独立 PostgreSQL 18 空库运行跨组件 E2E（Server 会按临时 TOML `run_migrations = true` 自动迁移）：
 
 ```sh
-DSH_CONNECT_TEST_DATABASE_DIALECT=postgres \
 DSH_CONNECT_E2E_DATABASE_URL='postgres://dsh@127.0.0.1:35432/dsh_connect_e2e_rust?sslmode=disable' \
 DSH_CONNECT_E2E_SERVER_BINARY='server-rs/target/debug/dsh-connect-server' \
-DSH_CONNECT_E2E_SERVER_TOML=1 \
-DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1 \
 npm run test:e2e
 ```
 
 2026-12-27 本地在隔离原生 PostgreSQL **18.3** 上以 `server-rs/target/debug/dsh-connect-server` + 可控 Host 实测该现役路径连续 **10/10 通过**，CI `e2e` job 的 `Run Rust cross-component E2E (active surface)` 步骤也复用同一 Rust 二进制执行该命令口径。另外，为避免 WS 101 升级完成早于 Host follow 建立导致的 `model.select` 丢事件竞态，Mobile 事件流在 `open()` 后会先等 `follow.result` 就绪（与 Bootstrap 流等 `session.snapshot` 一致），不改动任何断言。
 
-Rust 只运行 PostgreSQL 18 路径，Go 默认路径仍同时覆盖 PostgreSQL 18 与 SQLite。即便 Rust 现役 E2E 通过，它也只是协议与跨组件集成验证，**不代表 Rust 已完整对齐 Go v1 或具备生产替换资格**。
+E2E 只运行 Rust Server + PostgreSQL 18。即便现役 E2E 通过，它也只是协议与跨组件集成验证，不代表真实 DSH Host、真机、公网或长稳验收已完成。
 
 E2E 是协议与跨语言集成验证，**不是实际 DSH 生命周期或真实 Agent 执行验收**。实际 DSH smoke path 应为：
 

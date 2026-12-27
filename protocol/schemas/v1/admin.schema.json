@@ -772,9 +772,9 @@
         "goVersion": {
           "type": "string",
           "minLength": 1,
-          "description": "Legacy compatibility field name for the server build toolchain version. Go Server reports runtime.Version() (for example go1.26.0); Rust Server reports the build-time rustc version (for example rustc 1.100.1). Frontends display 'Rust version' when the value starts with 'rustc ' and 'Go version' otherwise."
+          "description": "Legacy compatibility field name for the Rust Server build-time rustc version (for example rustc 1.100.1). Frontends display this value as 'Rust version'."
         },
-        "databaseDialect": {"type": "string", "enum": ["postgres", "sqlite"]},
+        "databaseDialect": {"type": "string", "enum": ["postgres"]},
         "databaseConnected": {"type": "boolean"},
         "generatedAt": {"type": "string", "format": "date-time"}
       },
@@ -782,7 +782,7 @@
     },
     "AdminSystemMetrics": {
       "type": "object",
-      "description": "Latest cached current-process resource snapshot for GET /v1/admin/system-metrics (Rust Server extension only; Go Server does not implement this route). Only the current dsh-connect-server main process is measured, excluding PostgreSQL, Connector, preview-worker, and host-wide metrics. Invariant: status is warming_up if and only if cpuUsagePercent is null, and in that case sampleWindowMs is also null. threadCount being null never changes status.",
+      "description": "Latest cached current-process resource snapshot for GET /v1/admin/system-metrics. Only the current dsh-connect-server main process is measured, excluding PostgreSQL, Connector, preview-worker, and host-wide metrics. Invariant: status is warming_up if and only if cpuUsagePercent is null, and in that case sampleWindowMs is also null. threadCount being null never changes status.",
       "required": [
         "status",
         "sampledAt",

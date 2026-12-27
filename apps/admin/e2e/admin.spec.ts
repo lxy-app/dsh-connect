@@ -74,7 +74,7 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
     settingsLoads: 0,
     metricsLoads: 0,
     metricsStatus: 200,
-    goVersion: 'go1.26.0',
+    goVersion: 'rustc 1.100.1',
     policies: [],
     createdPolicies: [],
     approvalPolicy: {
@@ -416,9 +416,8 @@ test('reads runtime settings without rendering unexpected secret fields', async 
   await page.goto('/settings');
   await expect(page.getByRole('heading', { name: '系统设置' })).toBeVisible();
   await expect(page.getByText('https://connect.example.com', { exact: true })).toBeVisible();
-  await expect(page.getByText('Go 版本', { exact: true })).toBeVisible();
-  await expect(page.getByText('go1.26.0', { exact: true })).toBeVisible();
-  await expect(page.getByText('Rust 版本', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Rust 版本', { exact: true })).toBeVisible();
+  await expect(page.getByText('rustc 1.100.1', { exact: true })).toBeVisible();
   await expect(page.getByText('postgres', { exact: true })).toBeVisible();
   await expect(page.getByText('postgresql', { exact: true })).toHaveCount(0);
   await expect(page.getByText('已连接', { exact: true })).toBeVisible();
@@ -449,7 +448,6 @@ test('labels rustc goVersion as Rust 版本 and renders process metrics', async 
 
   await expect(page.getByText('Rust 版本', { exact: true })).toBeVisible();
   await expect(page.getByText('rustc 1.100.1', { exact: true })).toBeVisible();
-  await expect(page.getByText('Go 版本', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Server 资源占用', { exact: true })).toBeVisible();
   await expect(page.getByText('指标可用', { exact: true })).toBeVisible();
   await expect(page.getByText('3.8%', { exact: true })).toBeVisible();

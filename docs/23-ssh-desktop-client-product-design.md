@@ -83,7 +83,7 @@
 
 MVP 不做：
 
-- 不接入现有 DSH Connect Go Server、Connector、配对授权或其 WSS 管理协议。
+- 不接入现有 DSH Connect Rust Server（`server-rs`）、Connector、配对授权或其 WSS 管理协议。
 - 不要求部署任何中心服务或数据库。
 - 不重新实现 DSH 会话列表、聊天、Agent、模型或审批界面。
 - 不直接读取、修改远端 DSH 内部文件或 Session Log。

@@ -21,7 +21,7 @@ License: GNU AGPLv3 (AGPL-3.0-only); official brand assets have a separate usage
 - DSH Session Log 是会话事实源；Server 不直接读取 DSH 内部文件。
 - 提示词全链路使用稳定 requestId 幂等，恢复时按照会话快照与持久事件游标对齐。
 - Web Admin 提供用户、设备、工作区权限和敏感操作审计。
-- 支持私有部署；Go Server 与 Web Admin 可通过 Docker 部署。
+- 支持私有部署；Rust Server 与 Web Admin 可通过 Docker 部署。
 
 ## Boundaries
 
@@ -38,5 +38,5 @@ License: GNU AGPLv3 (AGPL-3.0-only); official brand assets have a separate usage
 - 系统架构: https://github.com/lxy-app/dsh-connect/blob/main/docs/01-system-architecture.md
 - 产品设计: https://github.com/lxy-app/dsh-connect/blob/main/docs/02-product-design.md
 - 协议说明: https://github.com/lxy-app/dsh-connect/blob/main/protocol/README.md
-- Server 部署: https://github.com/lxy-app/dsh-connect/blob/main/server/README.md
+- Server 部署: https://github.com/lxy-app/dsh-connect/blob/main/server-rs/README.md
 - 用户手册: https://lxy.app/dsh-connect/docs/

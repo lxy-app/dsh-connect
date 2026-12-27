@@ -18,7 +18,7 @@ pub fn is_mobile_feedback_category(value: &str) -> bool {
 
 /// Current per-message feedback stored in the Host Session Log (`MobileMessageFeedback`).
 ///
-/// Deserialization mirrors Go `json.Unmarshal` zero values for omitted/`null` fields;
+/// Deserialization fills omitted or `null` fields with type defaults (`""` / `0`);
 /// callers still run semantic validation before returning it to Mobile.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +50,7 @@ pub struct MobileMessageFeedback {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MobileMessageFeedbackListResponse {
-    /// Required and non-null, matching Go's `response.Items == nil` rejection.
+    /// Required and non-null; omitted or `null` values fail deserialization.
     pub items: Vec<MobileMessageFeedback>,
 }
 
@@ -131,7 +131,7 @@ pub struct SessionFeedbackPutParams {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Always serialized; `None` is explicit `"ifVersion": null` (Go pointer without `omitempty`).
+    /// Always serialized; `None` is serialized as explicit `"ifVersion": null`.
     #[serde(rename = "ifVersion", default)]
     pub if_version: Option<String>,
 }
@@ -355,7 +355,7 @@ mod tests {
             "createdAt": 1,
             "updatedAt": 2
         }))
-        .expect("null note defaults like Go");
+        .expect("null note uses the default value");
         assert_eq!(
             serde_json::to_value(&minimal).expect("serialize minimal item"),
             json!({

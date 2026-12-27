@@ -149,7 +149,7 @@ mod tests {
             "workspaceId": null,
             "timeoutMs": 0,
         }))
-        .expect("null ids normalize to empty strings like Go");
+        .expect("null ids normalize to empty strings");
         assert!(parsed.request_id.is_empty() && parsed.device_id.is_empty());
         assert_eq!(parsed.timeout_ms, Some(0));
     }

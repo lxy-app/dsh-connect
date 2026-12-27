@@ -32,7 +32,7 @@ export interface ConnectorTransportOptions {
   readonly backoff?: ReconnectBackoff;
 }
 
-/** Owns the desktop's single persistent outbound connection to Go Server. */
+/** Owns the desktop's single persistent outbound connection to the Rust Server. */
 export class ConnectorTransport extends EventEmitter {
   readonly #serverUrl: string;
   readonly #getDeviceToken: NonNullable<ConnectorTransportOptions['getDeviceToken']>;

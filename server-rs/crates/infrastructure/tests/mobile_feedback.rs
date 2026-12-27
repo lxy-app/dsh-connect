@@ -172,7 +172,7 @@ async fn list_put_delete_host_cas_dedup_and_no_pg_copy_over_pg_and_ws() {
     assert!(cas_create.json().get("current").is_none());
 
     // Replace with matching observed version; omitted optionals are omitted from
-    // Host params (not sent as null) and from response JSON (Go omitempty).
+    // Host params (not sent as null) and from response JSON (empty fields omitted).
     let put_replace = fixture
         .put(
             &url,
@@ -876,8 +876,8 @@ async fn desktop_response_validation_and_inconsistency_rejection_over_pg_and_ws(
         assert_error(&reply, 500, "internal_error");
     }
 
-    // Go parity: omitted note in request matches empty note in Host result, and
-    // response serialization applies omitempty so `note` is omitted.
+    // An omitted note in the request matches an empty note in the Host result, and
+    // response serialization omits empty strings so `note` is omitted.
     let empty_note_ok = fixture.spawn_request(
         "PUT",
         &put_url,

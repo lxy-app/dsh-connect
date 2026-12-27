@@ -24,7 +24,7 @@ use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use url::Url;
 
-/// Part of every derived preview cache key; matches Go `preview.ConverterVersion`.
+/// Part of every derived preview cache key; bump when the conversion format changes.
 pub const CONVERTER_VERSION: &str = "libreoffice-pdf-v1";
 /// Header carrying only an allowlisted Office extension to the Worker.
 pub const EXTENSION_HEADER: &str = "X-DSH-Preview-Extension";
@@ -306,8 +306,8 @@ impl PreviewService {
             CacheLookup::Miss => {}
         }
 
-        // One bounded recheck under the registry lock prevents racing a just-completed
-        // flight into a duplicate conversion (mirrors Go's previewMu cache recheck).
+        // Bounded rechecks under the registry lock prevent racing a just-completed
+        // flight into a duplicate conversion.
         for _ in 0..2 {
             enum Action {
                 Return(Result<OfficePreview, PreviewError>),

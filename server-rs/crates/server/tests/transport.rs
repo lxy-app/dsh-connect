@@ -1,4 +1,4 @@
-//! Real TCP transport tests for hyper HTTP/1.1 serve loop and Go ServeMux cleaning.
+//! Real TCP transport tests for the hyper HTTP/1.1 serve loop and outer path cleaning.
 
 mod support;
 
@@ -132,7 +132,7 @@ async fn serve_mux_redirects_preserve_query_escapes_and_skip_connect() {
     assert_eq!(dot.status, 307);
     assert_eq!(dot.header("location"), Some("/a/c?z=3"));
 
-    // POST redirect has Location and empty body (matching Go ServeMux Redirect).
+    // POST canonicalization redirect has Location and an empty body.
     let post = raw_request(
         server.addr,
         b"POST //convert?a=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",

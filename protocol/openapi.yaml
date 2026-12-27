@@ -448,7 +448,6 @@ paths:
       operationId: getAdminSystemMetrics
       summary: Read cached current-process resource metrics (Rust Server extension)
       description: |
-        Rust Server extension only; Go Server does not implement this route.
         Available to owner and admin roles as well as the bootstrap token. Returns
         the latest cached snapshot for the current Server process without probing
         PostgreSQL or waiting for the next sample. `status` is `warming_up` if and
@@ -457,8 +456,8 @@ paths:
         changing `status`. CPU percentage is normalized by the sampler's `sysinfo`
         visible logical CPU count (not container CPU quota); RSS is in bytes and
         `sampledAt` is the sampler timestamp, never rewritten per request. All
-        responses carry `Cache-Control: no-store`. A plain-text HTTP 404 from a Go
-        fallback backend means this extension is unsupported. Tokens, credentials,
+        responses carry `Cache-Control: no-store`. A plain-text HTTP 404 from an
+        older Server means this extension is unsupported. Tokens, credentials,
         database URLs, command lines, environment variables, and local paths are
         never returned.
       security:

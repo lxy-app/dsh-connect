@@ -137,9 +137,9 @@ Connector 必须先做投影前置检查；若为 `migration-required`，返回�
 
 1. v1 内新增 `GET /v1/mobile/sessions/{sessionId}/model` 与 `POST` 同路径；同步 OpenAPI、v1 JSON Schema、Connector 方法常量和 Mobile 类型。
 2. GET 复用 `read`，POST 复用 `prompt`，不新增 scope；REST 输入严格拒绝未知字段。
-3. `session.model.select` 必须加入 `Router.Execute` 的**持久幂等分支**，不能只加入方法白名单。当前只有 `session.create/session.prompt` 进入该分支（`server/internal/server/router.go:49-79`）。URL 中的 `sessionId` 必须进入 Connector command params，从而参与 `requestHash`，不能只存在于路由路径。
-4. 更新 `IdempotencyRecord` 注释与测试，使其覆盖模型选择。Connector 的 `RequestCache` 只是进程内 at-most-once 第二道防线，不能替代 Server 重启后仍可查询的持久结果。
-5. POST 审计使用独立动作 `mobile.session.model.select`，不记录任何凭据或 provider 失败响应中的敏感细节。
+3. `session.model.select` 必须走**持久幂等命令分支**，不能只加入方法白名单。在 Rust Server 中，该入口为 `server-rs/crates/adapter/src/sessions.rs` 的 `select_model`，经 `PromptService::select_model`（`server-rs/crates/app/src/prompt.rs`）调用 `execute_durable(..., DurableMethod::SessionModelSelect, ...)`；`DurableMethod` 闭集定义在 `server-rs/crates/domain/src/command.rs`，由 `DurableCommandService`（`server-rs/crates/app/src/durable_command.rs`）与 `PgIdempotencyStore`（`server-rs/crates/infrastructure/src/idempotency.rs`）按 actor + `requestId` 去重与回放。URL 中的 `sessionId` 必须进入 Connector command params，从而参与 `requestHash`，不能只存在于路由路径。
+4. 幂等持久化使用 PostgreSQL 18 的 `idempotency_records` 表与 `durable_command_states` 状态表，并补充模型选择相关测试。Connector 的 `RequestCache` 只是进程内 at-most-once 第二道防线，不能替代 Server 重启后仍可查询的持久结果。
+5. POST 审计使用独立动作 `mobile.session.model.select`（见 `server-rs/crates/adapter/src/sessions.rs`），不记录任何凭据或 provider 失败响应中的敏感细节。
 
 持久幂等不能仅依赖 `AgentModel.select` 的「相同选择不重复追加」：在 A → B → A 或超时后重试场景下，请求身份必须由稳定 `requestId` 判断，而不是靠最终模型值猜测。
 
@@ -179,9 +179,9 @@ Connector 必须先做投影前置检查；若为 `migration-required`，返回�
 
 - 上游核查：安装包静态源码与包文档确认原 `persistDefault` 提案在 0.2.2-rc.1 未支持，公开 `agent.model.select` 不改变部署默认。
 - 协议：v1 JSON Schema 与 OpenAPI/AsyncAPI YAML 语法检查通过。
-- Server：`go vet ./...` 与全部 Go 测试通过；模型用例覆盖 read/prompt 授权、严格解码、完整 params、409 错误、同请求重放、参数冲突、Server 重启恢复和撤销后失败关闭。
+- Server：模型接口与持久幂等实现位于 `server-rs/crates/adapter/src/sessions.rs`、`server-rs/crates/app/src/prompt.rs` 与 `server-rs/crates/app/src/durable_command/`，用例范围覆盖 read/prompt 授权、严格解码、完整 params、409 冲突、同请求重放、参数冲突、Server 重启恢复和撤销后失败关闭。旧服务端测试通过记录已清理；现行复验运行 `make check-server-rs` 以及配置 `DSH_CONNECT_REQUIRE_PG=1`、`DSH_CONNECT_TEST_DATABASE_URL` 后的 PostgreSQL 18 集成测试，本次文档更新未重新执行。
 - Connector：类型检查、构建与 109 项单元测试通过；覆盖只读不唤醒 Agent、直接 AgentModel 选择、无效模型不落事件、迁移失败关闭和 prompt/切换串行。
-- 跨层 E2E：真实 Go Server + Connector + 可控 Host 通过，覆盖模型目录、Session-only 切换、默认模型不变、`model/selection` 事件和幂等重放。
+- 跨层 E2E：覆盖模型目录、Session-only 切换、默认模型不变、`model/selection` 事件和幂等重放的跨端场景通过 `make test-e2e`（Rust Server + Connector + 可控 Host，PostgreSQL 18）复验；旧跨端 E2E 通过记录已清理，本次文档更新未重跑。
 - Web/Mobile：Admin TypeScript 检查通过；Mobile ESLint、TypeScript 与 47 项单元测试通过；iOS/Android 生产 JS bundle 导出成功（不等同于原生构建或真机验收）。
 - 全程未修改任何 DSH profile，也没有通过读改写恢复默认模型。
 
@@ -191,7 +191,7 @@ Connector 必须先做投影前置检查；若为 `migration-required`，返回�
 2. **图片准入并发**：覆盖桌面图片 prompt 与移动端切换并发。直接 Agent API 不复用 `selectModel` 私有的 `serializeImageAdmission`；若该场景不能安全验收，P1 必须失败关闭并重新请求上游组合入口，不能退回方案 B。
 3. **Development Build 真机**：只读可看不可切、prompt 可切模型与强度、加载/错误/空目录/迁移状态、跨会话隔离、不确定重试同 requestId、后台恢复与桌面并发切换。
 
-因此，当前结论是**方案 D 的 P0 + P1 已实现并通过分层与仿真验证**，但不能把上述结果描述成真实 DSH 生命周期、真实 Agent 请求或真机验收已经通过。上游 `persistDefault` 不再是阻塞项；若未来上游提供同等的公开会话级组合命令，可再简化 Connector，并优先复用其串行化语义。
+因此，当前结论是**方案 D 的 P0 + P1 已实现**；上述 Connector、Mobile 与协议检查为历史记录，Rust Server 与跨层 E2E 需在现行代码基线上按 8.1 节命令复验，且即使复验通过也不能把结果描述成真实 DSH 生命周期、真实 Agent 请求或真机验收已经通过。上游 `persistDefault` 不再是阻塞项；若未来上游提供同等的公开会话级组合命令，可再简化 Connector，并优先复用其串行化语义。
 
 ## 9. 新建会话模型草稿（2026-11-24）
 

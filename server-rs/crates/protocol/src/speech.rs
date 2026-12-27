@@ -600,13 +600,13 @@ mod tests {
         assert!(catalog.tts.voices.is_empty());
         assert_eq!(serde_json::to_value(&catalog).expect("serialize"), minimal);
 
-        // Go's json.Unmarshal leaves zero values for omitted or null fields and
-        // leaves validation to the caller.
+        // Omitted or null fields deserialize to type defaults, leaving semantic
+        // validation to the caller.
         let defaulted: MobileSpeechCatalogResponse = serde_json::from_value(json!({
             "asr": {"state": null},
             "tts": {"state": "ready", "voices": null, "voice": "stella", "sampleRate": 24000}
         }))
-        .expect("Go-tolerant defaults");
+        .expect("default-tolerant deserialization");
         assert_eq!(defaulted.asr.state, "");
         assert_eq!(defaulted.asr.max_pcm_bytes, 0);
         assert_eq!(defaulted.tts.voices, Vec::<String>::new());

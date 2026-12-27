@@ -419,8 +419,9 @@ pub fn is_pdf(name: &str, mime: &str) -> bool {
     file_extension(name).eq_ignore_ascii_case(".pdf") || normalize_mime(mime) == "application/pdf"
 }
 
-/// Returns the allowlisted Office extension for conversion, matching Go's rules:
-/// extension wins when present; Office MIME is only consulted when name has no extension.
+/// Returns the allowlisted Office extension for conversion: an allowlisted
+/// filename extension wins and a non-allowlisted one returns `None`; Office
+/// MIME is only consulted when the name has no extension.
 pub fn office_extension(name: &str, mime: &str) -> Option<String> {
     let raw_ext = file_extension(name);
     let candidate = raw_ext

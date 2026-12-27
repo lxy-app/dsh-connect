@@ -26,7 +26,7 @@
 - **Connector**：`native-speech.ts` 动态探测可选 `speechController` / `readAloud`，不把实验服务加入静态 inject。ASR 以 16 KiB 分片在内存中收集，固定开始时的 Provider/语言，松手后组装一次规范 WAV 并只调用一次 `transcribe`；重复 finish 失败关闭，取消可中止已提交的 Provider。TTS `start` 只做 plan，`next` 默认每次拉一帧并按真实消息归属逐次复核；停止、授权变更、离线和插件释放都会中止上游。
 - **Server / Protocol**：新增 `speech` scope 和 8 个 Connector 方法、对应 Mobile REST 端点及严格 schema。普通操作同时要求桌面 grant 与有效用户策略；上传/播放操作绑定用户、手机登录设备、桌面和工作区。撤销后只有登记过的原发起者能执行清理；登出、设备/用户吊销、策略收紧会主动取消登记操作。音频不进入 Session 持久事件、附件或审计正文。
 - **移动端双壳**：共享有界上传器保证顺序、尾包 flush、取消和稳定 finish requestId。iOS/Android 用独立 WAV/AudioPlaylist 播放器，鸿蒙用现有原生 PCM 输出；DSH 不暂停、不调速、不写火山缓存、不做任意文本试听，也不静默回退。只对 `idPersistent=true` 的已完成 assistant 回复开放朗读；每次 TTS next 带稳定 requestId，弱网重放不会跳过 PCM。
-- **已验证**：Connector 419 项测试通过；Go Server/Protocol 全量测试通过（含 speech grant、跨手机归属、分片、帧拉取、最终帧重放和策略撤销清理）；主线 Mobile 静态检查及 278 项测试、iOS/Android bundle 导出通过；鸿蒙静态检查、174 项应用测试和 14 项脚本测试通过；Admin 生产构建、`go vet`、PostgreSQL/SQLite 两套跨语言 E2E 通过。
+- **已验证（当时非 Server 项记录）**：Connector 419 项测试通过；主线 Mobile 静态检查及 278 项测试、iOS/Android bundle 导出通过；鸿蒙静态检查、174 项应用测试和 14 项脚本测试通过；Admin 生产构建通过。现行 Rust Server 语音链路由 [speech.rs](../server-rs/crates/adapter/src/speech.rs) 与 [speech_vertical.rs](../server-rs/crates/infrastructure/tests/speech_vertical.rs) 等测试覆盖，需通过 `make check-server-rs`（PostgreSQL 18）验证，本次未重跑。
 - **未验证/限制**：没有调用真实 DeepSeek ASR/TTS，没有做 iOS/Android 原生构建、鸿蒙 HAP 构建或真机语音验收；E2E 的 Host 仿真不等于真实 DSH 语音 Bundle。当前 ASR finish、TTS start/next 受 120 秒 Connector/Server 命令上限约束，超时必须失败并使用原 requestId 查询/重放，不能换新 ID 盲重试。若必须支持更长的本地 SenseVoice 推理，应另做后台 job/status，而不是绕过 AbortSignal。
 
 ## 当前 DSH 实际提供了什么
@@ -116,9 +116,9 @@ sample({ voice, language }, signal) -> AsyncIterable<{ pcm }>    Host 固定句�
 
 ### 2. 协议与 Server 通道
 
-当前 server 与 connector 没有语音端点。并且直接用现有命令通道带音频不可行：
+语音端点已按本节方案实现（见上文「实施状态」）；以下是设计时核对的通道约束，仍适用于理解分片与帧预算：
 
-- Server 的 JSON 请求默认上限是 `MaxPayloadBytes = 64 KiB`（`server/internal/server/config.go`），Connector WebSocket 传输的 `maxPayload` 也是 64 KiB（`connector/dsh-plugin/src/lib/transport.ts`）。
+- Server 语音路由的 JSON body 上限 `BODY_LIMIT` 为 64 KiB（`server-rs/crates/adapter/src/speech.rs` 的 `DefaultBodyLimit`），Connector WebSocket 传输默认 `maxPayload` 也是 64 KiB（`connector/dsh-plugin/src/lib/transport.ts`）；`server-rs` Connector 路由自身的 WS 读上限 `CONNECTOR_READ_LIMIT` 为 448 KiB（`server-rs/crates/adapter/src/connector/route.rs`），但端到端有效载荷仍受上述较小上限约束。
 - 16 kHz 单声道 PCM16 约为 32 KB/s；120 秒原始 WAV 约 3.84 MB，base64 后约 5.12 MB；即使 2 秒录音的 base64 也已超过 64 KiB（扣除 JSON 开销后更早触顶）。因此识别不能走现有 `POST` JSON/WS 命令。
 - 播报可以按 DSH 的 200 ms 帧转发：24 kHz 时一帧 PCM 为 9,600 字节，base64 约 12.8 KB，放入现有 64 KiB 帧有空间；但**仍然需要新的流式协议**，不能把音频混进 Session 的持久 `seq` 事件。逐帧转发也让“首帧即播、不等整条回复合成完”成为可能。
 
@@ -149,7 +149,7 @@ sample({ voice, language }, signal) -> AsyncIterable<{ pcm }>    Host 固定句�
 
 DSH 的转写边界仍是完整录音，但**不必等松手才开始上传**。把“流式上传”做在 DSH 外围，可以去掉松手后的上传耗时；DSH 的 API 不需要改。
 
-1. **开始录音**：创建新的上传会话 `uploadId`。手机把 `useAudioStream` 取得的 16 kHz 单声道 PCM16 按约 500 ms 切片（约 16 KiB 原始 PCM，base64 约 21.3 KiB），通过独立的 HTTP 上传端点逐片发送，带 `uploadId + seq` 和现有访问令牌。Server 校验鉴权与录音上限后，立即用小消息转发给 Connector；Connector 只在内存中按序追加。每片小于现有 64 KiB 的 Connector WebSocket 上限，不需要放开整段音频的 5 MB 消息。
+1. **开始录音**：创建新的上传会话 `uploadId`。手机把 `useAudioStream` 取得的 16 kHz 单声道 PCM16 按约 500 ms 切片（约 16 KiB 原始 PCM，base64 约 21.3 KiB），通过独立的 HTTP 上传端点逐片发送，带 `uploadId + seq` 和现有访问令牌。Server 校验鉴权与录音上限后，立即用小消息转发给 Connector；Connector 只在内存中按序追加。每片小于上述 64 KiB 的语音 body / Connector 默认帧上限，不需要放开整段音频的 5 MB 消息。
 2. **松手**：发送结束片与 `end`。Connector 检查总字节/时长，补齐规范 WAV 头，然后**只调用一次** `speechController.transcribe`。计费仍是一次完整录音。Server 与 Connector 都不落盘。
 3. **取消、断线、切会话或超时**：丢弃该 `uploadId` 的缓存，不调用云识别；状态不写入 DB、附件、审计正文或 Session。上传分片失败可以按 `uploadId + seq` 显式重传去重，但**转写请求不自动重试**。
 4. **上限**：以 `speechController.catalog()` 为准（当前默认 4 MiB / 120 秒），Server 与 Connector 两侧都检查；超限应提前停止并提示。

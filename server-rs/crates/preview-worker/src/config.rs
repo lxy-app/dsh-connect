@@ -41,8 +41,8 @@ impl std::fmt::Debug for WorkerConfig {
 }
 
 impl WorkerConfig {
-    /// Loads the same environment variables as the Go Worker. Empty optional
-    /// values use the Go defaults; malformed or non-positive limits fail closed.
+    /// Loads the Worker's environment variables. Empty optional values use the
+    /// documented defaults; malformed or non-positive limits fail closed.
     pub fn from_env() -> Result<Self, ConfigError> {
         for name in ENVIRONMENT_VARIABLES {
             if let Err(std::env::VarError::NotUnicode(_)) = std::env::var(name) {
@@ -107,7 +107,7 @@ pub enum ConfigError {
     MissingToken,
     #[error("DSH_CONNECT_MAX_PREVIEW_BYTES must be a positive integer")]
     InvalidMaxBytes,
-    #[error("DSH_CONNECT_PREVIEW_TIMEOUT must be a positive Go duration")]
+    #[error("DSH_CONNECT_PREVIEW_TIMEOUT must be a positive duration")]
     InvalidTimeout,
     #[error("DSH_CONNECT_PREVIEW_CONCURRENCY must be an integer between 1 and 64")]
     InvalidConcurrency,
@@ -115,8 +115,8 @@ pub enum ConfigError {
     NonUnicodeEnvironment(&'static str),
 }
 
-/// Parses Go `time.ParseDuration` syntax with the same nanosecond units and
-/// int64-nanosecond range. The configuration layer additionally rejects zero.
+/// Parses duration strings with `ns`/`us`/`µs`/`ms`/`s`/`m`/`h` units, fractional
+/// components, and an int64-nanosecond range. The configuration layer rejects zero.
 fn parse_go_duration(raw: &str) -> Option<Duration> {
     let raw = raw.strip_prefix('+').unwrap_or(raw);
     if raw.starts_with('-') {
@@ -180,8 +180,8 @@ fn parse_go_duration(raw: &str) -> Option<Duration> {
     Some(Duration::from_nanos(total_nanos as u64))
 }
 
-/// Mirrors Go's bounded float64 fraction accumulation. In particular, very
-/// long fractions stop accumulating instead of becoming `inf / inf = NaN`.
+/// Accumulates fractional digits in bounded `f64` arithmetic. Very long
+/// fractions stop accumulating instead of becoming `inf / inf = NaN`.
 fn fraction_nanos(digits: &str, unit_nanos: u128) -> u128 {
     let mut value = 0_f64;
     let mut scale = 1_f64;

@@ -4,7 +4,7 @@ use dsh_connect_domain::{DeviceId, DurableMethod, RequestId, UserId};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-/// Hashes the exact Go-compatible command params used by the v1 durable idempotency record.
+/// Hashes the exact command params used by the v1 durable idempotency record.
 pub fn request_hash(method: DurableMethod, device_id: &DeviceId, params: &[u8]) -> String {
     let params = if params == b"null" { b"{}" } else { params };
     let mut digest = Sha256::new();

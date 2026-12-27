@@ -27,8 +27,7 @@ server_url = "https://connect.example.com"
 trusted_proxy_cidrs = []
 
 # Explicitly enable business API once PostgreSQL 18 DSN and secrets are set.
-# Only a dedicated migration run may set run_migrations = true; never run Go and
-# Rust migrations concurrently against the same database.
+# Only one dedicated migration run may set run_migrations = true for a database.
 api_enabled = true
 run_migrations = false
 

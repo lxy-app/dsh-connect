@@ -21,7 +21,7 @@ use super::{ConnectorHub, ConnectorTransport};
 use crate::event_hub::EventHub;
 use crate::interactions::InteractionService;
 
-// Preserve Go's bounded legacy Expert envelope: 6 * 64 KiB manifest escaping + 64 KiB.
+// Bounded Expert command envelope allowance: 6 * 64 KiB manifest escaping + 64 KiB.
 const CONNECTOR_READ_LIMIT: usize = 448 * 1024;
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
 

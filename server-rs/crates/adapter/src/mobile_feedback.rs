@@ -31,7 +31,7 @@ use time::OffsetDateTime;
 
 use crate::connector::ConnectorHub;
 
-/// Feedback bodies never carry audio; match Go's default `MaxPayloadBytes` (64 KiB).
+/// Feedback bodies never carry audio; the default maximum body size is 64 KiB.
 pub const MOBILE_FEEDBACK_BODY_LIMIT: usize = 64 * 1024;
 pub const MOBILE_FEEDBACK_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const PUT_INVALID_MESSAGE: &str = "valid requestId, sessionId, messageId, deviceId, workspaceId, rating and ifVersion are required";
@@ -84,7 +84,7 @@ impl MobileFeedbackService {
         self
     }
 
-    /// Optional Go-style session mutation audit (`mobile.session.feedback.put/delete`).
+    /// Optional session mutation audit (`mobile.session.feedback.put/delete`).
     /// Only action/session/result and the original client `requestId` are recorded,
     /// never `note` or other feedback content.
     pub fn with_audit_store(mut self, store: Arc<dyn AdminStore>) -> Self {

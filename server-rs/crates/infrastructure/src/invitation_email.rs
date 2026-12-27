@@ -158,14 +158,14 @@ impl SmtpInvitationEmailSender {
                 .map_err(|_| InvitationEmailSendError)?;
             io = BufStream::new(Socket::Tls(Box::new(tls)));
             tls_active = true;
-            // RFC 3207 / Go net/smtp re-issues EHLO after TLS is established.
+            // RFC 3207: re-issue EHLO after TLS is established.
             extensions = ehlo_or_helo(&mut io).await?;
         }
 
         if !self.username.is_empty() {
             let is_localhost = matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1");
             if !tls_active && !is_localhost {
-                // PlainAuth refuses to release credentials over unencrypted non-localhost links.
+                // Refuse to send AUTH PLAIN credentials over unencrypted non-localhost links.
                 return Err(InvitationEmailSendError);
             }
             let payload = format!("\x00{}\x00{}", self.username, self.password.expose_secret());
@@ -221,7 +221,8 @@ async fn ehlo_or_helo(
         }
         return Ok(extensions);
     }
-    // Go net/smtp falls back to HELO when EHLO fails; STARTTLS check later still refuses missing STARTTLS.
+    // Fall back to HELO when EHLO fails (returning no extensions); the caller's
+    // mandatory STARTTLS check still refuses missing STARTTLS.
     send_command(io, b"HELO localhost\r\n").await?;
     read_reply(io, Expected::Exact(250)).await?;
     Ok(HashSet::new())
@@ -376,7 +377,7 @@ fn split_smtp_address(address: &str) -> Result<(String, u16), SmtpEmailError> {
     Ok((host.to_owned(), port))
 }
 
-/// Go `validInvitationMailbox` equivalent for bare ASCII addresses (no display name or header injection).
+/// Validates a bare ASCII mailbox address (no display name or header injection).
 pub(crate) fn valid_smtp_mailbox(address: &str) -> bool {
     if address.is_empty() || address.len() > 254 || address.contains([' ', '\t', '\r', '\n', '\0'])
     {
@@ -455,7 +456,8 @@ pub(crate) fn build_invitation_email_message(
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
-/// Exact Go `mime/quotedprintable.Writer` (76-char line limit, soft breaks, trailing space encoding).
+/// MIME quoted-printable encoding (RFC 2045): 76-char line limit, soft breaks,
+/// and trailing space encoding.
 fn quoted_printable_encode(input: &[u8]) -> Vec<u8> {
     struct Qp {
         out: Vec<u8>,
@@ -525,7 +527,7 @@ fn quoted_printable_encode(input: &[u8]) -> Vec<u8> {
         i: 0,
         cr: false,
     };
-    // Feed through the exact simple-write batching used by Go's Writer.Write.
+    // Batch consecutive unescaped printable/whitespace runs; escape other bytes individually.
     let mut batch_start = 0_usize;
     for (i, &b) in input.iter().enumerate() {
         let simple =

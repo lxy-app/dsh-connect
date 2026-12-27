@@ -9,7 +9,7 @@ DSH Connect 的公开宣传与产品展示主页。基于 **Next.js 16 App Route
 - `output: 'export'`：构建时生成静态页面，不需要线上 Node.js 运行时。
 - `basePath: '/dsh-connect'`：Next.js JS/CSS 和公开资源统一使用该部署前缀。
 - 静态内容优先使用 Server Components；菜单、主题和演示交互使用独立 Client Components。
-- 所有交互演示只修改浏览器内存，不连接 Go Server、DSH 或真实审批链路。
+- 所有交互演示只修改浏览器内存，不连接 Rust Server、DSH 或真实审批链路。
 
 ## 本地开发
 

@@ -347,7 +347,7 @@ impl InvitationService {
         } else {
             expires_in_hours
         };
-        // Match Go's exact order: validate the raw note before trimming for storage.
+        // Validate the raw note before trimming for storage.
         if !(1..=MAX_INVITATION_TTL_HOURS).contains(&hours)
             || internal_note.chars().count() > MAX_INVITATION_NOTE_RUNES
             || internal_note.contains(['\0', '\r', '\n'])
@@ -437,7 +437,7 @@ impl InvitationService {
         let now = now_utc_millis();
         let ip_key = format!("email:{source_ip}");
         let email_key = format!("email-address:{email}");
-        // Go short-circuit ||: when IP key is blocked, the email key is not consumed.
+        // Short-circuit ||: when the IP key is blocked, the email key is not consumed.
         if !self.limiter.consume(&ip_key, now) || !self.limiter.consume(&email_key, now) {
             return Err(InvitationError::EmailRateLimited);
         }
@@ -567,7 +567,7 @@ impl InvitationService {
 
         let password_for_hash = password.to_owned();
         let password_hash = tokio::task::spawn_blocking(move || {
-            // Match Go bcrypt.DefaultCost (10); embedded cost lets Go and Rust verify each other's hashes.
+            // Use bcrypt cost 10; the embedded cost parameter lets verifiers check stored hashes.
             bcrypt::hash(password_for_hash, 10)
         })
         .await
@@ -737,7 +737,7 @@ impl InvitationError {
     }
 }
 
-/// Bounded in-process guard matching Go `invitationRateLimiter`.
+/// Bounded in-process rate limiter for invitation endpoints.
 /// Public multi-replica deployments still need equivalent ingress limits.
 #[derive(Default)]
 pub struct InvitationRateLimiter {
@@ -917,7 +917,7 @@ fn activation_protocol_error_code(error: &InvitationError) -> &'static str {
     }
 }
 
-/// Exact Go `server.validEmail` rule (applied after `NormalizeEmail`).
+/// Invitation email format rule (applied after email normalization).
 fn valid_invitation_email(email: &str) -> bool {
     if email.is_empty() || email.len() > 254 {
         return false;

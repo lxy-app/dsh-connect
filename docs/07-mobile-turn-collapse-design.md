@@ -25,11 +25,11 @@
 | Connector 实时流 | 原样转发 `session.event`（含 `tool/call`/`tool/result`/`turn/start`） | `host-session-adapter.ts:442-461` |
 | 移动端流处理 | 只对 `assistant/message`、`user/message`、`turn/end` 触发刷新，其余忽略 | `apps/mobile/src/lib/session-stream.ts:159-164` |
 | 移动端渲染 | 每条消息一个气泡 + 一条页脚；>700 字才折叠，且折叠的是文本不是步骤 | `chat-screen.tsx:1188`、`:1238-1271` |
-| 协议 | `MobileMessage` 只有 `text`/`toolName`/`toolCallId`，没有 Turn 归属 | `server/internal/protocol/types.go:448`、`apps/mobile/src/types/mobile.ts:144` |
+| 协议 | 设计时 `MobileMessage` 只有 `text`/`toolName`/`toolCallId`，没有 Turn 归属（现已增加 `turn` 等可选字段） | `server-rs/crates/protocol/src/transcript.rs`、`apps/mobile-shared/types/mobile.ts` |
 
 顺带确认两个已具备的条件：
 
-- `MobileTranscript` 已有 `active`、`turnEndSeq`（`apps/mobile/src/types/mobile.ts:158-168`），判断"这个 Turn 是否结束"不需要新字段。
+- `MobileTranscript` 已有 `active`、`turnEndSeq`（`apps/mobile-shared/types/mobile.ts`），判断"这个 Turn 是否结束"不需要新字段。
 - 长消息折叠、页脚朗读、附件挂载都是按消息粒度写的，分组后需要跟着改归属。
 
 **待核实**：截图里两张只显示 `...` 的卡片，从代码里找不到占位实现（全仓库没有 `...`/`…` 占位渲染），推测是 DSH 记录的空文本或仅附件消息。M1 加一条"纯占位片段不单独成卡"的规则即可覆盖；若真实数据确认是 `role=tool` 的消息漏过滤，另开修复。
@@ -145,12 +145,12 @@
 
 改造点：
 
-1. `connector/dsh-plugin/src/lib/host-session-adapter.ts:275-315`：把 `tool/call`+`tool/result` 配对投影成步骤消息（callId 配对，`isError` → `status: 'error'`），并给所有消息补 `turn`。
-2. `server/internal/protocol/types.go:448`：`MobileMessage` 增字段；`protocol/schemas/v1/mobile.schema.json:719` 与 `protocol/openapi.yaml:519` 同步。
-3. `apps/mobile/src/types/mobile.ts:144`、`apps/mobile/src/lib/mobile-api.ts:655-665`：解析新字段（严格解码、缺省即老行为）。
-4. Server 侧目前是纯透传（`server/internal/server/mobile_access.go:414-470`），不需要逻辑改动，只跟着协议 DTO 走。
+1. `connector/dsh-plugin/src/lib/host-session-adapter.ts`：把 `tool/call`+`tool/result` 配对投影成步骤消息（callId 配对，`isError` → `status: 'error'`），并给所有消息补 `turn`。
+2. `server-rs/crates/protocol/src/transcript.rs`：`MobileMessage` 增字段（使用 `Option`/默认值并配 `skip_serializing_if` 保持向后兼容）；`protocol/schemas/v1/mobile.schema.json` 与 `protocol/openapi.yaml` 同步。
+3. `apps/mobile-shared/types/mobile.ts`、`apps/mobile/src/lib/mobile-api.ts`：解析新字段（严格解码、缺省即老行为）。
+4. Rust Server 侧在 `server-rs/crates/adapter/src/sessions.rs`（`read_transcript`）将 Connector 响应解码为协议 DTO 后返回，新增字段必须在 `MobileMessage` DTO 与序列化路径中保留；Server 只做 read 授权复核与附件状态学习（`AttachmentService::learn_transcript`），不引入额外工具逻辑。
 
-**建议**：A → B → C 顺序落地，A 与 B 可以在一个 PR，C 单独 PR 并跑 `make test-e2e`。
+**建议**：A → B → C 顺序落地，A 与 B 可以在一个 PR，C 单独 PR 并运行 `make check-server-rs` 与 `make test-e2e`（Rust Server + PostgreSQL 18）。
 
 ## 6. 移动端实现要点
 
@@ -188,7 +188,7 @@
 - 断线重连后步骤不重复、不丢失（以 `(sessionId, seq)` 去重）。
 - 老 Connector（无 `turn`/`stepKind`）连新 App：退化为"按 user 消息分组 + 只有叙述片段"，不崩、不空白。
 - 载荷不超 64 KiB：长 Turn 的 `detail` 预算生效。
-- 通过 `npm --prefix apps/mobile run check`；Connector 侧补步骤投影单测并通过 `make test-connector`；改协议后跑 `make test-e2e`。
+- 通过 `npm --prefix apps/mobile run check` 与 `npm --prefix apps/mobile-harmony run check`；Connector 侧补步骤投影单测并通过 `make test-connector`；改协议后运行 `make check-server-rs` 与 `make test-e2e`（Rust Server + PostgreSQL 18）。
 
 ## 9. 待确认
 

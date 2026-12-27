@@ -122,7 +122,7 @@
 
 ### 阶段 C：真实消息反馈
 
-以 DSH Session Log 为反馈唯一事实源，不在 Go Server 另建评价数据库或保存反馈结果：
+以 DSH Session Log 为反馈唯一事实源，不在 Rust Server 另建评价数据库或保存反馈结果：
 
 1. Connector 仅在真实 `payload.id` 存在时输出 `MobileMessage.idPersistent=true`；移动端仅对 `group.final.idPersistent===true` 的闭合回复开放反馈，合成 `message-{seq}` 仅保留展示能力。
 2. 目标使用真实 `group.final.id`，禁止数组下标、播放 key 或合成 ID。
@@ -164,9 +164,8 @@
 - 主线 Mobile：ESLint、TypeScript 通过；rebase 到最新 `origin/main` 后 211 项测试通过；iOS/Android JS bundle 均导出成功，新增图标已进入产物。
 - 鸿蒙：ESLint、TypeScript 通过；159 项 TS 测试与 14 项脚本测试通过。
 - Connector：严格类型检查、构建通过；rebase 到最新 `origin/main` 后 213 项测试通过。
-- Server：`go vet ./...` 通过；SQLite 下 `go test ./... -count=1` 全部通过。
-- 可控 Host 的 SQLite E2E 通过：反馈 list/put/delete、prompt-only 权限、进程内防重、缓存丢失后的 CAS/absent 重试、越权、版本冲突及 Host 能力缺失均覆盖。它是协议仿真，不是真实 DSH 生命周期验收。
-- PostgreSQL E2E 未通过执行门槛：本机 `127.0.0.1:5432` 拒绝连接；不把 SQLite 结果写成 PostgreSQL 已通过。
+- Server：反馈接口与 DTO 实现位于 `server-rs/crates/adapter/src/mobile_feedback.rs` 与 `server-rs/crates/protocol/src/mobile_feedback.rs`。旧服务端测试通过记录已清理；现行复验在仓库根目录运行 `make check-server-rs`，并配置 `DSH_CONNECT_REQUIRE_PG=1` 与 `DSH_CONNECT_TEST_DATABASE_URL` 强制运行 PostgreSQL 18 集成测试。本次文档更新未重新执行测试。
+- 可控 Host 跨端 E2E 场景覆盖：反馈 list/put/delete、prompt-only 权限、进程内防重、缓存丢失后的 CAS/absent 重试、越权、版本冲突及 Host 能力缺失。现行复验运行 `make test-e2e`（Rust Server + PostgreSQL 18，默认拉起独立临时 PostgreSQL 18 容器，需 Docker；也可用 `DSH_CONNECT_E2E_DATABASE_URL` 指定专用测试库）。旧数据库 E2E 通过结论不再保留，未实际运行 `make test-e2e` 前不得宣称 PostgreSQL 18 E2E 已通过；Host 仿真也不等于真实 DSH 生命周期验收。
 - iOS：CNG 与 CocoaPods 成功，`ExpoClipboard 58.0.4` 已进入真实 Pod 依赖；Xcode 16.3 进入实际编译后，因 SDK 58 依赖要求 Swift tools 6.2、本机仅 6.1 而失败，未生成可用 App。需要与 SDK 58 匹配的新版 Xcode 后重试。
 - Android：本机 SDK/NDK/Java 可用，但官方 Gradle 9.4.1 分发包下载超时，未进入实际编译，未生成 APK。
 - 鸿蒙：本机缺少 DevEco 与可用签名材料，未执行 HAP 编译或安装。

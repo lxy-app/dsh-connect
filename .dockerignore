@@ -10,7 +10,6 @@
 **/coverage
 **/*.tsbuildinfo
 **/*.log
-server/data
 server-rs/target
 server-rs/config.toml
 server-rs/config.local.toml

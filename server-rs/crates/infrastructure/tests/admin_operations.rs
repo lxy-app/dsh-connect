@@ -680,7 +680,7 @@ async fn overview_end_to_end_real_pg_ws_trend_pending_warnings_and_tz() {
         .await
         .expect("place completion");
     }
-    // Explicit empty error_code counts as success (matches Go); non-prompt method never counts.
+    // Explicit empty error_code counts as success; non-prompt method never counts.
     sqlx::query(
         "UPDATE idempotency_records SET error_code = '' WHERE request_id = 'req-p-yesterday'",
     )

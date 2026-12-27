@@ -30,7 +30,7 @@ export function Security() {
           <div className="architecture-flow">
             <div className="architecture-node"><Icon name="phone" /><strong>Mobile App</strong><small>授权范围内的操作</small></div>
             <div className="architecture-link"><div className="architecture-link-line" />HTTPS / WSS</div>
-            <div className="architecture-node"><Icon name="layers" /><strong>Go Server</strong><small>认证 · 授权 · 中继</small></div>
+            <div className="architecture-node"><Icon name="layers" /><strong>Rust Server</strong><small>认证 · 授权 · 中继</small></div>
             <div className="architecture-link"><div className="architecture-link-line" />Outbound WSS</div>
             <div className="architecture-node"><Icon name="monitor" /><strong>DSH Desktop</strong><small>Connector + Host API</small></div>
           </div>

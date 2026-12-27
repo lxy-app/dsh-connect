@@ -13,7 +13,7 @@
 不需要：
 
 - 安装 DSH 插件。
-- 启动 Go Server 或 Web Server。
+- 启动后端 Server 或 Web Server。
 - 安装 React、React Native 或 Node 依赖。
 - 连接 DeepSeek Harness。
 - 访问互联网。
@@ -33,7 +33,7 @@
 ### 原型不包含
 
 - 真实 DSH Host API 调用。
-- 真实 Go Server、认证、WSS 或数据库。
+- 真实 Server、认证、WSS 或数据库。
 - 真实 React Native 工程。
 - 真实会话、工具执行或审批。
 - 真实二维码配对、推送或设备吊销。
@@ -79,7 +79,7 @@
 - Server 地址。
 - 配对码输入框。
 - 主动 WSS 连接说明。
-- Connector 与 DSH Host API、Go Server、App 的关系。
+- Connector 与 DSH Host API、Server、App 的关系。
 
 也可以直接通过顶部“桌面 Connector”进入，并点击“使用演示配对码”。
 
