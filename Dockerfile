@@ -2,8 +2,7 @@ ARG DOCKER_REGISTRY=docker.m.daocloud.io/library
 ARG RUST_VERSION=1.100.1
 ARG ALPINE_VERSION=3.22
 
-# Shared Rust source stage. Both build stages below inherit Docker's target
-# platform, and no Go toolchain or Go Server artifact is part of this file.
+# Shared Rust source stage. Both build stages below inherit Docker's target platform.
 FROM ${DOCKER_REGISTRY}/rust:${RUST_VERSION}-alpine AS rust-source
 WORKDIR /src/server-rs
 RUN mkdir -p "${CARGO_HOME:-/usr/local/cargo}" \
@@ -27,11 +26,11 @@ RUN cargo build --release --locked --package dsh-connect-preview-worker
 FROM ${DOCKER_REGISTRY}/alpine:${ALPINE_VERSION} AS preview-worker
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/lxy-app/dsh-connect"
-ARG APK_REPOSITORY_HOST=
+ARG APK_REPOSITORY_HOST=mirrors.aliyun.com
 RUN if [ -n "$APK_REPOSITORY_HOST" ]; then \
         sed -i "s#dl-cdn.alpinelinux.org#${APK_REPOSITORY_HOST}#g" /etc/apk/repositories; \
     fi \
-    && apk add --no-cache ca-certificates tzdata libreoffice font-noto-cjk ttf-dejavu \
+    && apk add --no-cache ca-certificates curl tzdata libreoffice font-noto-cjk ttf-dejavu \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app
 WORKDIR /app
@@ -57,7 +56,11 @@ LABEL org.opencontainers.image.title="DSH Connect Rust Server" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/lxy-app/dsh-connect"
-RUN apk add --no-cache ca-certificates tzdata \
+ARG APK_REPOSITORY_HOST=mirrors.aliyun.com
+RUN if [ -n "$APK_REPOSITORY_HOST" ]; then \
+        sed -i "s#dl-cdn.alpinelinux.org#${APK_REPOSITORY_HOST}#g" /etc/apk/repositories; \
+    fi \
+    && apk add --no-cache ca-certificates curl tzdata \
     && addgroup -S -g 10001 app \
     && adduser -S -D -H -u 10001 -G app app \
     && mkdir -p /app /data/attachments \
