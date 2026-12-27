@@ -10,7 +10,7 @@ import (
 
 func TestExpertSchemasAreStrictAndSupportExplicitClear(t *testing.T) {
 	commandMethod := readSchemaNode(t, "commands.schema.json", "$defs", "Command", "properties", "method")
-	requireSchemaEnum(t, commandMethod, MethodExpertLocalList, MethodSessionExpertGet, MethodSessionExpertPrompt)
+	requireSchemaEnum(t, commandMethod, MethodExpertLocalList, MethodSessionExpertPrompt)
 	reverseMethod := readSchemaNode(t, "commands.schema.json", "$defs", "ConnectorRequest", "properties", "method")
 	requireSchemaEnum(t, reverseMethod, ConnectorMethodExpertSubmissionCreate, ConnectorMethodExpertCatalogList, ConnectorMethodExpertCatalogGet)
 	requireSchemaEnum(t, readSchemaNode(t, "errors.schema.json"), CodeExpertVersionConflict, CodeExpertDependencyUnsupported, CodeUnsupportedContent, CodeOutcomeUnknown)
@@ -38,9 +38,8 @@ func TestExpertSchemasAreStrictAndSupportExplicitClear(t *testing.T) {
 		"ExpertRef", "ExpertRelease", "AdminExpertSubmissionListResponse", "AdminExpertApproveRequest",
 		"AdminExpertRejectRequest", "AdminExpertWithdrawRequest", "ExpertSubmissionCreateParams",
 		"ExpertCatalogListParams", "ExpertCatalogGetParams", "ExpertCatalogItem", "ExpertCatalogListResult",
-		"ExpertLocalListParams", "SessionExpertGetParams", "ExpertTextContentPart", "SessionExpertPromptParams",
-		"SessionExpertPromptResult", "MobileExpertSummary", "MobileExpertListResponse", "SessionExpertRef",
-		"MobileSessionExpertResponse", "MobileExpertPromptRequest",
+		"ExpertLocalListParams", "ExpertTextContentPart", "SessionExpertPromptParams",
+		"SessionExpertPromptResult", "MobileExpertSummary", "MobileExpertListResponse", "MobileExpertPromptRequest",
 	} {
 		definition := readSchemaNode(t, "expert.schema.json", "$defs", name)
 		if definition["additionalProperties"] != false {
@@ -55,10 +54,6 @@ func TestExpertSchemasAreStrictAndSupportExplicitClear(t *testing.T) {
 	if params["maxItems"] != float64(1) || params["minItems"] != float64(1) {
 		t.Fatalf("expert prompt must contain exactly one text part: %+v", params)
 	}
-	state := readSchemaNode(t, "expert.schema.json", "$defs", "MobileSessionExpertResponse")
-	requireSchemaProperties(t, state, "sessionId", "workspaceId", "status", "current", "pending", "currentClear", "pendingClear", "error")
-	requireSchemaEnum(t, readSchemaNode(t, "expert.schema.json", "$defs", "MobileSessionExpertResponse", "properties", "status"), "ready", "unknown")
-
 	// Keep the conditional clearing semantics explicit in the contract file.
 	raw, err := os.ReadFile("../../../protocol/schemas/v1/expert.schema.json")
 	if err != nil {
@@ -69,8 +64,6 @@ func TestExpertSchemasAreStrictAndSupportExplicitClear(t *testing.T) {
 		`"required": ["clearExpert"]`,
 		`"properties": {"clearExpert": {"const": true}}`,
 		`"properties": {"clearExpert": {"const": false}}`,
-		`"not": {"required": ["current", "currentClear"]}`,
-		`"not": {"required": ["pending", "pendingClear"]}`,
 		`"compilerVersion": {"const": "dsh-connect-role-v1"}`,
 		`"compilerVersion": {"const": "dsh-connect-role-v2"}`,
 		`"required": ["behavior"]`,
@@ -124,7 +117,6 @@ func TestExpertOpenAPIAndAsyncAPIContracts(t *testing.T) {
 		"/v1/admin/experts/submissions/{releaseId}/reject":  {"post": "rejectAdminExpertSubmission"},
 		"/v1/admin/experts/versions/{releaseId}/withdraw":   {"post": "withdrawAdminExpertVersion"},
 		"/v1/mobile/devices/{deviceId}/experts":             {"get": "listMobileDeviceExperts"},
-		"/v1/mobile/sessions/{sessionId}/expert":            {"get": "getMobileSessionExpert"},
 		"/v1/mobile/sessions/{sessionId}/expert/prompt":     {"post": "promptMobileSessionExpert"},
 	}
 	ids := map[string]bool{}
@@ -182,7 +174,7 @@ func TestExpertOpenAPIAndAsyncAPIContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, method := range []string{
-		MethodExpertLocalList, MethodSessionExpertGet, MethodSessionExpertPrompt,
+		MethodExpertLocalList, MethodSessionExpertPrompt,
 		ConnectorMethodExpertSubmissionCreate, ConnectorMethodExpertCatalogList, ConnectorMethodExpertCatalogGet,
 		"clearExpert:true",
 	} {

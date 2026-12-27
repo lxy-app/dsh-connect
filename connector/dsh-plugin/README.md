@@ -4,7 +4,7 @@
 
 当前兼容 **DSH `^0.4.0-alpha.1`**（对应插件 `0.4.1`），不再支持 0.3.x 或 0.2.x；Node 要求 `^24.22.3 || >=26.13.1`。DSH 0.4.x（含 `0.4.0-alpha.1`）请安装 `@lxyapp/dsh-connect@0.4.1`；DSH 0.3.x 请安装 `@lxyapp/dsh-connect@0.3.3`；DSH 0.2.x 请安装 `@lxyapp/dsh-connect@0.2.x`。DSH 按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围外会在启动时直接禁用 bundle，侧边栏不会出现 Connector 面板，不能使用“版本豁免”代替适配。
 
-0.4 适配核对了 `v0.3.0-rc.1` 至 `v0.4.0-alpha.1` 的相关升级指南和实际运行接口。Workspace 不再暴露 `Workspace.path`，Connector 统一通过 `workspace.defaultEnvironmentId` 与 `workspaceRegistry.environments.mainDirectory()` 读取默认 Environment 的主目录；线上 `WorkspaceInfo.path` 的名称与含义保持不变，授权仍按稳定 workspace id 和真实 `sessionIds` 归属执行，附件根目录无法解析时失败关闭。Session list 仍只发送 `cursor`，历史仍使用 `SessionController.events()`；`agents.create()`、prompt/follow/projection、反馈、附件、上传、模型选择与交互事件的现有公开调用保持兼容，未把 AgentFactory 的内部迁移误套到 `agents.create()` 调用方。Web Client 的 inputTriggers、`sessions.sessionOf`、conversation input、userText、现有 Slot 与 `useTheme` 均已对照 0.4 源码及实时 Slot 目录核对，manifest 也补齐了直接使用的 Client 包。旧专家 guard API 缺席不会跳过历史预选事实检查，含退役历史的 Session 继续失败关闭。
+0.4 适配核对了 `v0.3.0-rc.1` 至 `v0.4.0-alpha.1` 的相关升级指南和实际运行接口。Workspace 不再暴露 `Workspace.path`，Connector 统一通过 `workspace.defaultEnvironmentId` 与 `workspaceRegistry.environments.mainDirectory()` 读取默认 Environment 的主目录；线上 `WorkspaceInfo.path` 的名称与含义保持不变，授权仍按稳定 workspace id 和真实 `sessionIds` 归属执行，附件根目录无法解析时失败关闭。Session list 仍只发送 `cursor`，历史仍使用 `SessionController.events()`；`agents.create()`、prompt/follow/projection、反馈、附件、上传、模型选择与交互事件的现有公开调用保持兼容，未把 AgentFactory 的内部迁移误套到 `agents.create()` 调用方。Web Client 的 inputTriggers、`sessions.sessionOf`、conversation input、userText、现有 Slot 与 `useTheme` 均已对照 0.4 源码及实时 Slot 目录核对，manifest 也补齐了直接使用的 Client 包。旧专家 Session 状态运行时与历史提示已移除，不再提供旧角色回退或兼容核对。
 
 DSH 0.4 自身会把 Workspace/Schedule 持久数据升级到新版本，并可能在新会话轮次写入旧版无法读取的事件；本 Connector 不执行也不回退这项 Host 数据迁移。若需要保留回退 DSH 0.3 的能力，必须在首次启动 0.4 之前停止 DSH 并备份 `<DSH_HOME>/storages/workspace.json`、`schedule.json`（或对应 SQLite 数据库）；已经运行 0.4 后，不要仅靠降级 Connector 或 DSH 试图回滚。上游模型目录也可能删除旧模型或推理档位，升级后出现 `model_unavailable` 时应先在 DSH 中重新选择有效模型。
 
@@ -38,8 +38,7 @@ DSH 0.4 自身会把 Workspace/Schedule 持久数据升级到新版本，并可�
 - follow opening snapshot、持久事件去重/空洞检测、assistant stream 独立坐标；移动端 follow 使用 `compact` 省略大快照，assistant stream 归一化为 `start/delta/end` 文本增量；最后一个 App 事件连接关闭后显式 unfollow。
 - 插件卸载/断连时取消 Host 调用和旧 follow；恢复以 DSH snapshot 为准。
 - 通过同一条已认证出站 WSS 发送 `request` 信封：`pair.updateGrants` 更新桌面自身授权范围，`interaction.audience` 查询当前有无具备用户级 `approve` 权限的 active 手机（旧 Server 仍按“正在轮询”判定）。
-- 旧 Expert 专用链已进入**停写退役**：全局 `/expert` 命令不再注册，旧桌面 Owner RPC 的新建/准备/提交/目录安装/专用发送，以及旧移动远程目录和专用发送均明确返回 `method_not_supported`，不会回落普通 `session.prompt`。旧 `/dsc-expert-*` 草稿与手输 `/expert` 在浏览器 Client 正常加载时由墓碑 Source 拦截并留稿；旧 Session 投影、冻结请求只读对账、Admin 历史详情与原数据仍保留，不声称已永久清库。已接受的旧 requestId 仍按 Server 持久结果回放，未知结果不得换 ID 盲重发。
-- 旧 Runtime 保留 `dshConnectExpert` 历史事件折叠与当前角色的只读防护；当前 Connector 会在普通远端 prompt 准入前检查旧请求事实，在 `agent/pre-step` 拒绝历史旧会话进入模型，新「＋ 专家」浮层也拒绝在旧状态/未知状态会话插入新 Skill 引用；旧会话风险提示与核对状态改在输入框上方的 Composer dock 常驻横幅展示，不再进入 28px 工具行（`dsc-expert-warning`），避免长文案撑高输入框。专家状态读取对未直接加入 Workspace 的子智能体/侧边 Session 使用 `sessionQuery.traceSession()` 沿 `parentSession` 血缘解析所属 Workspace；普通子智能体不再误报旧专家风险，血缘或历史仍无法确认时继续失败关闭。当前 DSH rc.5 缺少可验证的原生发送前强守卫：旧 Session 的浏览器原生 Send 仍可能先写入 user/message 或清除草稿，即使随后拒绝模型请求。应新建普通会话继续；插件缺席/半加载时 `/expert` 仍可能被当普通文本。新本机 AI 创建/单条 `dshc-expert-*` Skill 路径独立，不受旧命令退役影响。物理数据删除及迁移需另行确认，参见 [退役计划](../../docs/19-legacy-expert-retirement-plan.md)。
+- 旧 Expert 的 Session 状态运行时、历史角色投影、冻结请求恢复区、状态警告和私有墓碑 Source 已移除；普通 prompt 与 Generated Expert prompt 不再检查或回退旧专家状态。旧专用移动目录/发送的服务端退役拒绝及历史幂等回放仍保留，Admin 历史审计与原数据不做物理删除。新本机 AI 创建/单条 `dshc-expert-*` Skill 路径独立，参见 [退役记录](../../docs/19-legacy-expert-retirement-plan.md)。
 
 ## 安全边界
 
@@ -135,8 +134,6 @@ Host `ctx.provide('dshConnectConnector')` 供 Host 内集成使用，Web 面板�
 | `expert.avatar.default.get` | Owner-only 未保存草稿的默认头像预览；仅接收安全 `name/displayName`，返回确定性字符、配色和默认 revision |
 | `expert.avatar.builtin.list` | Owner-only 内置头像目录；逐资源重新校验，返回 12 组男女 PNG data URL、实际内容修订、目录修订和不可用项，不调用模型、不返回文件路径 |
 | `expert.invocation.check/status/dismiss` | Owner-only 单条专家发送前核对（精确修订仍在、Host 守卫就绪、Skill 仍解析到本提供者）、模型边界拒绝原因查询与关闭；只返回 `expert_changed` / `expert_unavailable` / `invalid_request`，不返回专家正文、文件或注册表细节 |
-| `expert.draft.list`, `expert.session.get/reconcile` | 旧专家草稿与历史 Session/请求的 Owner-only 只读兼容 |
-| 旧 `expert.draft.upsert/prepare`, `expert.personal.save`, `expert.submission.submit`, `expert.catalog.list/install`, `expert.local.list`, `expert.session.prompt/select/wake/reconcileMalformed` | 新操作已退役，原 Owner 鉴权后返回 `method_not_supported`，不提交普通 prompt |
 
 ## 调试客户端
 

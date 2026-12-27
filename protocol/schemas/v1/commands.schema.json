@@ -47,7 +47,6 @@
             "session.attachment.fetch",
             "expert.generated.list",
             "expert.local.list",
-            "session.expert.get",
             "session.expert.prompt",
             "session.generated-expert.prompt",
             "interaction.respond",
@@ -538,7 +537,6 @@
       "additionalProperties": false
     },
     "ExpertLocalListParams": {"$ref": "expert.schema.json#/$defs/ExpertLocalListParams"},
-    "SessionExpertGetParams": {"$ref": "expert.schema.json#/$defs/SessionExpertGetParams"},
     "SessionExpertPromptParams": {"$ref": "expert.schema.json#/$defs/SessionExpertPromptParams"},
     "ExpertSubmissionCreateParams": {"$ref": "expert.schema.json#/$defs/ExpertSubmissionCreateParams"},
     "ExpertCatalogListParams": {"$ref": "expert.schema.json#/$defs/ExpertCatalogListParams"},

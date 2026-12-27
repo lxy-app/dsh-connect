@@ -2,8 +2,6 @@ import type * as ReactTypes from 'react';
 import type {
   ConnectorScope,
   ConnectorStatus,
-  ExpertRefV1,
-  SessionExpertGetResult,
   PublicChallenge,
   WorkspaceGrant,
   WorkspaceInfo,
@@ -64,19 +62,6 @@ interface RpcFailure {
   readonly error: { readonly code: string; readonly message: string };
 }
 
-interface CandidateClaim {
-  readonly name: string; readonly token: string; readonly hint?: string; readonly attachments?: boolean;
-  submit(args: string, scope: unknown, attachments: readonly unknown[]): Promise<{ kind: 'success' | 'error'; text?: string }>;
-}
-interface CandidateSource {
-  readonly name: string; readonly trigger: '/'; readonly order: number;
-  candidates(session: { sessionId: string }, request: { query: string }): Promise<readonly { name: string; label: string }[]>;
-  onPick(pick: { candidate: { name: string }; session: { sessionId: string } }): { claim: CandidateClaim };
-  matchSpace(session: { sessionId: string }, token: string): { claim: CandidateClaim } | undefined;
-  matchEnter(session: { sessionId: string }, line: string, signal: AbortSignal,
-    envelope: { attachments: number }): Promise<{ claim: CandidateClaim } | undefined>;
-  matchClaim(session: { sessionId: string }, token: string, signal: AbortSignal): Promise<CandidateClaim | undefined>;
-}
 interface CandidateOccurrence {
   readonly source?: string;
   readonly ref?: string;
@@ -116,7 +101,7 @@ interface ClientContext {
     focus(): void; readonly draftSnapshot?: CandidateDraftSnapshot;
     /** Host-owned composer toast (SessionInput.notify); every supported Host exposes it. */
     notify?(level: 'info' | 'error', text: string): void } } };
-  readonly inputTriggers: { registerSource(source: CandidateSource | ExpertReferenceSource): Disposable };
+  readonly inputTriggers: { registerSource(source: ExpertReferenceSource): Disposable };
   readonly sessions: { scope(sessionId: string): { bail(scope: unknown, event: string, request: unknown): boolean | undefined } | undefined;
     sessionOf(scope: unknown): { sessionId: string } | undefined };
   readonly connection: {
@@ -269,7 +254,6 @@ window.__ModuleLoader__.load({
     const creationUnknownMessage = (t: Translate): string => `${t('creationStatusPending')}\n${t('creationError_outcome_unknown')}`;
 
     // Private alias, scoped to this Client source; never register it in the Host command catalog.
-    const SOURCE = 'dsh-connect-private-expert';
     const GENERATED_EXPERT_SOURCE = 'dsh-connect-generated-expert-ref';
     const GENERATED_EXPERT_SENTINEL = '/dshc-expert-invalid';
     const generatedExpertRef = (name: string, revision: string): string => `${name}@${revision}`;
@@ -310,60 +294,6 @@ window.__ModuleLoader__.load({
         },
       };
     }
-    type FrozenPrompt = { requestId: string; ref: ExpertRefV1 | null; text: string; token: string };
-    const freezePrefix = (sessionId: string): string => `dsh-connect-candidate:unknown:${sessionId}:`;
-    const frozenKey = (sessionId: string, requestId: string): string => `${freezePrefix(sessionId)}${requestId}`;
-    const validToken = (token: string): boolean => /^\/dsc-expert-[a-f0-9]{32}$/.test(token);
-    const freezeState = (sessionId: string): { records: FrozenPrompt[]; uncertain: boolean } => {
-      const records: FrozenPrompt[] = [];
-      let uncertain = false;
-      try {
-        const prefix = freezePrefix(sessionId);
-        const legacy = localStorage.getItem(prefix.slice(0, -1));
-        if (legacy !== null) {
-          try {
-            const previous = JSON.parse(legacy) as FrozenPrompt;
-            if (previous && typeof previous.requestId === 'string' && typeof previous.text === 'string') records.push(previous);
-          } catch { /* Corrupt legacy backup still locks this Session. */ }
-          return { records, uncertain: true };
-        }
-        for (let i = 0; i < localStorage.length; i++) {
-          const key = localStorage.key(i);
-          if (key === null || !key.startsWith(prefix)) continue;
-          let value: FrozenPrompt | null;
-          try { value = JSON.parse(localStorage.getItem(key) ?? 'null') as FrozenPrompt | null; }
-          catch { uncertain = true; continue; }
-          if (!value || typeof value.requestId !== 'string' || value.requestId.length === 0
-            || key !== frozenKey(sessionId, value.requestId) || !validToken(value.token)
-            || typeof value.text !== 'string' || value.text.length === 0) {
-            uncertain = true; continue;
-          }
-          records.push(value);
-        }
-        return { records, uncertain };
-      } catch { return { records, uncertain: true }; }
-    };
-    function invalidPrivateClaim(token: string, t: Translate): CandidateClaim {
-      return { name: 'dsc-expert-retired', token: `${token} `, attachments: false,
-        async submit() { return { kind: 'error', text: t('legacyExpertRetired') }; } };
-    }
-    function sourceFor(t: Translate): CandidateSource {
-      const resolve = (token: string): { claim: CandidateClaim } => ({ claim: invalidPrivateClaim(token, t) });
-      const isRetiredNamespace = (token: string): boolean => token.startsWith('/dsc-expert') || token === '/expert';
-      return { name: SOURCE, trigger: '/', order: -100,
-        async candidates() { return []; },
-        onPick(pick) { return resolve(pick.candidate.name); },
-        matchSpace(_session, token) { return isRetiredNamespace(token) ? resolve(token) : undefined; },
-        async matchEnter(_session, line, _signal, envelope) {
-          const token = line.split(/\s/, 1)[0] ?? line;
-          if (!isRetiredNamespace(token)) return undefined;
-          if (envelope.attachments) throw new Error(t('legacyExpertAttachments'));
-          return resolve(token);
-        },
-        async matchClaim(_session, token) { return isRetiredNamespace(token) ? invalidPrivateClaim(token, t) : undefined; },
-      };
-    }
-
     /** Why a draft cannot take an expert chip; attachments never block. */
     type DraftBlocker = 'busy' | 'reference' | 'command' | 'quote';
 
@@ -516,20 +446,11 @@ window.__ModuleLoader__.load({
           ctx.conversation.input.for(scope).notify?.('error', message);
         } catch { /* A half-loaded Client must not turn the refusal into a thrown handler. */ }
       };
-      const requireFreshSession = async (): Promise<void> => {
-        const state = await call<SessionExpertGetResult>(ctx, 'expert.session.get', { sessionId });
-        if (state.status !== 'ready' || state.current || state.pending || state.pendingClear
-          || state.native?.unknown || state.native?.required || state.native?.selected) {
-          throw new Error(t('newExpertOldSession'));
-        }
-      };
       const load = async (): Promise<void> => {
         const live = readLive();
         if (!live) { refuse(t('newExpertChanged')); return; }
         const blocker = draftBlocker(live.state, live.semantic);
         if (blocker) { refuse(blockerMessage(blocker)); return; }
-        try { await requireFreshSession(); }
-        catch { refuse(t('newExpertOldSession')); return; }
         const captured = inputActions.captureInsertion();
         if (captured.draftRev !== live.state.draftRev) { refuse(t('newExpertChanged')); return; }
         insertion.current = { start: 0, end: leadingExpertChip(live.state) === null ? 0 : 1, draftRev: captured.draftRev };
@@ -550,7 +471,6 @@ window.__ModuleLoader__.load({
         if (!name || busy || !dialogRef.current?.open) return;
         setBusy(true); setError('');
         try {
-          await requireFreshSession();
           if (!items.some((item) => item.name === name)) throw new Error(t('newExpertChanged'));
           const detail = await call<{ revision: string }>(ctx, 'expert.creation.get', { name });
           if (!/^[a-f0-9]{64}$/.test(detail.revision) || !/^[a-z][a-z0-9-]{0,63}$/.test(name)) {
@@ -635,47 +555,6 @@ window.__ModuleLoader__.load({
             existingChip && h(Button, { disabled: busy, onClick: removeExpert }, t('newExpertRemove')),
             h(Button, { onClick: closeDialog }, t('newExpertCancel')),
             h(Button, { primary: true, disabled: busy || !selected, onClick: () => void choose(selected) }, t('newExpertConfirm')))));
-    }
-
-    /** Retain recovery of already-frozen requests without offering new Expert selection. */
-    function ExpertRecovery({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
-      const [error, setError] = useState('');
-      const [checking, setChecking] = useState('');
-      const [settled, setSettled] = useState<Record<string, string>>({});
-      const [, setFreezeRevision] = useState(0);
-      useEffect(() => {
-        const refresh = (): void => setFreezeRevision((revision) => revision + 1);
-        window.addEventListener('storage', refresh);
-        window.addEventListener('dsh-connect-candidate-freeze', refresh);
-        return () => { window.removeEventListener('storage', refresh);
-          window.removeEventListener('dsh-connect-candidate-freeze', refresh); };
-      }, [sessionId]);
-      const unresolved = freezeState(sessionId);
-      if (!unresolved.uncertain && !unresolved.records.length) return null;
-      const reconcile = async (record: FrozenPrompt): Promise<void> => {
-        if (checking) return;
-        setChecking(record.requestId); setError('');
-        try {
-          const result = await call<{ status: string }>(ctx, 'expert.session.reconcile', {
-            sessionId, requestId: record.requestId,
-          });
-          setSettled((previous) => ({ ...previous, [record.requestId]: result.status }));
-          if (result.status !== 'accepted') setError(t('expertReconcilePending').replace('{status}', result.status));
-          // Keep the original backup until the visible draft is checked by its owner.
-        } catch (reason) { setError(describeError(reason)); }
-        finally { setChecking(''); }
-      };
-      return h('div', { className: 'dsc-expert-recovery', role: 'group', 'aria-label': t('expertRecoveryTitle') },
-        h('strong', null, t('expertRecoveryTitle')),
-        unresolved.uncertain && h('p', { role: 'alert' }, t('expertUncertainBackup')),
-        unresolved.records.map((record) => h('div', { className: 'dsc-expert-recovery-item', key: record.requestId },
-          h('p', null, t('expertFrozenBackup').replace('{id}', record.requestId)),
-          h('button', { type: 'button', disabled: Boolean(checking), onClick: () => void reconcile(record) },
-            checking === record.requestId ? t('expertReconciling') : t('expertReconcile')),
-          settled[record.requestId] && h('p', { role: 'status' }, settled[record.requestId] === 'accepted'
-            ? t('expertReconcileAccepted') : t('expertReconcilePending').replace('{status}', settled[record.requestId] ?? 'unknown')),
-          h('textarea', { readOnly: true, 'aria-label': t('expertBackupLabel').replace('{id}', record.requestId), value: record.text }))),
-        error && h('p', { role: 'alert' }, error));
     }
 
     /** Refusal reasons this build can explain; any other reason reads as an unavailable expert. */
@@ -850,7 +729,7 @@ window.__ModuleLoader__.load({
         creationAvatarChoose: '选择头像', creationAvatarChange: '更换头像', avatarPreviewUnavailable: '默认头像预览暂不可用，仍可使用默认头像保存。',
         creationSaveConflict: '专家或头像已在其他位置更新。当前文字和头像草稿均已保留，请重新核对后再保存，不会自动覆盖。',
         creationCancelEdit: '取消编辑', creationCancelEditConfirm: '将放弃当前未保存的文字和头像修改，并返回专家列表。本机正式专家和头像不会改变，继续吗？',
-        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertPlaceholder: '专家', newExpertUpdated: ' · 已更新', newExpertUnreadable: '无法读取该专家', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertBlocked_busy: '正在发送或执行命令，完成后可选择专家；草稿和附件保持不变。', newExpertBlocked_reference: '草稿含 @ 引用（文件、文件夹或会话），暂不能与专家同用；请先移除引用，附件和文本保留。', newExpertBlocked_command: '草稿以其他 / 命令开头，暂不能与专家同用；请先移除该命令，附件和文本保留。', newExpertBlocked_quote: '草稿含引用文本（Quote），暂不能与专家同用；请先移除引用文本，附件和文本保留。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertOldSession: '旧专家会话或状态无法确认：请先新建普通会话，再用「＋ 专家」选择本机专家。', newExpertSendAborted: '发送已取消；草稿和附件已保留。', newExpertSendInvalid: '专家引用无效，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendChanged: '专家版本已变化或已被删除，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendUnavailable: '当前无法确认专家可用，未发送；草稿和附件已保留。请稍后重试或重新选择专家。', newExpertRisk: '仅对当前消息生效。发送前会再次核对专家版本，核对失败时保留草稿和附件，不会发送。若消息已被接受后专家才失效或无法注入，模型请求会被拒绝：消息和附件留在会话记录中但不会执行，也不会按普通助手发送。插件完全缺席时 / 指令仍可能按普通文本发送。', expertRejectedTitle: '上一条专家消息没有被执行', expertRejectedBody: '消息文本和附件仍保留在会话记录中，但模型没有运行，也不会按普通助手发送。请核对专家后重新选择并发送。', expertRejected_legacy: '旧专家指令已退役。', expertRejected_malformed: '消息中的专家指令格式无效。', expertRejected_ambiguous: '同一条消息里出现了多个专家指令。', expertRejected_unavailable: '专家已失效、版本已变化，或被同名条目覆盖。', 'expertRejected_not-injected': '当前会话没有加载专家指令的注入能力。', expertRejectedDismiss: '知道了', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
+        creationTitle: 'AI 创建单人专家', newExpertButton: '＋ 专家', newExpertChoice: '选择本机专家', newExpertSearch: '搜索名称、职业或描述', newExpertConfirm: '选用', newExpertCancel: '取消', newExpertRemove: '移除专家', newExpertNoMatch: '没有匹配的专家', newExpertSelected: '专家 · {name}', newExpertPlaceholder: '专家', newExpertUpdated: ' · 已更新', newExpertUnreadable: '无法读取该专家', newExpertEmpty: '还没有可用的本机专家；请先到「专家」页创建。', newExpertUnavailable: '本机有 {count} 个专家条目不可用，请到「专家」页核对。', newExpertBlocked_busy: '正在发送或执行命令，完成后可选择专家；草稿和附件保持不变。', newExpertBlocked_reference: '草稿含 @ 引用（文件、文件夹或会话），暂不能与专家同用；请先移除引用，附件和文本保留。', newExpertBlocked_command: '草稿以其他 / 命令开头，暂不能与专家同用；请先移除该命令，附件和文本保留。', newExpertBlocked_quote: '草稿含引用文本（Quote），暂不能与专家同用；请先移除引用文本，附件和文本保留。', newExpertChanged: '专家版本或草稿已变化，请重新选择。', newExpertSendAborted: '发送已取消；草稿和附件已保留。', newExpertSendInvalid: '专家引用无效，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendChanged: '专家版本已变化或已被删除，未发送；草稿和附件已保留，请重新选择专家。', newExpertSendUnavailable: '当前无法确认专家可用，未发送；草稿和附件已保留。请稍后重试或重新选择专家。', newExpertRisk: '仅对当前消息生效。发送前会再次核对专家版本，核对失败时保留草稿和附件，不会发送。若消息已被接受后专家才失效或无法注入，模型请求会被拒绝：消息和附件留在会话记录中但不会执行，也不会按普通助手发送。插件完全缺席时 / 指令仍可能按普通文本发送。', expertRejectedTitle: '上一条专家消息没有被执行', expertRejectedBody: '消息文本和附件仍保留在会话记录中，但模型没有运行，也不会按普通助手发送。请核对专家后重新选择并发送。', expertRejected_legacy: '旧专家指令已退役。', expertRejected_malformed: '消息中的专家指令格式无效。', expertRejected_ambiguous: '同一条消息里出现了多个专家指令。', expertRejected_unavailable: '专家已失效、版本已变化，或被同名条目覆盖。', 'expertRejected_not-injected': '当前会话没有加载专家指令的注入能力。', expertRejectedDismiss: '知道了', creationIntro: '输入专家需求，交由下方所选 DSH 模型生成本机草稿候选。生成过程会创建可留在会话历史中的独立会话，并向模型提供方发送你输入的描述，可能消耗 Token 并产生费用；不要填写密钥或敏感信息。生成仅提供未保存候选，不会自动保存、授权或发布；经你确认保存后才可在桌面会话逐条调用。',
         creationDescription: '专家需求描述', creationDescriptionTooLarge: '需求描述超过 4096 字节，请精简后再生成；当前内容仍保留。', creationGenerate: '生成草稿', creationGenerating: '正在生成，请稍候…', creationPreview: '生成草稿预览（可编辑）', creationJson: '元数据 JSON', creationMarkdown: '角色 Markdown',
         creationSave: '确认保存到本机', creationEdit: '查看／编辑', creationEditSave: '保存修改', creationInvalid: '有 {count} 个未完成或损坏的本机专家条目，请人工核对；其他条目仍可查看。', creationSaved: '已保存到本机独立目录，可在桌面会话逐条调用；未发布到 Server。', creationEmpty: '还没有通过此入口创建的专家。', creationList: '本机新建专家', creationRetry: '生成失败；原描述已保留，可核对后明确重新生成。',
         creationModel: '生成模型', creationModelLoading: '正在读取可用模型…', creationModelRetry: '重试读取模型', creationModelUnavailable: '无法读取当前 DSH 可用模型，暂不能生成。请检查模型配置后点击“重试读取模型”，当前描述会保留。', creationModelEmpty: '当前 DSH 没有可用于生成的模型。请先配置并启用模型，再点击“重试读取模型”；当前描述会保留。', creationModelSelected: '本次请求使用：{model}', creationModelOptionUnavailable: '当前不可用', creationModelPartial: '部分模型提供方读取失败：{providers}。当前仅列出已成功读取的模型。',
@@ -864,11 +743,6 @@ window.__ModuleLoader__.load({
         creationError_status_unavailable: '暂时无法查询原任务状态，已暂停自动查询。请点击“重新查询生成结果”，不要新建任务。',
         creationExistingSessionUnknown: '原请求已关联到既有 DSH 会话，无法在这里自动恢复结果。请在 DSH 会话历史中人工核对，不要新建任务；核对后可明确停止跟踪，停止跟踪不会取消模型侧任务。',
         creationDiscard: '将覆盖当前未保存的专家预览和头像草稿，继续吗？', creationStatusPending: '无法确认生成进度；原请求仍保留，请稍后重试查询，勿新建任务。', creationCheckAgain: '重新查询生成结果', creationAbandon: '停止跟踪原请求（任务可能继续运行）', creationAbandonConfirm: '原生成任务可能仍在模型侧执行并产生费用。停止跟踪后若重新生成，可能再次计费。确定吗？',
-        expertSessionWarning: '历史专家状态可能仍作用于后续普通发送。插件完全缺席或浏览器 Client 半加载时可能误发；后续已选角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话。旧请求请在下方恢复区核对原稿，勿盲目重发。',
-        expertStatusUnavailable: '无法确认此会话专家状态。插件完全缺席或浏览器 Client 半加载时可能误发；后续角色撤回可能丢消息。请勿在此发送，如需普通助手请新建会话；先核对下方旧请求恢复区。',
-        expertUncertainBackup: '存在无法读取的请求备份；已停止本会话专家提交，请人工检查。', expertFrozenBackup: '原请求 {id} 未确定；请勿重复发送。下方保留原始纯文本供复制；人工核对后重发，不会自动恢复。', expertReconcile: '对账', expertReconciling: '正在对账…', expertRecoveryTitle: '旧专家请求备份（仅供核对）', expertStatusChecking: '正在核对旧专家状态；核对前请勿向旧会话发送，如需普通助手请新建会话。', expertBackupLabel: '原始纯文本备份 {id}',
-        expertReconcilePending: '原请求仍未确定（{status}），不可重发', expertReconcileAccepted: 'Host 已确认准入；请先人工核对草稿是否还在，再决定如何处理',
-        legacyExpertRetired: '旧专家指令已退役，请核对原草稿；如需继续，请先新建普通会话，再用「＋ 专家」选择本机专家。', legacyExpertAttachments: '旧专家指令已退役；包含附件的草稿不会按普通消息发送',
       },
       en: {
         appName: 'DSH Connect', title: 'Desktop Connector', subtitle: 'Securely connect this DSH desktop for remote control',
@@ -937,7 +811,7 @@ window.__ModuleLoader__.load({
         creationAvatarChoose: 'Choose avatar', creationAvatarChange: 'Change avatar', avatarPreviewUnavailable: 'The default preview is unavailable. You can still save with the default avatar.',
         creationSaveConflict: 'The expert or avatar changed elsewhere. Your text and avatar draft are preserved. Review them before saving again; nothing will be overwritten automatically.',
         creationCancelEdit: 'Cancel editing', creationCancelEditConfirm: 'Discard your unsaved text and avatar changes and return to the expert list? The saved expert and avatar will not change.',
-        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertPlaceholder: 'Expert', newExpertUpdated: ' · Updated', newExpertUnreadable: 'Expert unavailable', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertBlocked_busy: 'A send or command is in progress. Choose an expert after it finishes; the draft and attachments stay.', newExpertBlocked_reference: 'The draft has an @ reference (file, folder or session), which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_command: 'The draft starts with another / command, which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_quote: 'The draft has quoted text (Quote), which cannot be combined with an expert yet. Remove the quote first; attachments and text stay.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertOldSession: 'This Session has retired Expert state or it cannot be verified. Start a new ordinary Session, then use + Expert.', newExpertSendAborted: 'Send cancelled; your draft and attachments are kept.', newExpertSendInvalid: 'The expert reference is invalid and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendChanged: 'The expert revision changed or was deleted and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendUnavailable: 'The expert could not be confirmed available and nothing was sent; your draft and attachments are kept. Try again later or choose an expert again.', newExpertRisk: 'Applies only to this message. The expert revision is checked again before sending; a failed check keeps the draft and attachments and sends nothing. If the expert becomes unavailable or cannot be injected only after the message was accepted, the model request is denied: the message and attachments stay in the session history without running, and they are not sent as the ordinary assistant. With the plugin entirely absent, an unavailable / command may still be sent as ordinary text.', expertRejectedTitle: 'The previous expert message was not executed', expertRejectedBody: 'Its text and attachments remain in the session history, but the model did not run and it was not sent as the ordinary assistant. Check the expert, choose again, and send.', expertRejected_legacy: 'The retired expert command was used.', expertRejected_malformed: 'The expert command in the message is malformed.', expertRejected_ambiguous: 'The message carries more than one expert command.', expertRejected_unavailable: 'The expert is no longer available, its revision changed, or another entry shadows it.', 'expertRejected_not-injected': 'This session cannot inject expert instructions.', expertRejectedDismiss: 'Dismiss', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
+        creationTitle: 'AI create a single expert', newExpertButton: '+ Expert', newExpertChoice: 'Choose a local expert', newExpertSearch: 'Search name, profession or description', newExpertConfirm: 'Use for this message (not Send)', newExpertCancel: 'Cancel', newExpertRemove: 'Remove expert', newExpertNoMatch: 'No matching expert', newExpertSelected: 'Expert · {name}', newExpertPlaceholder: 'Expert', newExpertUpdated: ' · Updated', newExpertUnreadable: 'Expert unavailable', newExpertEmpty: 'No local expert is ready; create one in the Experts panel first.', newExpertUnavailable: '{count} local expert entries are unavailable; check the Experts panel.', newExpertBlocked_busy: 'A send or command is in progress. Choose an expert after it finishes; the draft and attachments stay.', newExpertBlocked_reference: 'The draft has an @ reference (file, folder or session), which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_command: 'The draft starts with another / command, which cannot be combined with an expert yet. Remove it first; attachments and text stay.', newExpertBlocked_quote: 'The draft has quoted text (Quote), which cannot be combined with an expert yet. Remove the quote first; attachments and text stay.', newExpertChanged: 'Expert revision or draft changed; choose again.', newExpertSendAborted: 'Send cancelled; your draft and attachments are kept.', newExpertSendInvalid: 'The expert reference is invalid and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendChanged: 'The expert revision changed or was deleted and nothing was sent; your draft and attachments are kept. Choose an expert again.', newExpertSendUnavailable: 'The expert could not be confirmed available and nothing was sent; your draft and attachments are kept. Try again later or choose an expert again.', newExpertRisk: 'Applies only to this message. The expert revision is checked again before sending; a failed check keeps the draft and attachments and sends nothing. If the expert becomes unavailable or cannot be injected only after the message was accepted, the model request is denied: the message and attachments stay in the session history without running, and they are not sent as the ordinary assistant. With the plugin entirely absent, an unavailable / command may still be sent as ordinary text.', expertRejectedTitle: 'The previous expert message was not executed', expertRejectedBody: 'Its text and attachments remain in the session history, but the model did not run and it was not sent as the ordinary assistant. Check the expert, choose again, and send.', expertRejected_legacy: 'The retired expert command was used.', expertRejected_malformed: 'The expert command in the message is malformed.', expertRejected_ambiguous: 'The message carries more than one expert command.', expertRejected_unavailable: 'The expert is no longer available, its revision changed, or another entry shadows it.', 'expertRejected_not-injected': 'This session cannot inject expert instructions.', expertRejectedDismiss: 'Dismiss', creationIntro: 'Describe the expert you need. A separate DSH Agent session, which may remain in session history, sends your description to the selected model provider; this may use tokens and incur charges. Do not include credentials or sensitive data. Generation only previews a draft; it does not automatically save, authorize or publish. After you confirm local save, the expert may be invoked one message at a time in a desktop session.',
         creationDescription: 'Expert description', creationDescriptionTooLarge: 'The description exceeds 4096 bytes. Shorten it before generating; your current text is preserved.', creationGenerate: 'Generate draft', creationGenerating: 'Generating…', creationPreview: 'Generated preview (editable)', creationJson: 'Metadata JSON', creationMarkdown: 'Role Markdown',
         creationSave: 'Confirm local save', creationEdit: 'View / edit', creationEditSave: 'Save changes', creationInvalid: '{count} local expert entries are incomplete or damaged. Review them manually; other entries remain visible.', creationSaved: 'Saved locally; available for one-message desktop invocation, not published to Server.', creationEmpty: 'No experts created through this entry yet.', creationList: 'New local experts', creationRetry: 'Generation failed. Your description remains; review it before explicitly trying again.',
         creationModel: 'Generation model', creationModelLoading: 'Loading available models…', creationModelRetry: 'Retry model list', creationModelUnavailable: 'Cannot read the available DSH models. Check the model configuration, then retry the model list. Your description is preserved.', creationModelEmpty: 'This DSH has no models available for generation. Configure and enable a model, then retry the model list. Your description is preserved.', creationModelSelected: 'This request will use: {model}', creationModelOptionUnavailable: 'unavailable', creationModelPartial: 'Some model providers could not be read: {providers}. Only successfully loaded models are listed.',
@@ -951,11 +825,6 @@ window.__ModuleLoader__.load({
         creationError_status_unavailable: 'The original task status cannot be read. Automatic checks are paused; use Check generation again and do not start another task.',
         creationExistingSessionUnknown: 'The original request already has a DSH Session, so its result cannot be recovered here. Review that Session history manually and do not start another task. You can then explicitly stop tracking; this does not cancel the model-side task.',
         creationDiscard: 'Replace your unsaved expert preview and avatar draft?', creationStatusPending: 'Generation status is unconfirmed. Keep the original request and query again; do not start a new one.', creationCheckAgain: 'Check generation again', creationAbandon: 'Stop tracking original request (it may keep running)', creationAbandonConfirm: 'The original generation may still run and incur charges. A new generation may charge again. Stop tracking?',
-        expertSessionWarning: 'Historical expert state may still affect later ordinary sends. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant. Review old requests in the recovery area below instead of blindly resending.',
-        expertStatusUnavailable: 'Cannot verify this session’s expert state. A wholly absent plugin or half-loaded browser Client may misroute messages; later messages may be lost after role withdrawal. Do not send here; start a new session for the standard assistant, and review old requests below.',
-        expertUncertainBackup: 'An unreadable request backup exists. Further expert sends are blocked; inspect manually.', expertFrozenBackup: 'Original request {id} is unconfirmed. Do not resend blindly. Copy the original text below and verify manually before resending; there is no automatic recovery.', expertReconcile: 'Reconcile', expertReconciling: 'Checking…', expertRecoveryTitle: 'Legacy Expert request backups (review only)', expertStatusChecking: 'Checking legacy Expert status. Do not send in an old session yet; start a new session for the standard assistant.', expertBackupLabel: 'Original plain-text backup {id}',
-        expertReconcilePending: 'Original request remains uncertain ({status}); do not resend.', expertReconcileAccepted: 'Host confirmed admission. Check whether the draft remains before choosing any next action.',
-        legacyExpertRetired: 'The old Expert command is retired. Review the original draft; start a new ordinary Session, then use + Expert to choose a local expert.', legacyExpertAttachments: 'The old Expert command is retired; a draft with attachments is not sent as an ordinary message.',
       },
     };
 
@@ -1015,9 +884,7 @@ window.__ModuleLoader__.load({
        .dsc-creation-avatar{margin:0 0 16px;padding:14px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}.dsc-creation-avatar-main{display:flex;align-items:center;gap:14px;min-width:0}.dsc-creation-avatar-image{width:96px;height:96px;flex:0 0 96px;border-radius:20px;object-fit:cover}.dsc-creation-avatar-copy{display:grid;gap:4px;min-width:0;flex:1;overflow-wrap:anywhere}.dsc-creation-avatar-copy>span{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-creation-avatar-state{font-size:11px!important}.dsc-creation-avatar-small{display:grid;justify-items:center;gap:4px;flex:0 0 56px;color:var(--dsw-alias-label-secondary);font-size:10px}.dsc-creation-avatar-small-image{width:40px;height:40px;border-radius:10px;object-fit:cover}.dsc-creation-avatar .dsc-copy{margin:10px 0 0}.dsc-creation-avatar .dsc-actions{margin-top:10px}@media(max-width:480px){.dsc-creation-avatar-main{align-items:flex-start;flex-wrap:wrap}.dsc-creation-avatar-copy{flex-basis:calc(100% - 110px)}.dsc-creation-avatar-small{display:none}}
        .dsc-avatar-dialog{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-height:min(86dvh,760px);overflow:auto;padding:20px;border:1px solid var(--dsw-alias-border-l1);border-radius:16px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 12px 40px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font:13px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}.dsc-avatar-dialog::backdrop{background:color-mix(in srgb,var(--dsw-alias-label-primary) 35%,transparent)}.dsc-avatar-dialog h2{margin:0 0 14px;font-size:18px}.dsc-avatar-dialog button{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:9px;cursor:pointer}.dsc-avatar-dialog button:disabled{cursor:not-allowed;opacity:.48}.dsc-avatar-dialog button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}.dsc-avatar-sources,.dsc-avatar-filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.dsc-avatar-sources button,.dsc-avatar-filters button{min-height:30px;padding:4px 11px}.dsc-avatar-source-active,.dsc-avatar-sources button[aria-pressed=true],.dsc-avatar-filters button[aria-pressed=true]{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-label-primary)}.dsc-avatar-preview{display:flex;align-items:center;gap:14px;min-height:112px;margin:12px 0;padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-base)}.dsc-avatar-preview-image{width:88px;height:88px;flex:0 0 88px;border-radius:18px;object-fit:cover}.dsc-avatar-default{display:inline-grid;place-items:center;overflow:hidden;font-weight:680;user-select:none}.dsc-avatar-preview-copy{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}.dsc-avatar-preview-copy span{color:var(--dsw-alias-label-secondary);font-size:12px}.dsc-avatar-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;max-height:42dvh;overflow-y:auto;padding:2px}.dsc-avatar-choice{display:grid;place-items:center;gap:5px;min-width:0;padding:7px 4px}.dsc-avatar-choice[aria-pressed=true]{border-color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);box-shadow:0 0 0 1px var(--dsw-alias-label-primary)}.dsc-avatar-choice-image{width:64px;max-width:100%;height:64px;border-radius:14px;object-fit:cover;font-size:20px}.dsc-avatar-choice>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}.dsc-avatar-note{margin:12px 0 0;color:var(--dsw-alias-label-secondary);font-size:11px}.dsc-avatar-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:16px}.dsc-avatar-actions .dsc-button{white-space:nowrap}@media(max-width:600px){.dsc-avatar-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.dsc-avatar-choice-image{width:56px;height:56px}.dsc-avatar-preview-image{width:72px;height:72px;flex-basis:72px}}@media(max-width:390px){.dsc-avatar-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.dsc-avatar-actions{justify-content:stretch}.dsc-avatar-actions .dsc-button{flex:1}}
        @media(max-width:420px){.dsc-generated-dialog-actions{flex-direction:column;align-items:stretch}.dsc-generated-dialog-actions .dsc-button{width:100%;white-space:normal}}
-       .dsc-expert-recovery{width:min(100%,920px);max-height:min(40vh,420px);overflow:auto;overscroll-behavior:contain;margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-recovery-item{min-width:0;border-top:1px solid var(--dsw-alias-border-l1);padding:10px 0}.dsc-expert-recovery-item p{margin:5px 0}.dsc-expert-recovery textarea{display:block;width:100%;min-height:70px;resize:vertical;margin-top:8px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px}.dsc-expert-recovery button{padding:5px 9px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}.dsc-expert-recovery button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:2px}
        .dsc-expert-rejected{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:min(100%,920px);margin:0 auto 12px;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}.dsc-expert-rejected-copy{min-width:0}.dsc-expert-rejected-copy p{margin:5px 0 0}.dsc-expert-rejected .dsc-button{flex:0 0 auto;white-space:nowrap}
-        .dsc-expert-warning{box-sizing:border-box;width:100%;max-width:var(--dsh-chat-content-width,920px);margin:0 auto 12px;padding:10px 16px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,transparent);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);font:12px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;overflow-wrap:anywhere}
       @media(max-width:600px){.dsc-expert-grid{grid-template-columns:1fr}.dsc-expert-wide{grid-column:auto}.dsc-expert-row{flex-direction:column}.dsc-expert-row>.dsc-expert-meta{width:100%}.dsc-expert-row>.dsc-button{align-self:flex-end}}
       .dsc-foot{text-align:center;color:var(--dsw-alias-label-secondary);font-size:11px;margin-top:18px}.dsc-empty{color:var(--dsw-alias-label-secondary);padding:14px 0}
       @media(max-width:600px){.dsc-wrap{padding:22px 14px}.dsc-card{padding:17px}.dsc-scopes{grid-template-columns:1fr}.dsc-row{flex-direction:column;gap:3px}.dsc-value{text-align:left}}
@@ -1266,33 +1133,6 @@ window.__ModuleLoader__.load({
     interface ConnectorProps {
       readonly ctx: ClientContext;
       readonly t: Translate;
-    }
-
-    // Historical selected-role state notice; the live private source owns command submission.
-    function ExpertSessionWarning({ ctx, t, sessionId }: ConnectorProps & { readonly sessionId: string }): ReactTypes.ReactElement | null {
-      const [projection, setProjection] = useState<SessionExpertGetResult | 'unavailable' | null>(null);
-      useEffect(() => {
-        let active = true; let requestSeq = 0;
-        const refresh = (): void => {
-          const seq = ++requestSeq;
-          void call<SessionExpertGetResult>(ctx, 'expert.session.get', { sessionId })
-            .then((result) => { if (active && requestSeq === seq) setProjection(result); })
-            .catch(() => { if (active && requestSeq === seq) setProjection('unavailable'); });
-        };
-        refresh();
-        const timer = setInterval(refresh, 4_000);
-        return () => { active = false; clearInterval(timer); };
-      }, [ctx, sessionId]);
-      if (!projection) return h('div', { className: 'dsc-session-dock-axis' },
-        h('div', { className: 'dsc-expert-warning', role: 'status' }, t('expertStatusChecking')));
-      if (projection !== 'unavailable' && projection.status === 'ready'
-        && !projection.current && !projection.pending && !projection.pendingClear
-        && !projection.native?.unknown && !projection.native?.required && !projection.native?.selected) return null;
-      const ref = projection !== 'unavailable' && projection.status === 'ready'
-        ? projection.pending ?? projection.current ?? projection.native?.selected : null;
-      return h('div', { className: 'dsc-session-dock-axis' },
-        h('div', { className: 'dsc-expert-warning', role: 'status' },
-          `${ref ? `${ref.expertId}@${ref.version} · ` : ''}${t(projection === 'unavailable' ? 'expertStatusUnavailable' : 'expertSessionWarning')}`));
     }
 
     /** Reusable draft-only avatar picker. #125 mounts it into creation/editing and owns persistence. */
@@ -2283,7 +2123,6 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, 'zh', DICTS.zh));
         ctx.effect(() => ctx.locale.register(NS, 'en', DICTS.en));
         const t = ctx.locale.bind(NS);
-        ctx.effect(() => ctx.inputTriggers.registerSource(sourceFor(t)));
         ctx.effect(() => ctx.inputTriggers.registerSource(generatedExpertReferenceSource(ctx, t)));
         const uiConversation = ctx.get?.('uiConversation') as UiConversationCapability | undefined;
         if (uiConversation?.userText) {
@@ -2327,9 +2166,6 @@ window.__ModuleLoader__.load({
           const colorScheme = useTheme(snapshot => snapshot.active.colorScheme);
           return h(SessionApprovalDock, { key: sessionId, ctx, t, sessionId, colorScheme });
         }
-        function ExpertWarningRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
-          return h(ExpertSessionWarning, { key: sessionId, ctx, t, sessionId });
-        }
         function GeneratedExpertQuickPickRoot({ sessionId, useInput, inputActions }: { readonly sessionId: string;
           readonly useInput: <T>(select: (state: CandidateInput) => T) => T;
           readonly inputActions: NewExpertInputActions }): ReactTypes.ReactElement {
@@ -2338,21 +2174,12 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
           name: 'conversation.input.left', id: 'dsh-connect-generated-expert-picker', order: 4, locale: NS,
         }, GeneratedExpertQuickPickRoot));
-        function ExpertRecoveryRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
-          return h(ExpertRecovery, { key: sessionId, ctx, t, sessionId });
-        }
         function ExpertRejectedRoot({ sessionId }: { readonly sessionId: string }): ReactTypes.ReactElement | null {
           return h(ExpertInvocationNotice, { key: sessionId, ctx, t, sessionId });
         }
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'dsh-connect-expert-rejected', order: 3, locale: NS,
         }, ExpertRejectedRoot));
-        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock', id: 'dsh-connect-expert-recovery', order: 4, locale: NS,
-        }, ExpertRecoveryRoot));
-        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock', id: 'dsh-connect-expert-warning', order: 6, locale: NS,
-        }, ExpertWarningRoot));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'dsh-connect-approval', order: 5, locale: NS,
         }, SessionRoot));

@@ -328,7 +328,6 @@ async function createHarness(): Promise<Harness> {
   const rpc = async (endpoint: string, payload: unknown): Promise<{ ok: true; value: unknown } | { ok: false; error: { code: string; message: string } }> => {
     calls.push({ endpoint, payload });
     const fail = (code: string) => ({ ok: false as const, error: { code, message: 'refused' } });
-    if (endpoint === 'expert.session.get') return { ok: true, value: { sessionId: SESSION, workspaceId: 'ws-1', status: 'ready' } };
     if (endpoint === 'expert.creation.list') return { ok: true, value: { items: [
       { name: 'quality-mentor', displayName: '质量导师', description: '审阅方案', profession: '质量顾问' },
       { name: 'data-analyst', displayName: '数据分析师', description: '分析数据', profession: '数据' },

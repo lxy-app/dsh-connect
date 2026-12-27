@@ -7,7 +7,6 @@ import (
 
 const (
 	MethodExpertLocalList     = "expert.local.list"
-	MethodSessionExpertGet    = "session.expert.get"
 	MethodSessionExpertPrompt = "session.expert.prompt"
 
 	ConnectorMethodExpertSubmissionCreate = "expert.submission.create"
@@ -130,11 +129,6 @@ type ExpertLocalListParams struct {
 	WorkspaceID string `json:"workspaceId"`
 }
 
-type SessionExpertGetParams struct {
-	SessionID   string `json:"sessionId"`
-	WorkspaceID string `json:"workspaceId"`
-}
-
 // SessionExpertPromptParams always carries expertSelection. A nil selection is
 // valid only together with clearExpert=true; it never means "keep current".
 type SessionExpertPromptParams struct {
@@ -168,27 +162,6 @@ type MobileExpertSummary struct {
 
 type MobileExpertListResponse struct {
 	Experts []MobileExpertSummary `json:"experts"`
-}
-
-type SessionExpertRef struct {
-	ExpertID          string `json:"expertId"`
-	Version           string `json:"version"`
-	SHA256            string `json:"sha256"`
-	EffectiveFromTurn uint64 `json:"effectiveFromTurn"`
-	SelectionSeq      uint64 `json:"selectionSeq"`
-}
-
-// MobileSessionExpertResponse distinguishes an explicit ordinary-assistant
-// selection from a Session with no expert selection fact.
-type MobileSessionExpertResponse struct {
-	SessionID    string            `json:"sessionId"`
-	WorkspaceID  string            `json:"workspaceId"`
-	Status       string            `json:"status"`
-	Current      *SessionExpertRef `json:"current,omitempty"`
-	Pending      *SessionExpertRef `json:"pending,omitempty"`
-	CurrentClear *bool             `json:"currentClear,omitempty"`
-	PendingClear *bool             `json:"pendingClear,omitempty"`
-	Error        string            `json:"error,omitempty"`
 }
 
 // MobileExpertPromptRequest retains raw expertSelection so the Server can

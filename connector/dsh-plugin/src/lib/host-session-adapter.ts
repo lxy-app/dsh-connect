@@ -270,8 +270,6 @@ export interface HostSessionAdapterOptions {
   readonly attachments?: AttachmentWiring;
   /** Turns Server-verified phone attachment ids into DSH prompt receipts. */
   readonly promptAttachments?: PromptAttachmentAdmitterWiring;
-  /** Optional retired Expert guard; called under the per-Session prompt lock before Host admission. */
-  readonly assertOrdinaryPromptAllowed?: (sessionId: string, workspaceId: string, signal: AbortSignal) => Promise<void>;
   /** Read-only generated-expert labels; display failures never block a transcript. */
   readonly expertDisplay?: {
     project(text: string): Promise<TranscriptExpertDisplay | undefined>;
@@ -320,7 +318,6 @@ export class HostSessionAdapter {
   readonly #attachmentIndex: AttachmentIndex | undefined;
   readonly #attachmentFetcher: AttachmentFetcher | undefined;
   readonly #promptAttachments: PromptAttachmentAdmitter | undefined;
-  readonly #assertOrdinaryPromptAllowed: HostSessionAdapterOptions['assertOrdinaryPromptAllowed'];
   readonly #expertDisplay: HostSessionAdapterOptions['expertDisplay'];
   readonly #generatedExperts: HostSessionAdapterOptions['generatedExperts'];
   #sessions = new Map<string, string>();
@@ -341,7 +338,6 @@ export class HostSessionAdapter {
     messageFeedback,
     attachments,
     promptAttachments,
-    assertOrdinaryPromptAllowed,
     expertDisplay,
     generatedExperts,
   }: HostSessionAdapterOptions) {
@@ -359,7 +355,6 @@ export class HostSessionAdapter {
     this.#promptAttachments = promptAttachments === undefined
       ? undefined
       : new PromptAttachmentAdmitter({ uploads: promptAttachments.uploads, download: promptAttachments.downloads });
-    this.#assertOrdinaryPromptAllowed = assertOrdinaryPromptAllowed;
     this.#expertDisplay = expertDisplay;
     this.#generatedExperts = generatedExperts;
     if (attachments) {
@@ -644,11 +639,10 @@ export class HostSessionAdapter {
     if (!this.#generatedExperts) {
       throw protocolError('method_not_supported', 'Generated experts are unavailable in this Connector');
     }
-    const workspaceId = await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+    await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
     return this.#serializeSession(sessionId, async () => {
       await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
       signal.throwIfAborted();
-      if (this.#assertOrdinaryPromptAllowed) await this.#assertOrdinaryPromptAllowed(sessionId, workspaceId, signal);
       const prompt = promptInput(params, requestId);
       if (prompt.mode !== 'queue') {
         throw protocolError('invalid_request', 'Generated expert prompts require queue mode');
@@ -680,11 +674,10 @@ export class HostSessionAdapter {
     { signal, requestId }: { readonly signal: AbortSignal; readonly requestId: string },
   ): Promise<TransportEnvelope> {
     const sessionId = sessionAddress(params.sessionId).sessionId;
-    const workspaceId = await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
+    await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
     return this.#serializeSession(sessionId, async () => {
       await this.#authorizeSession(sessionId, 'prompt', params.workspaceId);
       signal.throwIfAborted();
-      if (this.#assertOrdinaryPromptAllowed) await this.#assertOrdinaryPromptAllowed(sessionId, workspaceId, signal);
       const prompt = promptInput(params, requestId);
       const admitted = this.#promptAttachments === undefined
         ? promptRequestWithoutAttachments(prompt)
@@ -692,12 +685,6 @@ export class HostSessionAdapter {
       const result = await this.#controller.prompt({ ...prompt, content: admitted }, signal);
       return { ...result, sessionId, requestId, status: 'accepted' };
     });
-  }
-
-  /** Expert admission uses the same per-Session queue as ordinary Connector prompts/model changes. */
-  async runExpertPromptSerialized<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
-    sessionAddress(sessionId);
-    return this.#serializeSession(sessionId, operation);
   }
 
   async 'model.catalog'(

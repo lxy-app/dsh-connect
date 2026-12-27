@@ -510,7 +510,6 @@ function search(runtime: Runtime, value: string): void {
 }
 function pickerHandler(items: readonly ExpertItem[], avatar: (name: string) => RpcResult = () => ok(readyView())): RpcHandler {
   return (endpoint, payload) => {
-    if (endpoint === 'expert.session.get') return ok({ sessionId: SESSION, status: 'ready' });
     if (endpoint === 'expert.creation.list') return ok({ items, unavailable: [] });
     if (endpoint === 'expert.creation.get') return ok({ pluginJson: '{}', agentMd: '# Role', revision: REVISION });
     if (endpoint === 'expert.avatar.get') return avatar((payload as { name: string }).name);

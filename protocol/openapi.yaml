@@ -2000,38 +2000,6 @@ paths:
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}
-  /v1/mobile/sessions/{sessionId}/expert:
-    get:
-      tags: [mobileAccess]
-      operationId: getMobileSessionExpert
-      summary: Read the legacy Session expert projection (read-only compatibility)
-      description: |
-        Requires an effective user-policy `read` scope for the device, workspace and
-        Session. Retired Expert history or unresolved requests return `status=unknown`
-        and must not be interpreted as permission to send an ordinary prompt.
-      security: [{mobileBearer: []}]
-      parameters:
-        - {$ref: "#/components/parameters/SessionId"}
-        - {$ref: "#/components/parameters/DeviceIdQuery"}
-        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
-      responses:
-        "200":
-          description: Current/pending expert references or explicit ordinary-assistant clear flags.
-          content:
-            application/json:
-              schema: {$ref: schemas/v1/expert.schema.json#/$defs/MobileSessionExpertResponse}
-        "400": {$ref: "#/components/responses/InvalidRequest"}
-        "401": {$ref: "#/components/responses/Unauthorized"}
-        "403": {$ref: "#/components/responses/Forbidden"}
-        "404": {$ref: "#/components/responses/NotFound"}
-        "502":
-          description: The Connector does not support Session expert state (`method_not_supported`).
-          content:
-            application/json:
-              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
-        "503": {$ref: "#/components/responses/DeviceOffline"}
-        "504": {$ref: "#/components/responses/CommandTimeout"}
-        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/sessions/{sessionId}/expert/prompt:
     post:
       tags: [mobileAccess]

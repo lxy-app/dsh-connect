@@ -224,7 +224,6 @@ Admin 概览的 prompt 指标只统计幂等表中 `method=session.prompt`、无
 | GET | `/v1/mobile/sessions/{id}/model` | 当前会话模型与可用目录，需 `read`；不激活冷 Agent |
 | GET | `/v1/mobile/sessions/{id}/preset` | 当前 Agent 预设，需 `read`；仅 sequenced 的 standard/cordis 为 ready，其余为 unknown，缺失会话返回 404 |
 | GET | `/v1/mobile/devices/{deviceId}/experts?workspaceId=...` | 旧专家目录已退役，原权限检查后返回 `method_not_supported` |
-| GET | `/v1/mobile/sessions/{id}/expert` | **保留**旧会话只读专家投影与 `unknown`，需 `read`；双壳据此拒绝对旧选中/未决会话发普通 prompt |
 | POST | `/v1/mobile/sessions/{id}/expert/prompt` | 旧专用发送已退役；新 requestId 返回 `method_not_supported`，已持久的 accepted/unknown 结果按原 ID 回放、不落普通 prompt |
 | POST | `/v1/mobile/sessions/{id}/model` | 只切换当前会话模型，需 `prompt`，持久幂等 |
 | GET | `/v1/mobile/events/ws` | 需用户有效 `read`；compact follow 并过滤原始工具 payload |

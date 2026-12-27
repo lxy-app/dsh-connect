@@ -7,7 +7,7 @@ test('generated expert dialog inserts a short semantic chip with revision-bound 
     readFile(new URL('../../src/client.ts', import.meta.url), 'utf8'),
     readFile(new URL('../../src/index.ts', import.meta.url), 'utf8'),
   ]);
-  const chooser = client.split('function GeneratedExpertQuickPick(')[1]?.split('function ExpertRecovery(')[0];
+  const chooser = client.split('function GeneratedExpertQuickPick(')[1]?.split('function ExpertInvocationNotice(')[0];
   assert.ok(chooser);
   assert.match(chooser, /expert\.creation\.list/);
   assert.match(chooser, /expert\.creation\.get/);
@@ -42,7 +42,7 @@ test('generated expert selection admits attachments, keeps its own pre-send gate
     readFile(new URL('../../src/client.ts', import.meta.url), 'utf8'),
     readFile(new URL('../../src/index.ts', import.meta.url), 'utf8'),
   ]);
-  const chooser = client.split('function GeneratedExpertQuickPick(')[1]?.split('function ExpertRecovery(')[0];
+  const chooser = client.split('function GeneratedExpertQuickPick(')[1]?.split('function ExpertInvocationNotice(')[0];
   const notice = client.split('function ExpertInvocationNotice(')[1]?.split('const DICTS')[0];
   assert.ok(chooser && notice);
   // Attachments are never a blocker; references, another command, quotes and a busy composer are.
@@ -145,16 +145,15 @@ test('desktop main tab uses Experts without renaming the read-only asset invento
   assert.match(client, /assetInventory: 'AI 资产'/);
   assert.match(client, /assetInventoryTab: '本机资源盘点'/);
 });
-test('legacy expert Host command is absent while new generated Skill remains registered', async () => {
-  const [legacy, host, client] = await Promise.all([
-    readFile(new URL('../../dist/lib/experts/runtime.js', import.meta.url), 'utf8'),
+test('legacy expert runtime is absent while new generated Skill remains registered', async () => {
+  const [host, client] = await Promise.all([
     readFile(new URL('../../dist/index.js', import.meta.url), 'utf8'),
     readFile(new URL('../../dist/client.js', import.meta.url), 'utf8'),
   ]);
-  assert.doesNotMatch(legacy, /name: EXPERT_COMMAND/);
+  assert.doesNotMatch(host, /ExpertRuntime|expert\.session\.(get|reconcile)/);
   assert.match(host, /GeneratedExpertSkillProvider/);
   assert.match(client, /dsh-connect-generated-expert-ref/);
-  assert.match(client, /isRetiredNamespace/);
+  assert.doesNotMatch(client, /isRetiredNamespace/);
 });
 
 test('AI asset inventory stays in a separate read-only Owner panel', async () => {
@@ -365,34 +364,13 @@ test('Session dock registers a list entry and filters one Host session before re
   assert.match(dock, /decisionUnconfirmed/);
 });
 
-test('retired Expert menu UI preserves frozen backups and blocks legacy commands', async () => {
+test('legacy Expert session warnings, recovery and status reconciliation are absent', async () => {
   const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
-  assert.match(source, /name: 'conversation\.input\.dock', id: 'dsh-connect-expert-recovery'/);
-  assert.match(source, /name: 'conversation\.input\.dock', id: 'dsh-connect-expert-warning'/);
-  assert.match(source, /inputTriggers\.registerSource\(sourceFor\(t\)\)/);
-  assert.match(source, /token === '\/expert'/);
-  assert.match(source, /旧专家指令已退役/);
-  assert.match(source, /await requireFreshSession\(\)/);
-  assert.match(source, /newExpertOldSession/);
-  assert.match(source, /legacyExpertAttachments/);
-  assert.match(source, /freezeState\(sessionId\)/);
-  assert.match(source, /expert\.session\.reconcile/);
+  assert.doesNotMatch(source, /dsh-connect-expert-recovery|dsh-connect-expert-warning/);
+  assert.doesNotMatch(source, /expert\.session\.(get|reconcile)|requireFreshSession|newExpertOldSession/);
+  assert.doesNotMatch(source, /expertStatusChecking|expertFrozenBackup|legacyExpertRetired|legacyExpertAttachments/);
   assert.doesNotMatch(source, /function ExpertManager\(|function privateClaim\(/);
   assert.doesNotMatch(source, /'expert\.personal\.save'|'expert\.submission\.submit'/);
-});
-
-test('retired Expert warning explains historical risk and frozen request recovery', async () => {
-  const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
-  assert.match(source, /expert\.session\.get/);
-  assert.match(source, /projection\.pending \?\? projection\.current/);
-  assert.match(source, /projection\.native\?\.unknown/);
-  assert.match(source, /role: 'status'/);
-  assert.match(source, /插件完全缺席或浏览器 Client 半加载时可能误发/);
-  assert.match(source, /wholly absent plugin or half-loaded browser Client may misroute messages/);
-  assert.match(source, /请勿在此发送，如需普通助手请新建会话/);
-  assert.match(source, /Do not send here; start a new session/);
-  assert.match(source, /expertFrozenBackup/);
-  assert.doesNotMatch(source, /\.dsc-expert-overlay\{/);
 });
 
 test('Connector no longer polls retired expert catalog on reconnect', async () => {

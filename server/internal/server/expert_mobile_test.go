@@ -36,26 +36,6 @@ func TestMobileExpertPromptRetiredAfterAuthorization(t *testing.T) {
 	assertErrorResponse(t, status, body, http.StatusBadGateway, protocol.CodeMethodNotSupported)
 }
 
-func TestMobileExpertRejectsInconsistentClearProjection(t *testing.T) {
-	environment := newAdminEnvironment(t)
-	connector := pairConnector(t, environment.testEnvironment)
-	phone := loginMobile(t, environment, testOwnerEmail, testOwnerPassword, "Projection phone")
-	allowUserAccess(t, environment, phone.User.ID, connector.deviceID, []string{"ws-1"}, []string{"read"})
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- answerCommand(connector.connection, protocol.MethodSessionExpertGet, protocol.MobileSessionExpertResponse{
-			SessionID: "sess_expert", WorkspaceID: "ws-1", Status: "ready",
-			Current:      &protocol.SessionExpertRef{ExpertID: "exp_mobile", Version: "v1", SHA256: strings.Repeat("a", 64), EffectiveFromTurn: 1, SelectionSeq: 2},
-			CurrentClear: expertTestBool(true),
-		})
-	}()
-	status, body := testRequest(t, http.MethodGet, environment.http.URL+"/v1/mobile/sessions/sess_expert/expert?deviceId="+connector.deviceID+"&workspaceId=ws-1", phone.AccessToken, nil)
-	assertErrorResponse(t, status, body, http.StatusInternalServerError, protocol.CodeInternalError)
-	if err := <-errCh; err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMobileExpertDirectoryRetiredAfterAuthorization(t *testing.T) {
 	environment := newAdminEnvironment(t)
 	connector := pairConnector(t, environment.testEnvironment)

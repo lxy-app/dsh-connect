@@ -193,15 +193,6 @@ test('new AI expert RPC is Owner-only, strict and isolated from legacy installat
     agentMd: '# ' + 'a'.repeat(64 * 1024 - 2),
   }, 'owner');
   assert.equal(large.ok, true, 'a valid 64 KiB role must fit its Owner RPC envelope');
-  for (const endpoint of ['expert.draft.upsert', 'expert.personal.save', 'expert.draft.prepare',
-    'expert.submission.submit', 'expert.catalog.list', 'expert.catalog.install', 'expert.local.list',
-    'expert.session.prompt'] as const) {
-    const result = await invoke(route, endpoint, {}, 'owner');
-    assert.equal(result.ok, false, `${endpoint} must not reach legacy storage or Server`);
-    assert.equal(result.error?.code, 'method_not_supported');
-    const unauthorized = await invoke(route, endpoint, {}, 'remote');
-    assert.equal(unauthorized.error?.code, 'remote-access/denied');
-  }
   const detail = await invoke(route, 'expert.creation.get', { name: 'quality-mentor' }, 'owner');
   assert.equal((detail.value as { agentMd: string }).agentMd, '# Role');
   assert.equal((detail.value as { avatar: { status: string } }).avatar.status, 'default');
