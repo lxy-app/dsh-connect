@@ -303,7 +303,7 @@ make check         # Server/Connector 测试与 E2E、Admin 和两套移动端�
 
 Server PostgreSQL 集成测试通过 `DSH_CONNECT_TEST_DATABASE_URL` 使用独立维护库，每个用例创建并清理独立数据库；未配置时相关测试可能跳过，设置 `DSH_CONNECT_REQUIRE_PG=1` 则改为失败。跨组件 E2E 默认在随机端口启动临时 PostgreSQL 18 容器；仅显式设置 `DSH_CONNECT_E2E_DATABASE_URL` 时才复用独立业务数据库，不要使用日常开发库。
 
-已覆盖配对码一次性消费、显式桌面授权、设备令牌重连、工作区越权拒绝、会话命令、prompt 并发/持久幂等、持久事件与临时流、慢消费者、离线快速失败和 Store 重载；手机链路覆盖访问申请、桌面批准/拒绝/撤销、工作区过滤、transcript、移动 prompt 幂等和跨手机越权拒绝。
+已覆盖配对码一次性消费、显式桌面授权、设备令牌重连、工作区越权拒绝、会话命令、prompt 并发/持久幂等、持久事件与临时流、慢消费者、离线快速失败和 Store 重载；手机链路覆盖访问申请、桌面批准/拒绝/撤销、工作区过滤、transcript、`session.sync` 快照/增量/未来游标恢复、移动 prompt 幂等和跨手机越权拒绝。
 
 真实 DSH 插件生命周期与真实 Agent 闭环需要按 [实施路线](docs/04-implementation-roadmap.md) 单独验收；在未执行该验收前，不宣称 P0 通过门槛已达成。
 
@@ -355,6 +355,7 @@ dsh-connect/
 | [05-p0-verification.md](docs/05-p0-verification.md) | P0 已实现范围、自动化结果与真实 DSH 验收清单 |
 | [06-mobile-attachments-design.md](docs/06-mobile-attachments-design.md) | 移动端文件与图片展示：来源、契约、字节通道、安全与分阶段实施 |
 | [27-attachment-preview-dataflow-and-storage.md](docs/27-attachment-preview-dataflow-and-storage.md) | 附件与预览调用数据链、Connector/Worker 字节流向、存储位置与持久化、TTL 与过期清理代码现状 |
+| [30-mobile-cache-and-incremental-sync.md](docs/30-mobile-cache-and-incremental-sync.md) | 移动端离线误报治理、SQLite 读模型、`session.sync` 增量协议、代次与验证边界 |
 | [12-expert-module-technical-design.md](docs/12-expert-module-technical-design.md) | 旧专家方案历史设计，现已由本机 AI 创建方案替代 |
 | [17-ai-asset-management-armory-rfc.md](docs/17-ai-asset-management-armory-rfc.md) | 已暂停的 dsh-armory 资产库历史方案 |
 | [19-legacy-expert-retirement-plan.md](docs/19-legacy-expert-retirement-plan.md) | 旧 Expert 退役、历史审计与数据清理记录 |
