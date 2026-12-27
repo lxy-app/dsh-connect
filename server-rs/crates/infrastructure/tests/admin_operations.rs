@@ -478,7 +478,11 @@ async fn overview_end_to_end_real_pg_ws_trend_pending_warnings_and_tz() {
 
     // Total users now 4: owner (active), member (active), auditor (active), disabled user.
     // Ingest 6 live interactions over the real authenticated Connector WS and one expired.
-    let now = OffsetDateTime::now_utc();
+    // PostgreSQL timestamps are microsecond-precision. Use a finer fixture so
+    // the stored-value assertion below covers truncation on every host clock.
+    let now = OffsetDateTime::now_utc()
+        .replace_nanosecond(123_456_789)
+        .expect("valid test timestamp");
     for index in 0..7 {
         let expired = index == 6;
         let created = now - TimeDuration::seconds(60 - index);
@@ -616,7 +620,10 @@ async fn overview_end_to_end_real_pg_ws_trend_pending_warnings_and_tz() {
     .fetch_one(database.pool())
     .await
     .expect("stored completed_at");
-    assert_eq!(stored_completed, first_completed);
+    let expected_completed = first_completed
+        .replace_nanosecond((first_completed.nanosecond() / 1_000) * 1_000)
+        .expect("microsecond timestamp");
+    assert_eq!(stored_completed, expected_completed);
     let same_wire_id_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM idempotency_records WHERE request_id = 'req-p-today-a'",
     )
