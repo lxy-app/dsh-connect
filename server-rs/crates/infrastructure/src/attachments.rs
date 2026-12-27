@@ -442,7 +442,11 @@ mod tests {
     #[tokio::test]
     async fn declarations_insert_sanitized_state_and_refresh_descriptions() {
         with_store(|store| async move {
-            let now = OffsetDateTime::now_utc();
+            // PostgreSQL timestamps are microsecond-precision. Force finer input so
+            // this test also covers the truncation on hosts with nanosecond clocks.
+            let now = OffsetDateTime::now_utc()
+                .replace_nanosecond(123_456_789)
+                .expect("valid test timestamp");
             let mut first = declaration("att_learn_first", now);
             first.state = "ready".to_owned(); // Desktop cannot self-declare ready bytes.
             store
@@ -482,7 +486,11 @@ mod tests {
             assert_eq!(updated.kind, "file");
             assert_eq!(updated.description.as_deref(), Some("new description"));
             assert_eq!(updated.bytes, 256);
-            assert_eq!(updated.expires_at, refresh.expires_at);
+            let expected_expires_at = refresh
+                .expires_at
+                .replace_nanosecond((refresh.expires_at.nanosecond() / 1_000) * 1_000)
+                .expect("microsecond timestamp");
+            assert_eq!(updated.expires_at, expected_expires_at);
             assert_eq!(updated.state, "known");
 
             let (source_seq, source_index): (i64, i64) = sqlx::query_as(

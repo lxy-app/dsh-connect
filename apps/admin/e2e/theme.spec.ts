@@ -72,5 +72,5 @@ test('uses exact violet and contrasting text on light and dark primary buttons',
   await page.evaluate(() => localStorage.setItem('dsh-connect.admin.theme', 'dark'));
   await page.reload();
   await expect(login).toHaveCSS('background-color', 'rgb(146, 139, 255)');
-  await expect(login).toHaveCSS('color', 'rgb(24, 26, 34)');
+  await expect(login).toHaveCSS('color', 'rgb(20, 21, 26)');
 });
