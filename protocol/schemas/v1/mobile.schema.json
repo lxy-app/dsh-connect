@@ -878,6 +878,92 @@
       },
       "additionalProperties": false
     },
+    "MobileSessionSyncResponse": {
+      "description": "Incremental or snapshot session projection sync result for GET /v1/mobile/sessions/{sessionId}/sync (and the session.sync command result payload). messages are complete projection items to upsert by (sessionId, seq), sorted by ascending persistent event seq; message seq values may be non-contiguous because non-projected Session Log events also consume seq. throughSeq is the DSH Session Log high-water mark covered by this response (inclusive), not max(messages[].seq), so an empty messages array may still advance throughSeq. Only persistent Session Log coordinates may be used for seq, afterSeq, and throughSeq; assistant.stream ephemeral frames or offsets must never be mixed in. mode=snapshot is used for first load, cold start, or whenever the Connector cannot prove continuity from the requested afterSeq; mode=delta is used only when continuous persistent-log coverage from afterSeq (exclusive) through throughSeq (inclusive) is proven. When projectionVersion changes relative to the cached value for this session, the client MUST clear that session's cached messages and sync state and rebuild from snapshot before applying further deltas.",
+      "type": "object",
+      "required": [
+        "sessionId",
+        "deviceId",
+        "workspaceId",
+        "mode",
+        "messages",
+        "throughSeq",
+        "hasMore",
+        "projectionVersion",
+        "active"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "snapshot",
+            "delta"
+          ],
+          "description": "snapshot is for first load, cold start, projection rebuild, or unprovable afterSeq continuity (client reconciles baseline from the snapshot window rather than assuming delta continuity from its previous afterSeq); delta means the Connector proved continuous persistent-log coverage from afterSeq (exclusive) through throughSeq (inclusive) so the client can upsert messages and advance its sync cursor to throughSeq."
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MobileMessage"
+          },
+          "description": "Complete message projections to upsert by (sessionId, seq) — never blindly append duplicates. Sorted by ascending persistent seq, but seq values may be non-contiguous and the array may be empty while throughSeq still advances. assistant.stream coordinates must never appear here."
+        },
+        "throughSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Non-negative inclusive DSH Session Log high-water mark covered by this response. This is the next afterSeq cursor for forward sync, NOT max(messages[].seq); it may advance even when messages is empty. Must never mix assistant.stream coordinates."
+        },
+        "hasMore": {
+          "type": "boolean",
+          "description": "Only whether more forward/update-direction delta pages remain to pull after throughSeq (continue with afterSeq=throughSeq). Never use hasMore for backward history; use historyHasMore/historyCursor for older messages."
+        },
+        "projectionVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Projection mapping version (>=1). If it differs from the client's cached projectionVersion for this session, the client MUST clear that session's cached messages and sync cursor/state and rebuild from a fresh snapshot before applying any messages from the new version."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the session/turn is currently active, with the same semantics as MobileTranscriptResponse.active."
+        },
+        "turnEndSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional non-negative persistent seq of the newest observed turn/end for this session window, when present. Clients compare it with the pending user message together with active instead of treating historical turns as completed. Persistent Session Log seq only; never an assistant.stream coordinate."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Optional transcript projection truncation flag, with the same semantics as MobileTranscriptResponse.truncated."
+        },
+        "expertRejected": {
+          "$ref": "#/$defs/MobileExpertRejection",
+          "description": "Latest model-boundary expert rejection for this Session, when present. Transient; clients may dismiss locally."
+        },
+        "historyCursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Optional opaque cursor for loading OLDER messages backward only (for example, pass as cursor to GET /v1/mobile/sessions/{sessionId}/messages). Never use it as afterSeq, never derive throughSeq from it, and never combine it with hasMore."
+        },
+        "historyHasMore": {
+          "type": "boolean",
+          "description": "Only whether older history remains before the current projection window behind historyCursor. Independent of and never to be confused with forward-delta hasMore."
+        }
+      },
+      "additionalProperties": false
+    },
     "MobileModelReasoningEffort": {
       "type": "object",
       "required": [

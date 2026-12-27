@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Keyboard,
   KeyboardAvoidingView,
   Platform,
@@ -61,6 +62,10 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
 import { appendAssistantDelta, beginAssistantStream, endAssistantStream, initialAssistantStreamState, shouldClearAssistantStream, type AssistantStreamState } from '@shared/lib/assistant-stream-state';
+import { dedupeAndSortMobileMessages } from '@shared/lib/mobile-cache';
+import { parseMobileSessionSyncCursor, readSessionSyncLatest } from '@shared/lib/session-sync';
+import { initialSessionSyncState, recordSessionSyncFailure, recordSessionSyncSuccess } from '@shared/lib/session-sync-state';
+import { sessionPollIntervalMs, shouldOpenSessionStream } from '@shared/lib/session-sync-policy';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
 import { useResponsiveLayout } from '@shared/hooks/use-responsive-layout';
@@ -82,6 +87,7 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileTranscript,
+  getMobileSessionSync,
   getMobileMessageFeedback,
   putMobileMessageFeedback,
   deleteMobileMessageFeedback,
@@ -186,6 +192,11 @@ function ChatScreenContent() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState(initialSessionSyncState);
+  const syncStateRef = useRef(initialSessionSyncState);
+  const [screenFocused, setScreenFocused] = useState(true);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [streamConnected, setStreamConnected] = useState(false);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<PromptAttachmentDraft[]>([]);
   const pickedAttachmentCache = usePickedAttachmentCache();
@@ -269,6 +280,9 @@ function ChatScreenContent() {
   const inflight = useRef(false);
   const cursorInitialized = useRef(false);
   const latestSeqRef = useRef(0);
+  const transcriptRef = useRef<MobileTranscript | null>(null);
+  const syncCursorRef = useRef<string | null>(null);
+  const syncUnsupportedRef = useRef(false);
   const streamText = assistantStream.text;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const turnOffsets = useRef(new Map<string, number>());
@@ -363,7 +377,11 @@ function ChatScreenContent() {
   const voiceEventsActive = useRef(true);
   useFocusEffect(useCallback(() => {
     voiceEventsActive.current = true;
-    return () => { voiceEventsActive.current = false; };
+    setScreenFocused(true);
+    return () => {
+      voiceEventsActive.current = false;
+      setScreenFocused(false);
+    };
   }, []));
 
   useSpeechRecognitionEvent('start', () => {
@@ -541,11 +559,46 @@ function ChatScreenContent() {
         void refreshQueue().catch(() => undefined);
       }
       try {
-        const next = await authorized((serverUrl, token) =>
-          getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }),
-        );
+        const readLegacy = () => authorized((serverUrl, token) =>
+          getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }));
+        let next: MobileTranscript;
+        let nextUpsertMessages: MobileMessage[] | undefined;
+        let resetProjection = false;
+        if (!syncUnsupportedRef.current) {
+          try {
+            const synced = await authorized((serverUrl, token) => readSessionSyncLatest({
+              current: transcriptRef.current,
+              cursor: parseMobileSessionSyncCursor(syncCursorRef.current),
+              request: (afterSeq) => getMobileSessionSync(serverUrl, token, sessionId, {
+                deviceId, workspaceId, afterSeq, limit: 100,
+              }),
+            }));
+            next = synced.transcript;
+            nextUpsertMessages = synced.upsertMessages;
+            resetProjection = synced.resetProjection;
+            syncCursorRef.current = synced.cursor;
+          } catch (cause) {
+            if (!isSessionSyncUnsupported(cause)) throw cause;
+            syncUnsupportedRef.current = true;
+            next = await readLegacy();
+          }
+        } else {
+          next = await readLegacy();
+        }
+        const incomingMessages = nextUpsertMessages ?? next.messages;
+        const previousLatest = transcriptRef.current?.messages ?? [];
+        transcriptRef.current = next;
         setTranscript(next);
+        if (resetProjection) {
+          setOlder([]);
+        } else {
+          const latestIds = new Set(next.messages.map((message) => message.seq));
+          setOlder((current) => dedupeAndSortMobileMessages([...current, ...previousLatest, ...incomingMessages])
+            .filter((message) => !latestIds.has(message.seq)));
+        }
         setDeviceOnline(true);
+        syncStateRef.current = recordSessionSyncSuccess(syncStateRef.current);
+        setSyncState(syncStateRef.current);
         setOptimistic((current) => {
           if (!current) return current;
           const matched = next.messages.some(
@@ -568,8 +621,11 @@ function ChatScreenContent() {
         }
         setError(null);
       } catch (cause) {
-        setDeviceOnline(cause instanceof MobileApiError && cause.code === 'device_offline' ? false : undefined);
-        setError(describeMobileApiError(cause));
+        const nextSyncState = recordSessionSyncFailure(syncStateRef.current, cause, Date.now());
+        syncStateRef.current = nextSyncState;
+        setSyncState(nextSyncState);
+        setDeviceOnline(nextSyncState.connectorLikelyOffline ? false : undefined);
+        if (mode !== 'silent') setError(describeMobileApiError(cause));
       } finally {
         inflight.current = false;
         setLoading(false);
@@ -579,32 +635,38 @@ function ChatScreenContent() {
     [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
   );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadLatest('initial');
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadLatest]);
-
+  const syncActive = screenFocused && appActive;
   const awaitingReply = sending || pendingReply !== null || transcript?.active === true;
   const expertSelectionBlocked = sending || awaitingReply;
   const expertSelectionDisabledReason = awaitingReply || sending ? '发送或执行中，完成后再选择专家' : null;
   const expertRejection = transcript?.expertRejected && transcript.expertRejected.at > dismissedExpertRejectionAt
     ? transcript.expertRejected
     : null;
-  const waitingForAttachments = transcript?.messages.some((message) =>
-    message.attachments?.some((attachment) => attachment.state === 'fetching'),
-  ) === true;
-  const shouldStream = Boolean(
-    session && (sending || pendingReply !== null || transcript?.active === true || waitingForAttachments),
-  );
+  const shouldStream = shouldOpenSessionStream(syncActive, Boolean(session && sessionId && deviceId && workspaceId));
+  const pollInterval = sessionPollIntervalMs({ syncActive, streamConnected, awaitingReply });
+  const hasActivatedSync = useRef(false);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      setAppActive(state === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!syncActive) return;
+    const mode = hasActivatedSync.current ? 'silent' : 'initial';
+    hasActivatedSync.current = true;
+    void loadLatest(mode);
+  }, [loadLatest, syncActive]);
+
+  useEffect(() => {
+    if (pollInterval === null) return;
     const timer = setInterval(() => {
       void loadLatest('silent');
-    }, awaitingReply ? 1_800 : 3_000);
+    }, pollInterval);
     return () => clearInterval(timer);
-  }, [awaitingReply, loadLatest]);
+  }, [loadLatest, pollInterval]);
 
   useEffect(() => {
     if (!awaitingReply) return;
@@ -646,10 +708,14 @@ function ChatScreenContent() {
           },
           {
             onOpen: () => {
+              if (disposed) return;
               attempts = 0;
               retryScheduled = false;
+              setStreamConnected(true);
             },
             onClose: () => {
+              if (disposed) return;
+              setStreamConnected(false);
               scheduleReconnect();
             },
             onStart: (attemptId) => {
@@ -672,6 +738,8 @@ function ChatScreenContent() {
           },
         );
       } catch {
+        if (disposed) return;
+        setStreamConnected(false);
         scheduleReconnect();
       }
     }
@@ -682,6 +750,7 @@ function ChatScreenContent() {
     void connect();
     return () => {
       disposed = true;
+      setStreamConnected(false);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       socket?.close();
     };
@@ -1377,13 +1446,13 @@ function ChatScreenContent() {
         />
       </View>
 
-      {error ? (
+      {error || syncState.showBanner ? (
         <Pressable
           accessibilityRole="button"
           onPress={() => void loadLatest('refresh')}
           style={[styles.error, { backgroundColor: theme.warningSoft, borderColor: theme.warning }]}
         >
-          <Text style={[styles.errorText, { color: theme.warning }]}>{error}</Text>
+          <Text style={[styles.errorText, { color: theme.warning }]}>{error ?? '同步暂时不可用，正在自动重试；已保留当前消息。'}</Text>
           <Text style={[styles.errorAction, { color: theme.warning }]}>重试</Text>
         </Pressable>
       ) : null}
@@ -2017,6 +2086,15 @@ function parseScopes(value: string): string[] {
   } catch {
     return [];
   }
+}
+
+function isSessionSyncUnsupported(cause: unknown): boolean {
+  return cause instanceof MobileApiError && (
+    cause.status === 404
+    || cause.code === 'method_not_supported'
+    || cause.code === 'method_not_found'
+    || cause.code === 'unsupported_method'
+  );
 }
 
 function single(value: string | string[] | undefined): string {

@@ -20,6 +20,57 @@ export interface PageInputParams {
   readonly turnWindow?: TurnWindow;
 }
 
+export interface SessionSyncInputParams {
+  readonly sessionId: unknown;
+  readonly workspaceId?: unknown;
+  readonly afterSeq?: unknown;
+  readonly limit?: unknown;
+}
+
+export interface SessionSyncInput {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly afterSeq?: number;
+  readonly limit: number;
+}
+
+export const SESSION_SYNC_DEFAULT_LIMIT = 100;
+export const SESSION_SYNC_MAX_LIMIT = 200;
+
+/**
+ * Strict v1 `session.sync` params: only sessionId, workspaceId, afterSeq and limit.
+ * `afterSeq` and `limit` must be real JSON integers (never coerced from strings or booleans).
+ */
+export function sessionSyncInput(params: unknown): SessionSyncInput {
+  if (!isRecord(params) || Array.isArray(params)) {
+    throw protocolError('invalid_request', 'command params must be an object');
+  }
+  assertAllowedKeys(params, ['sessionId', 'workspaceId', 'afterSeq', 'limit']);
+  const sessionId = sessionAddress(params.sessionId).sessionId;
+  const workspaceId = requiredText(params.workspaceId, 'workspaceId', 128);
+  let afterSeq: number | undefined;
+  if (params.afterSeq !== undefined) {
+    if (typeof params.afterSeq !== 'number' || !Number.isSafeInteger(params.afterSeq) || params.afterSeq < 0) {
+      throw protocolError('invalid_request', 'afterSeq must be a non-negative safe integer');
+    }
+    afterSeq = params.afterSeq === 0 ? 0 : params.afterSeq;
+  }
+  let limit = SESSION_SYNC_DEFAULT_LIMIT;
+  if (params.limit !== undefined) {
+    if (typeof params.limit !== 'number' || !Number.isSafeInteger(params.limit)
+      || params.limit < 1 || params.limit > SESSION_SYNC_MAX_LIMIT) {
+      throw protocolError('invalid_request', `limit must be an integer between 1 and ${SESSION_SYNC_MAX_LIMIT}`);
+    }
+    limit = params.limit;
+  }
+  return {
+    sessionId,
+    workspaceId,
+    ...(afterSeq === undefined ? {} : { afterSeq }),
+    limit,
+  };
+}
+
 export interface GeneratedExpertRefInput {
   readonly name: string;
   readonly revision: string;

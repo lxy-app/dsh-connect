@@ -1866,6 +1866,44 @@ paths:
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/sync:
+    get:
+      tags: [mobileAccess]
+      operationId: syncMobileSession
+      summary: Sync session projection delta or snapshot pages
+      description: |
+        Requires an effective user-policy `read` scope for the device and workspace (same permission and post-RPC re-check rules as `/messages`). The Server relays the read-only `session.sync` command to that desktop's Connector; the Connector re-validates its desktop `read` grant and real session-to-workspace ownership. DSH Session Log via Connector remains the source of truth and Server never reads DSH files or persists session messages.
+
+        This additive route does not change `/messages` (`session.transcript`) or WebSocket follow/`assistant.stream` semantics. `afterSeq` is an optional non-negative safe integer (exclusive persistent log anchor; omit on first load or cold start). `limit` defaults to 100 (1..200). Response `messages` are complete projections to upsert by `(sessionId, seq)` ordered by persistent `seq` (which may be non-contiguous); `throughSeq` is the covered DSH log high-water mark (not `max(message.seq)`), so empty `messages` may still advance it. `assistant.stream` coordinates must never be mixed in. `mode=snapshot` is for first load, cold start, or when continuity from `afterSeq` cannot be proven; `mode=delta` is for proven-continuous catch-up from `afterSeq`. On `projectionVersion` change, the client must clear this session's cache and rebuild from snapshot. `hasMore` only means more forward delta pages remain; `historyCursor`/`historyHasMore` only serve loading older messages backward (for example via `/messages` `cursor`).
+
+        Clients that receive HTTP 404 from a legacy Server or `method_not_supported` from a legacy Connector (`method_not_found` normalized by Server, mapped to HTTP 502) fall back to `/messages` plus `/v1/mobile/events/ws`; see protocol/README.md.
+      security:
+        - mobileBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+        - name: afterSeq
+          in: query
+          required: false
+          description: Exclusive persistent Session Log seq anchor (non-negative safe integer). Omit on first load or cold start; never an assistant.stream coordinate.
+          schema: {type: integer, minimum: 0, maximum: 9007199254740991}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 200, default: 100}
+      responses:
+        "200":
+          description: Snapshot or proven-continuous delta projection page with DSH log throughSeq watermark and running state.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileSessionSyncResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/sessions/{sessionId}/feedback:
     get:
       tags: [mobileAccess]

@@ -488,6 +488,44 @@ async function main(): Promise<void> {
     assert.equal(declared?.state, 'known');
     assert.ok(declared, 'present file must be projected into the mobile transcript');
 
+    type MobileSync = {
+      readonly mode: 'snapshot' | 'delta';
+      readonly messages: readonly { readonly role: string }[];
+      readonly throughSeq: number;
+      readonly hasMore: boolean;
+      readonly projectionVersion: number;
+      readonly historyHasMore?: boolean;
+    };
+    const syncSnapshot = await mobileRequest<MobileSync>(
+      `/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1`, phone.accessToken,
+    );
+    assert.equal(syncSnapshot.mode, 'snapshot');
+    assert.equal(syncSnapshot.throughSeq, 5);
+    assert.equal(syncSnapshot.hasMore, false);
+    assert.equal(syncSnapshot.projectionVersion, 1);
+    assert.deepEqual(syncSnapshot.messages.map((message) => message.role), ['user', 'assistant']);
+    assert.equal(syncSnapshot.historyHasMore ?? false, false);
+    for (const afterSeq of [4, 5, 100]) {
+      const delta = await mobileRequest<MobileSync>(
+        `/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1&afterSeq=${afterSeq}`,
+        phone.accessToken,
+      );
+      assert.equal(delta.mode, 'delta');
+      assert.equal(delta.throughSeq, 5, 'an empty delta or future-cursor repair must use the authoritative Host cut');
+      assert.deepEqual(delta.messages, []);
+      assert.equal(delta.hasMore, false);
+    }
+    const invalidSync = await fetch(
+      `${serverUrl}/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1&afterSeq=-1`,
+      { headers: { Authorization: `Bearer ${phone.accessToken}` } },
+    );
+    assert.equal(invalidSync.status, 400);
+    const unknownSync = await fetch(
+      `${serverUrl}/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${deviceId}&workspaceId=ws-1&cursor=unexpected`,
+      { headers: { Authorization: `Bearer ${phone.accessToken}` } },
+    );
+    assert.equal(unknownSync.status, 400);
+
     // Message feedback is relayed through the controlled Host service. Server checks
     // the mobile prompt grant; Connector enforces real workspaceRegistry ownership.
     const feedbackListUrl = `/v1/mobile/sessions/${existingSessionId}/feedback?deviceId=${deviceId}&workspaceId=ws-1`;
@@ -867,6 +905,10 @@ async function main(): Promise<void> {
       `/v1/mobile/sessions/${existingSessionId}/messages?deviceId=${personalDeviceId}&workspaceId=ws-1`,
       personalPhone.accessToken,
     ), /403 forbidden/, 'hidden workspace direct transcript must fail closed');
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/sessions/${existingSessionId}/sync?deviceId=${personalDeviceId}&workspaceId=ws-1`,
+      personalPhone.accessToken,
+    ), /403 forbidden/, 'hidden workspace direct session sync must fail closed');
     const ownedAfterHide = await mobileRequest<OwnedDevices>('/v1/mobile/devices', personalPhone.accessToken);
     assert.equal(ownedAfterHide.devices.length, 1, 'hiding every workspace must retain the owned device');
     assert.equal(ownedAfterHide.devices[0]?.deviceId, personalDeviceId);
@@ -965,6 +1007,7 @@ async function main(): Promise<void> {
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
         'mobile workspaces/sessions/create/transcript/prompt',
+        'mobile session.sync snapshot + empty delta + future-cursor repair + visibility fail-closed',
         'generated expert display projection preserves raw mobile transcript text',
         'personal Web pairing → independent owned Connector/device without AccessPolicy creation',
         'personal owner directory/access + unrelated-user isolation',

@@ -16,6 +16,9 @@ import { formatTime } from '@shared/lib/format';
 import { resolvePendingReply } from '@shared/lib/pending-reply';
 import { modelLabel } from '@shared/lib/session-model';
 import * as promptAttachments from '@shared/lib/prompt-attachments';
+import * as sessionSync from '@shared/lib/session-sync';
+import * as sessionSyncPolicy from '@shared/lib/session-sync-policy';
+import * as sessionSyncState from '@shared/lib/session-sync-state';
 import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
 import { normalizeVolcTtsVoice, VOLC_TTS_DEFAULT_VOICE } from './volc-tts-voices';
 import { VOLC_TTS_DEFAULT_ENDPOINT, VOLC_TTS_RESOURCE_ID } from './volc-tts';
@@ -230,6 +233,7 @@ function createCommonVoiceMocks(network: ReturnType<typeof createNetworkHarness>
   const reactNative = {
     ActivityIndicator: 'ActivityIndicator',
     Alert: { alert: (...args: unknown[]) => network.state.alerts.push(args) },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove: () => undefined }) },
     KeyboardAvoidingView: 'KeyboardAvoidingView',
     Platform: { OS: 'ios', select: (options: Record<string, unknown>) => options.ios ?? options.default },
     Pressable: 'Pressable',
@@ -434,6 +438,9 @@ function chatScreenModules(
     '@shared/lib/dsh-asr-upload': { DshAsrUploadSession },
     '@shared/lib/keyed-publish-queue': { KeyedPublishQueue },
     '@shared/lib/assistant-stream-state': assistantStreamState,
+    '@shared/lib/session-sync': sessionSync,
+    '@shared/lib/session-sync-policy': sessionSyncPolicy,
+    '@shared/lib/session-sync-state': sessionSyncState,
     '@shared/lib/interaction-feedback': { interactionBelongsToSession },
     '@shared/lib/generated-expert': generatedExpert,
     '@shared/lib/prompt-attachments': promptAttachments,
