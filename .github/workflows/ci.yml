@@ -180,6 +180,11 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server-rs
+
       - name: Check Rust workspace
         run: make check-server-rs
 
@@ -223,13 +228,18 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server-rs
+
       - name: Build Rust Server
-        run: CARGO_TARGET_DIR="$RUNNER_TEMP/rust-target" cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-server
+        run: cargo +1.100.1 build --manifest-path server-rs/Cargo.toml --locked -p dsh-connect-server
 
       - name: Run Rust cross-component E2E (active surface)
         env:
           DSH_CONNECT_E2E_DATABASE_URL: postgres://dsh:dsh@127.0.0.1:5432/dsh_connect_e2e_rust?sslmode=disable
-          DSH_CONNECT_E2E_SERVER_BINARY: ${{ runner.temp }}/rust-target/debug/dsh-connect-server
+          DSH_CONNECT_E2E_SERVER_BINARY: ${{ github.workspace }}/server-rs/target/debug/dsh-connect-server
         run: |
           PGPASSWORD=dsh psql -h 127.0.0.1 -p 5432 -U dsh -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE dsh_connect_e2e_rust"
           npm --prefix connector/dsh-plugin run test:e2e
@@ -381,19 +391,42 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build image and run container smoke tests
+      - name: Build Rust Server image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: dsh-connect-ci:local
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,mode=max,scope=server
+
+      - name: Run container smoke tests
         run: bash scripts/ci/docker-smoke.sh
         env:
+          DSH_CONNECT_SMOKE_BUILD: '0'
+          IMAGE: dsh-connect-ci:local
           PLATFORM: linux/amd64
           BUILDPLATFORM: linux/amd64
 
-      - name: Build and smoke test the isolated preview worker
-        run: |
-          image=lxyapp/dsh-connect-preview-worker:ci
-          docker build --target preview-worker --platform "$PLATFORM" -t "$image" .
-          IMAGE="$image" PREVIEW_SMOKE_CONTAINER=dsh-connect-preview-worker-ci \
-            bash scripts/ci/preview-worker-smoke.sh
+      - name: Build isolated preview worker image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: preview-worker
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: lxyapp/dsh-connect-preview-worker:ci
+          cache-from: type=gha,scope=preview-worker
+          cache-to: type=gha,mode=max,scope=preview-worker
+
+      - name: Smoke test isolated preview worker
+        run: bash scripts/ci/preview-worker-smoke.sh
         env:
+          IMAGE: lxyapp/dsh-connect-preview-worker:ci
+          PREVIEW_SMOKE_CONTAINER: dsh-connect-preview-worker-ci
           PLATFORM: linux/amd64
           BUILDPLATFORM: linux/amd64
 
