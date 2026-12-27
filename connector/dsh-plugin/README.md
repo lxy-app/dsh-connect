@@ -165,7 +165,7 @@ npm run test:e2e
 ```
 
 - `npm test`：执行严格类型检查和 `tsc` 构建，再运行配对、权限、输入、游标、传输、Host DTO 和插件入口 TypeScript 单元测试；其中 Host DTO 合约测试按 `devDependencies` 里的 `@deepseek-ai/dsh-api-session-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-api-settings-controller@0.4.0-alpha.1`、`@deepseek-ai/dsh-system-prompt@0.4.0-alpha.1` 与 `@deepseek-ai/dsh-workspace@0.4.0-alpha.1` 类型编译。
-- `npm run test:e2e`：执行类型检查后，构建并启动真实 Go Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server 和状态。
+- `npm run test:e2e`：执行类型检查后，构建并启动真实 Go Server，使用真实 Connector 协议/适配代码和可控 Host 仿真完成全闭环，包括模型目录、Session-only 切换、`model/selection` 事件与幂等重放；它会自动清理临时 Server 和状态。PostgreSQL 模式默认在随机空闲端口（例如 35432）启动独立 PostgreSQL 18 容器并自动删除，不读取 `DSH_CONNECT_DATABASE_URL`，避免触碰 5432 开发联调库；可用 `DSH_CONNECT_E2E_PG_PORT` 指定容器宿主端口。仅显式设置 `DSH_CONNECT_E2E_DATABASE_URL` 时才复用既有实例，日常开发库不要通过该变量注入。
 
 默认仍构建 Go Server。需要验证其他预编译实现时，设置 `DSH_CONNECT_E2E_SERVER_BINARY` 为绝对路径（或相对仓库根目录的路径）；测试会跳过 `go build`，但以相同环境变量启动该二进制，并保留全部 HTTP/WSS/Connector 断言。Rust Server 另设 `DSH_CONNECT_E2E_SERVER_TOML=1`，测试会生成临时 TOML（写入 `api_enabled = true`、`run_migrations = true`、`attachments_mode = "readwrite"` 与 Owner 引导配置）并通过 `--config` 启动，业务配置不再使用环境变量；该模式强制要求预编译二进制且 `DSH_CONNECT_TEST_DATABASE_DIALECT=postgres`（并提供 `postgres://` 数据库 URL）。
 
@@ -179,7 +179,7 @@ npm run test:e2e
 
 ```sh
 DSH_CONNECT_TEST_DATABASE_DIALECT=postgres \
-DSH_CONNECT_E2E_DATABASE_URL='postgres://dsh@127.0.0.1:5432/dsh_connect_e2e_rust?sslmode=disable' \
+DSH_CONNECT_E2E_DATABASE_URL='postgres://dsh@127.0.0.1:35432/dsh_connect_e2e_rust?sslmode=disable' \
 DSH_CONNECT_E2E_SERVER_BINARY='server-rs/target/debug/dsh-connect-server' \
 DSH_CONNECT_E2E_SERVER_TOML=1 \
 DSH_CONNECT_E2E_SKIP_RETIRED_EXPERT=1 \

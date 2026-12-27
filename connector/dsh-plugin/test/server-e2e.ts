@@ -38,11 +38,22 @@ const databaseDialect = process.env.DSH_CONNECT_TEST_DATABASE_DIALECT ?? 'postgr
 if (databaseDialect !== 'postgres' && databaseDialect !== 'sqlite') {
   throw new Error('DSH_CONNECT_TEST_DATABASE_DIALECT must be postgres or sqlite');
 }
-const configuredDatabaseURL = process.env.DSH_CONNECT_E2E_DATABASE_URL ?? process.env.DSH_CONNECT_DATABASE_URL ?? '';
+// Only an E2E-specific URL may reuse an existing database. Ambient development
+// settings must never make this suite read or write the developer's database.
+const configuredDatabaseURL = process.env.DSH_CONNECT_E2E_DATABASE_URL ?? '';
+if (databaseDialect === 'postgres' && configuredDatabaseURL && !/^postgres(?:ql)?:\/\//.test(configuredDatabaseURL)) {
+  throw new Error('DSH_CONNECT_E2E_DATABASE_URL must be a PostgreSQL URL');
+}
 const temp = await mkdtemp(join(tmpdir(), 'dsh-connect-e2e-'));
-const databaseURL = databaseDialect === 'sqlite'
+let databaseURL = databaseDialect === 'sqlite'
   ? `sqlite://${join(temp, 'server.db')}`
   : /^postgres(?:ql)?:\/\//.test(configuredDatabaseURL) ? configuredDatabaseURL : '';
+let postgresContainer = '';
+if (databaseDialect === 'postgres' && !databaseURL) {
+  const started = await startTemporaryPostgres();
+  databaseURL = started.dsn;
+  postgresContainer = started.name;
+}
 const port = await availablePort();
 const serverUrl = `http://127.0.0.1:${port}`;
 const token = 'e2e-bootstrap-token-that-is-not-for-production';
@@ -1070,6 +1081,10 @@ async function main(): Promise<void> {
       await Promise.race([new Promise((resolveExit) => server?.once('exit', resolveExit)), delay(3_000)]);
       if (server.exitCode === null) server.kill('SIGKILL');
     }
+    if (postgresContainer) {
+      try { execFileSync('docker', ['rm', '-f', postgresContainer], { stdio: 'ignore' }); }
+      catch (error) { serverLog.push(`PostgreSQL E2E container cleanup failed: ${String(error)}\n`); }
+    }
     await rm(temp, { recursive: true, force: true });
   }
 }
@@ -1550,6 +1565,36 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, description:
     await delay(50);
   }
   throw new Error(`Timed out waiting for ${description}`);
+}
+
+async function startTemporaryPostgres(): Promise<{ readonly name: string; readonly dsn: string }> {
+  const requestedPort = process.env.DSH_CONNECT_E2E_PG_PORT ?? '';
+  if (requestedPort && (!/^\d+$/.test(requestedPort) || Number(requestedPort) < 1 || Number(requestedPort) > 65_535)) {
+    throw new Error('DSH_CONNECT_E2E_PG_PORT must be a valid TCP port');
+  }
+  const port = requestedPort ? Number(requestedPort) : await availablePort();
+  const name = `dsh-connect-e2e-${process.pid}-${Date.now()}`;
+  const image = process.env.DSH_CONNECT_TEST_PG_IMAGE ?? 'docker.m.daocloud.io/library/postgres:18';
+  try {
+    execFileSync('docker', [
+      'run', '-d', '--rm', '--name', name,
+      '-e', 'POSTGRES_USER=dsh', '-e', 'POSTGRES_PASSWORD=dsh', '-e', 'POSTGRES_DB=postgres',
+      '-p', `127.0.0.1:${port}:5432`, image,
+    ], { stdio: 'inherit' });
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      try {
+        execFileSync('docker', ['exec', name, 'pg_isready', '-U', 'dsh', '-d', 'postgres'], { stdio: 'ignore' });
+        console.log(`PostgreSQL E2E uses isolated container ${name} on 127.0.0.1:${port}`);
+        return { name, dsn: `postgres://dsh:dsh@127.0.0.1:${port}/postgres?sslmode=disable` };
+      } catch {
+        await delay(250);
+      }
+    }
+    throw new Error(`PostgreSQL container ${name} did not become ready within 60 seconds`);
+  } catch (error) {
+    try { execFileSync('docker', ['rm', '-f', name], { stdio: 'ignore' }); } catch { /* Best-effort cleanup. */ }
+    throw error;
+  }
 }
 
 function availablePort(): Promise<number> {
