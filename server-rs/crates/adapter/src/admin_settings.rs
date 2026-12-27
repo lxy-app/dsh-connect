@@ -17,6 +17,10 @@ use crate::admin::{authenticate_write, error_response, json_response};
 pub struct AdminSettingsConfig {
     pub server_url: String,
     pub attachments_mode: String,
+    /// Build-time Rust toolchain version injected by `main` from
+    /// `DSH_CONNECT_BUILD_RUSTC` (for example `"rustc 1.100.1"`).
+    /// Reported in the legacy wire slot `goVersion` for compatibility.
+    pub rust_version: String,
 }
 
 /// Effective runtime limits reported by `GET /v1/admin/settings`.
@@ -102,7 +106,7 @@ async fn admin_settings(State(state): State<AdminSettingsState>, headers: Header
             attachments_mode: state.config.attachments_mode,
             max_attachment_bytes: state.limits.max_attachment_bytes,
             attachment_ttl_seconds: duration_seconds(state.limits.attachment_ttl),
-            go_version: "rustc 1.100.1".to_owned(),
+            go_version: state.config.rust_version.clone(),
             database_dialect: "postgres".to_owned(),
             database_connected,
             generated_at,
@@ -220,6 +224,7 @@ mod tests {
         AdminSettingsConfig {
             server_url: "https://connect.example.test".to_owned(),
             attachments_mode: "readwrite".to_owned(),
+            rust_version: "rustc 1.99.0".to_owned(),
         }
     }
 
@@ -267,6 +272,7 @@ mod tests {
         assert_eq!(settings["attachmentsMode"], "readwrite");
         assert_eq!(settings["maxAttachmentBytes"], 20 * 1024 * 1024);
         assert_eq!(settings["attachmentTTLSeconds"], 604_800);
+        assert_eq!(settings["goVersion"], "rustc 1.99.0");
         assert_eq!(settings["databaseConnected"], true);
 
         let (unauthorized, _) = get_settings(router_with_default_limits(), "wrong").await;

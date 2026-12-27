@@ -185,6 +185,15 @@ async fn binary_transport_normal_cleaning_limits_and_404_405() {
     assert_eq!(health.status, 200);
     assert_eq!(health.text_body(), "{\"status\":\"ok\"}");
 
+    // Health-only mode does not mount the Rust API-only process metrics extension.
+    let metrics = raw_request(
+        addr,
+        b"GET /v1/admin/system-metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(metrics.status, 404);
+    assert_eq!(metrics.text_body(), "404 page not found\n");
+
     // Keep-alive works within the window on default config.
     let mut ka = TcpStream::connect(addr).await.expect("connect keepalive");
     ka.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")

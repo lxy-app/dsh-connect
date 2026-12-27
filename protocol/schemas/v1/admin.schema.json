@@ -769,10 +769,83 @@
         "attachmentsMode": {"type": "string", "enum": ["off", "read", "readwrite"]},
         "maxAttachmentBytes": {"type": "integer", "format": "int64", "minimum": 1},
         "attachmentTTLSeconds": {"type": "integer", "minimum": 1},
-        "goVersion": {"type": "string", "minLength": 1},
+        "goVersion": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Legacy compatibility field name for the server build toolchain version. Go Server reports runtime.Version() (for example go1.26.0); Rust Server reports the build-time rustc version (for example rustc 1.100.1). Frontends display 'Rust version' when the value starts with 'rustc ' and 'Go version' otherwise."
+        },
         "databaseDialect": {"type": "string", "enum": ["postgres", "sqlite"]},
         "databaseConnected": {"type": "boolean"},
         "generatedAt": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    },
+    "AdminSystemMetrics": {
+      "type": "object",
+      "description": "Latest cached current-process resource snapshot for GET /v1/admin/system-metrics (Rust Server extension only; Go Server does not implement this route). Only the current dsh-connect-server main process is measured, excluding PostgreSQL, Connector, preview-worker, and host-wide metrics. Invariant: status is warming_up if and only if cpuUsagePercent is null, and in that case sampleWindowMs is also null. threadCount being null never changes status.",
+      "required": [
+        "status",
+        "sampledAt",
+        "sampleWindowMs",
+        "processStartedAt",
+        "uptimeSeconds",
+        "cpuUsagePercent",
+        "logicalCpuCount",
+        "memoryRssBytes",
+        "threadCount"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["ok", "warming_up"],
+          "description": "ok when a CPU window is available; warming_up iff cpuUsagePercent is null. Sampling failures, terminated samplers, and stale snapshots (>15s server monotonic age) use 503 ErrorResponse instead."
+        },
+        "sampledAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Wall-clock timestamp when the background sampler completed this immutable snapshot; never rewritten to the HTTP response time."
+        },
+        "sampleWindowMs": {
+          "description": "Measured monotonic milliseconds between two sample completion points; null while warming_up and >=1 when non-null.",
+          "anyOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": "null"}
+          ]
+        },
+        "processStartedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Current server process start time; changes when the process restarts."
+        },
+        "uptimeSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "floor(sampledAt - processStartedAt) in whole seconds."
+        },
+        "cpuUsagePercent": {
+          "description": "Process CPU usage normalized as clamp(Process::cpu_usage() / logicalCpuCount, 0, 100) using sysinfo-visible CPUs, not cgroup quota; null during warming_up.",
+          "anyOf": [
+            {"type": "number", "minimum": 0, "maximum": 100},
+            {"type": "null"}
+          ]
+        },
+        "logicalCpuCount": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The exact sysinfo System.cpus().len() denominator used for this CPU calculation."
+        },
+        "memoryRssBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Current process resident set size in bytes (excluding swap and virtual memory size)."
+        },
+        "threadCount": {
+          "description": "Current process total thread count, or null on platforms where sysinfo cannot collect it; null does not change status.",
+          "anyOf": [
+            {"type": "integer", "minimum": 0},
+            {"type": "null"}
+          ]
+        }
       },
       "additionalProperties": false
     }

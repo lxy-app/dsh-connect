@@ -14,6 +14,7 @@ pub mod mobile_auth;
 pub mod pairing;
 pub mod postgres;
 pub mod preview;
+pub mod process_metrics;
 pub mod prompt;
 pub mod runtime;
 pub mod telemetry;

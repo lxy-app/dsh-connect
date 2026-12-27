@@ -34,7 +34,7 @@ Vite 开发服务器把 `/v1` 代理到 `http://127.0.0.1:8787`（可用 `DSH_CO
 | `/policies` | 访问策略 CRUD、启停、成员关联、按桌面×工作区×scope 配置与 revision 冲突处理 |
 | `/running` | 只读会话元数据，按设备、状态、工作区筛选；单桌面异常以 warning 展示 |
 | `/approvals` | 只读待处理审批/提问与完整详情；Owner/Admin 可用 revision 更新远程审批开关与 TTL |
-| `/settings` | Owner/Admin 只读查看 Server 运行配置、数据库健康与未接入能力状态 |
+| `/settings` | Owner/Admin 只读查看 Server 运行配置、当前进程资源、数据库健康与未接入能力状态 |
 | `/audit` | 审计日志，支持动作/操作者/结果/时间范围过滤与分页；策略变更可展开 before/after 差异 |
 
 ## 邀请管理与账号激活
@@ -91,7 +91,7 @@ Web Admin 的 `/experts` 页面与审核操作入口已下线；旧 Server 仍�
 
 `/approvals` 的待处理列表和详情对 owner/admin/auditor 均为只读，不提供审批决定操作。交互只能明确决定一次，超时、离线、撤回或协议错误均失败关闭；Connector 未处理时保留桌面审批链。Owner/Admin 可修改远程审批开关和 TTL，PATCH 必须携带 revision；冲突时保留当前草稿。生物识别仅显示“移动端待接入”。
 
-`/settings` 仅 owner/admin 可访问，展示 Server 地址、各类 TTL、附件限制、Go 版本、数据库连接状态和配置生成时间。APNs/FCM 与锁屏通知隐私明确标为未接入，由部署配置管理；页面不读取或展示配对码、Token、数据库凭据或推送密钥。
+`/settings` 仅 owner/admin 可访问，展示 Server 地址、各类 TTL、附件限制、实际 Rust/Go 工具链版本、数据库连接状态和配置生成时间。Rust 专属资源区展示当前主进程的归一化 CPU、RSS、运行时长和线程数，页面可见时每 10 秒读取缓存快照，隐藏/卸载时中止；首次 CPU 采样、失败、30 秒未更新和不支持状态分别展示，旧后端 404 时停止自动轮询且不影响配置与数据库卡片。APNs/FCM 与锁屏通知隐私明确标为未接入，由部署配置管理；页面不读取或展示配对码、Token、数据库凭据或推送密钥。
 
 ## 视觉与响应式
 

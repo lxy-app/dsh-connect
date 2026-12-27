@@ -7,6 +7,7 @@ pub mod admin_interactions;
 pub mod admin_operations;
 pub mod admin_sessions;
 pub mod admin_settings;
+pub mod admin_system_metrics;
 pub mod admin_users;
 mod attachment_http;
 pub mod attachment_preview;

@@ -8,7 +8,7 @@ use std::{
 use axum::{
     Router,
     body::Body,
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Json, Response},
@@ -17,6 +17,7 @@ use axum::{
 use dsh_connect_app::HealthService;
 use dsh_connect_protocol::HealthResponse;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 /// Hard upper bound for `/readyz` dependency checks (`SELECT 1` in API mode).
 pub const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -238,10 +239,16 @@ struct RouteMethodNotAllowedMarker;
 /// Must be applied once on the final merged `Router` because Axum's
 /// `method_not_allowed_fallback` only configures `MethodRouter`s already present.
 /// Matched business handlers' own JSON 404s are never touched.
+///
+/// Also installs the inner half of two-stage access logging after `.fallback` /
+/// `.method_not_allowed_fallback` and before `fallback_service(inner)`, where Axum
+/// has already populated `MatchedPath` for matched paths. Pair it with
+/// [`log_requests`] mounted outside this wrapper (as in `main.rs`).
 pub fn with_route_error_fallbacks(router: Router) -> Router {
     let inner = router
         .fallback(route_not_found)
-        .method_not_allowed_fallback(route_method_not_allowed);
+        .method_not_allowed_fallback(route_method_not_allowed)
+        .layer(from_fn(record_matched_route));
     // Wrapping `inner` as a service places `normalize_route_allow` outside Axum's
     // MethodRouter `RouteFuture`, where Axum has already populated its comma-only
     // `Allow` value (e.g. `GET,HEAD`) and emptied bodies for HEAD requests.
@@ -319,29 +326,97 @@ fn allow_header_contains(headers: &HeaderMap, expected: &str) -> bool {
         .any(|method| method.trim().eq_ignore_ascii_case(expected))
 }
 
-/// Logs completed requests without recording query strings, headers, bodies, or
-/// WebSocket frames; adds safe status/upgrade error classification only.
+const HTTP_REQUEST_ID_BYTES: usize = 16;
+
+fn new_http_request_id() -> String {
+    let mut bytes = [0u8; HTTP_REQUEST_ID_BYTES];
+    // Access logging must never fail a business request on entropy source errors;
+    // the zero-initialized fallback still encodes as 32 lowercase hex characters.
+    let _ = getrandom::fill(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn is_health_probe(path: &str) -> bool {
+    matches!(path, "/healthz" | "/readyz")
+}
+
+/// Inner half of two-stage access logging: records only `route` (`MatchedPath`
+/// template, or `"unmatched"` when no route matched) on the current span and never
+/// modifies request or response.
+async fn record_matched_route(request: Request, next: Next) -> Response {
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or("unmatched", |matched| matched.as_str());
+    tracing::Span::current().record("route", tracing::field::display(route));
+    next.run(request).await
+}
+
+/// Logs completed requests without recording raw paths, query strings, headers,
+/// bodies, or WebSocket frames; emits only whitelisted metadata (`event`,
+/// `http_request_id`, `method`, `route` on span, `kind`, `status`, `class`,
+/// `duration_ms`).
+///
+/// Two-stage composition (ADR 4.6): mount `log_requests` outside
+/// [`with_route_error_fallbacks`] (in `main.rs`, also inside `serve_mux_clean` and
+/// `with_cors`). This outer layer creates `info_span!("http_request")` with
+/// `http_request_id`, `method` and an initial empty `route`, instruments
+/// `next.run(request)` so inner logs and `record_matched_route` share the span,
+/// and emits the access event inside that span after completion. Probes
+/// (`/healthz`, `/readyz`) log their access event at `DEBUG`; others log at `INFO`.
+///
+/// `http_request_id` is a fresh 16-byte lowercase hex random ID per HTTP request:
+/// inbound `X-Request-Id` is ignored and never logged. It is not the persistent
+/// command `requestId` and carries no idempotency semantics. CORS `OPTIONS` 204 and
+/// pre-clean `*` 400 / `307` short-circuit ahead of this layer and emit no access
+/// event; WS upgrade durations cover the handshake only.
 pub async fn log_requests(request: Request, next: Next) -> Response {
     let started = Instant::now();
+    let http_request_id = new_http_request_id();
     let method = request.method().clone();
-    let path = request.uri().path().to_owned();
     let kind = if is_websocket_upgrade(&request) {
         "ws_upgrade"
     } else {
         "http"
     };
-    let response = next.run(request).await;
+    let is_probe = is_health_probe(request.uri().path());
+    let span = tracing::info_span!(
+        "http_request",
+        http_request_id = %http_request_id,
+        method = %method,
+        route = ""
+    );
+
+    let response = next.run(request).instrument(span.clone()).await;
     let status = response.status();
     let class = http_status_class(status);
-    tracing::info!(
-        %method,
-        path = %path,
-        kind = %kind,
-        status = status.as_u16(),
-        class = %class,
-        duration_ms = started.elapsed().as_secs_f64() * 1000.0,
-        "HTTP request"
-    );
+    let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    span.in_scope(|| {
+        if is_probe {
+            tracing::debug!(
+                event = %"http_request",
+                http_request_id = %http_request_id,
+                method = %method,
+                kind = %kind,
+                status = status.as_u16(),
+                class = %class,
+                duration_ms = duration_ms,
+                "HTTP request"
+            );
+        } else {
+            tracing::info!(
+                event = %"http_request",
+                http_request_id = %http_request_id,
+                method = %method,
+                kind = %kind,
+                status = status.as_u16(),
+                class = %class,
+                duration_ms = duration_ms,
+                "HTTP request"
+            );
+        }
+    });
     response
 }
 
@@ -1020,137 +1095,607 @@ mod tests {
         assert!(!racing.is_ready().await);
     }
 
-    #[tokio::test]
-    async fn request_logs_include_response_metadata_and_exclude_query_strings() {
-        let output = LogBuffer::default();
-        let writer = output.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_target(false)
-            .without_time()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || writer.clone())
-            .finish();
-        let _subscriber = tracing::subscriber::set_default(subscriber);
+    /// Mirrors `crates/server/src/main.rs` composition for the layers owned by
+    /// `adapter`: `with_route_error_fallbacks` -> `insert_source_ip_resolver` ->
+    /// `log_requests` -> `with_cors` (outermost). `serve_mux_clean` belongs to the
+    /// `dsh-connect-server` crate and sits outside `log_requests` in `main.rs`;
+    /// keeping CORS outside `log_requests` here preserves the same short-circuit
+    /// boundary for CORS `OPTIONS` 204 and exercises `normalize_route_allow` and
+    /// `MatchedPath` exactly as production wires them.
+    fn main_composed_router(merged: Router, policy: CorsPolicy) -> Router {
+        with_cors(
+            with_route_error_fallbacks(merged)
+                .layer(middleware::from_fn_with_state(
+                    dsh_connect_domain::SourceIpResolver::new(Vec::new()),
+                    crate::source_ip::insert_source_ip_resolver,
+                ))
+                .layer(middleware::from_fn(log_requests)),
+            policy,
+        )
+    }
 
-        let response = router(HealthService::new())
-            .layer(middleware::from_fn(log_requests))
+    fn text_log_dispatch(filter: &str, output: &LogBuffer) -> tracing::Dispatch {
+        let writer = output.clone();
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_new(filter).expect("valid test filter"),
+                )
+                .with_ansi(false)
+                .with_target(true)
+                .without_time()
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+    }
+
+    fn json_log_dispatch(filter: &str, output: &LogBuffer) -> tracing::Dispatch {
+        let writer = output.clone();
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .json()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_new(filter).expect("valid test filter"),
+                )
+                .flatten_event(true)
+                .with_target(true)
+                .with_current_span(true)
+                .with_span_list(false)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+    }
+
+    fn collect_kv<'a>(part: &'a str, map: &mut std::collections::HashMap<&'a str, &'a str>) {
+        for token in part.split_whitespace() {
+            if let Some((key, value)) = token.split_once('=')
+                && !key.is_empty()
+            {
+                map.insert(key, value);
+            }
+        }
+    }
+
+    /// Parses `k=v` tokens from a text log line. Span fields are wrapped in
+    /// `http_request{...}:` so we slice inside the span's matching braces (tracking
+    /// nested `{param}` braces in route templates) to avoid trailing `}` on `route`.
+    fn kv_pairs(line: &str) -> std::collections::HashMap<&str, &str> {
+        let mut map = std::collections::HashMap::new();
+        if let Some(marker) = line.find("http_request{") {
+            let open = marker + "http_request".len();
+            let mut depth = 0usize;
+            let mut close = None;
+            for (offset, ch) in line[open..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            close = Some(open + offset);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(close) = close {
+                collect_kv(&line[open + 1..close], &mut map);
+                collect_kv(&line[close + 1..], &mut map);
+                return map;
+            }
+        }
+        collect_kv(line, &mut map);
+        map
+    }
+
+    fn assert_internal_request_id(value: &str) {
+        assert_eq!(value.len(), 32, "expected 16-byte hex id, got {value:?}");
+        assert!(
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            "expected lowercase hex id, got {value:?}"
+        );
+    }
+
+    fn captured_logs(output: &LogBuffer) -> String {
+        String::from_utf8(output.0.lock().expect("log buffer").clone()).expect("UTF-8 logs")
+    }
+
+    #[tokio::test]
+    async fn text_request_logs_use_matched_route_and_internal_id_in_main_layers() {
+        let output = LogBuffer::default();
+        let dispatch = text_log_dispatch("dsh_connect_adapter::http=debug", &output);
+        let _guard = tracing::dispatcher::set_default(&dispatch);
+
+        let merged = router(HealthService::new())
+            .merge(sample_app_router())
+            .merge(Router::new().route(
+                "/v1/noisy/{sessionId}",
+                get(|| async {
+                    tracing::info!("inner handler detail");
+                    StatusCode::OK
+                }),
+            ));
+        let app = main_composed_router(merged, CorsPolicy::new(""));
+
+        let health = send(
+            &app,
+            "GET",
+            "/healthz?accessToken=query-secret-canary",
+            Some("http://localhost:5173"),
+        )
+        .await;
+        assert_eq!(health.status(), StatusCode::OK);
+        assert_full_cors_headers(&health, "http://localhost:5173");
+
+        assert_eq!(
+            send(&app, "GET", "/readyz", None).await.status(),
+            StatusCode::OK
+        );
+
+        let deleted = app
+            .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/healthz?accessToken=must-not-be-logged")
+                    .method("DELETE")
+                    .uri(
+                        "/v1/admin/users/session-device-secret-id-123?workspaceId=ws-secret-canary",
+                    )
+                    .header("x-request-id", "forged-request-id-canary-xyz")
                     .body(Body::empty())
                     .expect("request"),
             )
             .await
             .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(deleted.status(), StatusCode::OK);
 
-        let logs =
-            String::from_utf8(output.0.lock().expect("log buffer").clone()).expect("UTF-8 logs");
-        assert!(logs.contains("HTTP request"), "{logs}");
-        assert!(logs.contains("method=GET"), "{logs}");
-        assert!(logs.contains("path=/healthz"), "{logs}");
-        assert!(logs.contains("status=200"), "{logs}");
-        assert!(logs.contains("class=success"), "{logs}");
-        assert!(logs.contains("kind=http"), "{logs}");
-        assert!(logs.contains("duration_ms="), "{logs}");
-        assert!(!logs.contains("accessToken"), "{logs}");
-        assert!(!logs.contains("must-not-be-logged"), "{logs}");
+        let method_not_allowed = send(
+            &app,
+            "POST",
+            "/v1/admin/users/usr-resource-secret-456",
+            None,
+        )
+        .await;
+        assert_eq!(method_not_allowed.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            method_not_allowed.headers().get(header::ALLOW).unwrap(),
+            "DELETE, PATCH"
+        );
+        assert_eq!(
+            body_bytes(method_not_allowed).await,
+            b"Method Not Allowed\n"
+        );
+
+        let not_found = send(
+            &app,
+            "GET",
+            "/v1/definitely-not-found-secret-id-999",
+            Some("http://127.0.0.1:5173"),
+        )
+        .await;
+        assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_bytes(not_found).await, b"404 page not found\n");
+
+        assert_eq!(
+            send(&app, "GET", "/v1/noisy/real-session-id-abcdef", None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        let options = send(
+            &app,
+            "OPTIONS",
+            "/v1/admin/users/usr-cors-secret",
+            Some("http://localhost:5173"),
+        )
+        .await;
+        assert_eq!(options.status(), StatusCode::NO_CONTENT);
+        assert_full_cors_headers(&options, "http://localhost:5173");
+        assert!(body_bytes(options).await.is_empty());
+
+        let logs = captured_logs(&output);
+        let lines: Vec<&str> = logs
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        let access_lines: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.contains("HTTP request"))
+            .collect();
+        let inner_lines: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.contains("inner handler detail"))
+            .collect();
+        assert_eq!(access_lines.len(), 6, "OPTIONS must not log access: {logs}");
+        assert_eq!(inner_lines.len(), 1, "{logs}");
+        assert_eq!(lines.len(), 7, "only expected log lines emitted: {logs}");
+
+        let mut request_ids = std::collections::HashSet::new();
+        let mut noisy_request_id = None;
+        for line in &access_lines {
+            let level = line.split_whitespace().next().unwrap_or_default();
+            assert!(
+                level == "INFO" || level == "DEBUG",
+                "unexpected level: {line}"
+            );
+            assert!(
+                line.contains("dsh_connect_adapter::http:"),
+                "target enabled: {line}"
+            );
+            let kv = kv_pairs(line);
+            assert_eq!(kv.get("event"), Some(&"http_request"), "{line}");
+            assert!(!kv.contains_key("path"), "raw path field removed: {line}");
+            assert_eq!(kv.get("kind"), Some(&"http"), "{line}");
+            assert!(kv.contains_key("duration_ms"), "{line}");
+            kv.get("duration_ms")
+                .expect("duration_ms")
+                .parse::<f64>()
+                .expect("numeric duration_ms");
+
+            let request_id = kv.get("http_request_id").copied().expect("http_request_id");
+            assert_internal_request_id(request_id);
+            assert!(request_ids.insert(request_id), "duplicate id: {request_id}");
+
+            let route = kv.get("route").copied().unwrap_or_default();
+            if route == "/healthz" || route == "/readyz" {
+                assert_eq!(level, "DEBUG", "probe must be DEBUG: {line}");
+            } else {
+                assert_eq!(level, "INFO", "normal access INFO: {line}");
+            }
+
+            match route {
+                "/healthz" => {
+                    assert_eq!(kv.get("status"), Some(&"200"));
+                    assert_eq!(kv.get("class"), Some(&"success"));
+                }
+                "/readyz" => assert_eq!(kv.get("status"), Some(&"200")),
+                "/v1/admin/users/{userId}" if kv.get("method") == Some(&"DELETE") => {
+                    assert_eq!(kv.get("status"), Some(&"200"));
+                    assert_eq!(kv.get("method"), Some(&"DELETE"));
+                }
+                "/v1/admin/users/{userId}" => {
+                    assert_eq!(kv.get("status"), Some(&"405"));
+                    assert_eq!(kv.get("class"), Some(&"client_error"));
+                    assert_eq!(kv.get("method"), Some(&"POST"));
+                }
+                "unmatched" => {
+                    assert_eq!(kv.get("status"), Some(&"404"));
+                    assert_eq!(kv.get("class"), Some(&"client_error"));
+                }
+                "/v1/noisy/{sessionId}" => {
+                    assert_eq!(kv.get("status"), Some(&"200"));
+                    noisy_request_id = Some(request_id);
+                }
+                other => panic!("unexpected route {other:?} in {line}"),
+            }
+        }
+        assert_eq!(request_ids.len(), 6);
+
+        let inner_kv = kv_pairs(inner_lines[0]);
+        assert_eq!(
+            inner_kv.get("http_request_id").copied(),
+            noisy_request_id,
+            "inner handler log must share the request span http_request_id: {logs}"
+        );
+
+        for canary in [
+            "accessToken",
+            "query-secret-canary",
+            "ws-secret-canary",
+            "session-device-secret-id-123",
+            "usr-resource-secret-456",
+            "secret-id-999",
+            "forged-request-id-canary-xyz",
+            "usr-cors-secret",
+            "real-session-id-abcdef",
+            "x-request-id",
+            "path=",
+        ] {
+            assert!(!logs.contains(canary), "log leaked {canary}: {logs}");
+        }
     }
 
     #[tokio::test]
-    async fn request_logs_classify_http_and_ws_upgrade_errors_without_secrets() {
+    async fn json_request_logs_parse_per_line_classify_and_exclude_secret_canaries() {
         let output = LogBuffer::default();
-        let writer = output.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_target(false)
-            .without_time()
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || writer.clone())
-            .finish();
-        let _subscriber = tracing::subscriber::set_default(subscriber);
+        let dispatch = json_log_dispatch("dsh_connect_adapter::http=debug", &output);
+        let _guard = tracing::dispatcher::set_default(&dispatch);
 
-        let app = Router::new()
-            .route(
-                "/v1/admin/auth/me",
-                get(|| async { StatusCode::UNAUTHORIZED }),
-            )
+        let merged = router(HealthService::new())
+            .merge(Router::new().route(
+                "/v1/admin/users/{userId}",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "dbUrl": "postgres://u:db-url-canary-88@db:5432/app",
+                            "localPath": "/Users/alice/secrets.txt",
+                            "token": "resp-body-token-canary-88",
+                        })),
+                    )
+                }),
+            ))
             .route("/v1/events/ws", get(|| async { StatusCode::UNAUTHORIZED }))
             .route(
-                "/v1/broken",
+                "/v1/ws-handshake",
+                get(|| async { StatusCode::SWITCHING_PROTOCOLS }),
+            )
+            .route(
+                "/v1/broken/{itemId}",
                 get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
             )
             .route(
                 "/v1/limited",
                 get(|| async { StatusCode::TOO_MANY_REQUESTS }),
             )
-            .layer(middleware::from_fn(log_requests));
+            .route(
+                "/v1/ws-frame/{sessionId}",
+                get(|| async {
+                    tracing::info!(marker = "ws-inner-json", "frame handled");
+                    StatusCode::OK
+                }),
+            );
+        let app = main_composed_router(merged, CorsPolicy::new("https://admin.example.com"));
 
-        for (method, uri, ws, auth, body) in [
+        let preflight = send(
+            &app,
+            "OPTIONS",
+            "/v1/admin/users/usr-canary-options",
+            Some("https://admin.example.com"),
+        )
+        .await;
+        assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+        assert_full_cors_headers(&preflight, "https://admin.example.com");
+
+        for (method, uri, ws, auth, cookie, body) in [
             (
                 "GET",
-                "/v1/admin/auth/me?token=query-secret-1",
+                "/healthz?accessToken=query-canary-101",
                 false,
-                "Bearer auth-secret-1",
-                "body-secret-1",
+                "",
+                "session=cookie-canary-101",
+                "",
+            ),
+            ("GET", "/readyz", false, "", "", ""),
+            (
+                "GET",
+                "/v1/admin/users/usr-canary-999?token=query-canary-102",
+                false,
+                "Bearer auth-canary-102",
+                "session=cookie-canary-102",
+                "",
             ),
             (
                 "GET",
-                "/v1/events/ws?accessToken=query-secret-2",
+                "/v1/events/ws?accessToken=query-canary-ws",
                 true,
-                "Bearer auth-secret-2",
-                "body-secret-2",
+                "Bearer auth-canary-ws",
+                "",
+                "ws-frame-payload-canary-201",
             ),
             (
                 "GET",
-                "/v1/broken",
-                false,
-                "Bearer auth-secret-3",
-                "body-secret-3",
+                "/v1/ws-handshake",
+                true,
+                "",
+                "",
+                "ws-handshake-body-canary-202",
             ),
-            ("GET", "/v1/limited", false, "", ""),
+            (
+                "GET",
+                "/v1/broken/item-secret-canary-7",
+                false,
+                "Bearer auth-canary-7",
+                "",
+                "",
+            ),
+            ("GET", "/v1/limited", false, "", "", ""),
+            ("GET", "/v1/not-exists-path-secret-xyz", false, "", "", ""),
+            (
+                "GET",
+                "/v1/ws-frame/real-session-canary-55",
+                true,
+                "Bearer auth-canary-ws2",
+                "",
+                "",
+            ),
+            (
+                "PUT",
+                "/v1/admin/users/usr-canary-405",
+                false,
+                "",
+                "",
+                "body-secret-canary-405",
+            ),
         ] {
             let mut builder = Request::builder().method(method).uri(uri);
+            builder = builder.header("x-request-id", "forged-x-request-id-canary");
             if ws {
                 builder = builder.header(header::UPGRADE, "websocket");
             }
             if !auth.is_empty() {
                 builder = builder.header(header::AUTHORIZATION, auth);
             }
-            app.clone()
+            if !cookie.is_empty() {
+                builder = builder.header(header::COOKIE, cookie);
+            }
+            let response = app
+                .clone()
                 .oneshot(builder.body(Body::from(body.to_owned())).expect("request"))
                 .await
                 .expect("response");
+            if uri == "/v1/not-exists-path-secret-xyz" {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                assert_eq!(
+                    response.headers().get(header::CONTENT_TYPE).unwrap(),
+                    "text/plain; charset=utf-8"
+                );
+                assert_eq!(body_bytes(response).await, b"404 page not found\n");
+            }
         }
 
-        let logs =
-            String::from_utf8(output.0.lock().expect("log buffer").clone()).expect("UTF-8 logs");
-        assert!(
-            logs.contains("status=401") && logs.contains("class=auth_error"),
-            "{logs}"
+        let logs = captured_logs(&output);
+        let lines: Vec<&str> = logs
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        assert!(!lines.is_empty(), "expected JSON log lines");
+        let values: Vec<serde_json::Value> = lines
+            .iter()
+            .map(|line| {
+                assert!(!line.contains('\u{1b}'), "JSON must disable ANSI: {line}");
+                serde_json::from_str(line)
+                    .unwrap_or_else(|err| panic!("invalid JSON line ({err}): {line}"))
+            })
+            .collect();
+
+        let access_events: Vec<&serde_json::Value> = values
+            .iter()
+            .filter(|value| value.get("event").and_then(|e| e.as_str()) == Some("http_request"))
+            .collect();
+        assert_eq!(
+            access_events.len(),
+            10,
+            "CORS OPTIONS must not produce access event: {logs}"
         );
-        assert!(
-            logs.contains("kind=ws_upgrade") && logs.contains("path=/v1/events/ws"),
-            "{logs}"
+        assert_eq!(
+            values.len(),
+            11,
+            "one inner event plus 10 access events expected: {logs}"
         );
-        assert!(
-            logs.contains("status=500") && logs.contains("class=server_error"),
-            "{logs}"
+
+        let mut ids = std::collections::HashSet::new();
+        let mut ws_session_access_id = None;
+        for event in &access_events {
+            assert!(event.is_object(), "{event}");
+            assert!(event.get("fields").is_none(), "flattened: {event}");
+            assert!(event.get("spans").is_none(), "no span_list: {event}");
+            assert!(event.get("path").is_none(), "no raw path: {event}");
+            assert!(event.get("message").is_some(), "standard message: {event}");
+            let timestamp = event["timestamp"].as_str().expect("timestamp");
+            assert!(
+                timestamp.contains('T') && timestamp.ends_with('Z'),
+                "{timestamp}"
+            );
+            assert_eq!(event["target"], "dsh_connect_adapter::http");
+
+            let id = event["http_request_id"]
+                .as_str()
+                .expect("http_request_id string");
+            assert_internal_request_id(id);
+            assert!(ids.insert(id), "unique id: {id}");
+            assert_eq!(
+                event["span"]["http_request_id"].as_str(),
+                Some(id),
+                "span carries same id: {event}"
+            );
+
+            assert!(event["method"].is_string(), "{event}");
+            assert!(event["status"].is_u64(), "{event}");
+            assert!(event["class"].is_string(), "{event}");
+            assert!(
+                event["duration_ms"].as_f64().is_some_and(|d| d >= 0.0),
+                "{event}"
+            );
+            assert!(event["span"]["route"].is_string(), "route on span: {event}");
+
+            let route = event["span"]["route"].as_str().expect("route string");
+            let status = event["status"].as_u64().expect("status u64");
+            if route == "/healthz" || route == "/readyz" {
+                assert_eq!(event["level"], "DEBUG", "probe DEBUG: {event}");
+            } else {
+                assert_eq!(event["level"], "INFO", "non-probe INFO: {event}");
+            }
+
+            match route {
+                "/healthz" | "/readyz" => {
+                    assert_eq!(status, 200);
+                    assert_eq!(event["class"], "success");
+                    assert_eq!(event["kind"], "http");
+                }
+                "/v1/admin/users/{userId}" if event["method"] == "GET" => {
+                    assert_eq!(status, 200);
+                    assert_eq!(event["class"], "success");
+                }
+                "/v1/admin/users/{userId}" => {
+                    assert_eq!(status, 405);
+                    assert_eq!(event["method"], "PUT");
+                    assert_eq!(event["class"], "client_error");
+                }
+                "/v1/events/ws" => {
+                    assert_eq!(status, 401);
+                    assert_eq!(event["kind"], "ws_upgrade");
+                    assert_eq!(event["class"], "auth_error");
+                }
+                "/v1/ws-handshake" => {
+                    assert_eq!(status, 101);
+                    assert_eq!(event["kind"], "ws_upgrade");
+                    assert_eq!(event["class"], "upgrade");
+                }
+                "/v1/broken/{itemId}" => {
+                    assert_eq!(status, 500);
+                    assert_eq!(event["class"], "server_error");
+                }
+                "/v1/limited" => {
+                    assert_eq!(status, 429);
+                    assert_eq!(event["class"], "rate_limited");
+                }
+                "unmatched" => {
+                    assert_eq!(status, 404);
+                    assert_eq!(event["class"], "client_error");
+                }
+                "/v1/ws-frame/{sessionId}" => {
+                    assert_eq!(status, 200);
+                    assert_eq!(event["kind"], "ws_upgrade");
+                    ws_session_access_id = Some(id);
+                }
+                other => panic!("unexpected route {other:?} in {event}"),
+            }
+        }
+        assert_eq!(ids.len(), 10);
+
+        let inner = values
+            .iter()
+            .find(|value| value.get("marker").and_then(|m| m.as_str()) == Some("ws-inner-json"))
+            .expect("inner JSON log emitted");
+        assert_eq!(
+            inner["span"]["http_request_id"].as_str(),
+            ws_session_access_id,
+            "inner JSON log shares span http_request_id"
         );
-        assert!(
-            logs.contains("status=429") && logs.contains("class=rate_limited"),
-            "{logs}"
+        assert_eq!(
+            inner["span"]["route"].as_str(),
+            Some("/v1/ws-frame/{sessionId}")
         );
-        for secret in [
-            "query-secret",
-            "auth-secret",
-            "body-secret",
+
+        for canary in [
+            "query-canary",
+            "auth-canary",
+            "cookie-canary",
+            "body-secret-canary",
+            "ws-frame-payload-canary",
+            "ws-handshake-body-canary",
+            "forged-x-request-id-canary",
+            "usr-canary",
+            "item-secret-canary",
+            "not-exists-path-secret",
+            "real-session-canary",
+            "db-url-canary",
+            "resp-body-token-canary",
+            "/Users/alice/secrets.txt",
             "accessToken",
-            "token=",
+            "Authorization",
+            "Cookie",
+            "x-request-id",
+            "X-Request-Id",
             "Bearer",
         ] {
-            assert!(!logs.contains(secret), "log leaked {secret}: {logs}");
+            assert!(!logs.contains(canary), "JSON log leaked {canary}: {logs}");
         }
     }
 }

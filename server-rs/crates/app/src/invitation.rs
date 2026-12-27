@@ -1022,7 +1022,7 @@ mod tests {
         taken_emails: Mutex<Vec<String>>,
         users: Mutex<HashMap<String, AdminUser>>,
         password_hashes: Mutex<HashMap<String, String>>,
-        sessions: Mutex<Vec<String>>,
+        sessions: Mutex<Vec<ActivationSessionInput>>,
         audits: Mutex<Vec<InvitationAuditEntry>>,
         fail_sessions: std::sync::atomic::AtomicBool,
     }
@@ -1355,10 +1355,7 @@ mod tests {
                     return Err(InvitationError::ActivationInvalid);
                 }
             }
-            self.sessions
-                .lock()
-                .expect("sessions")
-                .push(input.token_hash.clone());
+            self.sessions.lock().expect("sessions").push(input.clone());
             Ok(())
         }
 
@@ -1977,11 +1974,16 @@ mod tests {
         assert_eq!(first.user.display_name, "First Guest");
         assert_eq!(first.user.last_login_at, None);
         assert!(first.token.starts_with("adm_"));
-        assert_eq!(store.sessions.lock().expect("sessions").len(), 1);
+        let (session_now, session_expires_at, session_count) = {
+            let sessions = store.sessions.lock().expect("sessions");
+            (sessions[0].now, sessions[0].expires_at, sessions.len())
+        };
+        assert_eq!(session_count, 1);
+        assert_eq!(first.expires_at, session_expires_at);
         assert_eq!(
-            first.expires_at - now_utc_millis(),
+            session_expires_at - session_now,
             time::Duration::hours(12),
-            "session TTL default 12h"
+            "session TTL must be exactly 12h from the persisted session timestamp"
         );
 
         // Same verification + same requestId + same input -> replay=true, new session token, one user.

@@ -7,10 +7,11 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::postgres::PgPoolConfig;
+use crate::{postgres::PgPoolConfig, telemetry::LogFormat};
 
 pub struct AppConfig {
     listen_addr: SocketAddr,
+    log_format: LogFormat,
     bootstrap_token: SecretString,
     database_url: SecretString,
     api_enabled: bool,
@@ -50,6 +51,8 @@ struct RawAppConfig {
     database_url: String,
     #[serde(default = "default_listen_addr")]
     listen_addr: String,
+    #[serde(default = "default_log_format")]
+    log_format: String,
     #[serde(default, deserialize_with = "strict_bool")]
     api_enabled: bool,
     #[serde(default, deserialize_with = "strict_bool")]
@@ -172,6 +175,11 @@ impl AppConfig {
         }
         let listen_addr = SocketAddr::from_str(&raw.listen_addr)
             .map_err(|source| ConfigError::InvalidListenAddress { source })?;
+        let log_format = match raw.log_format.as_str() {
+            "text" => LogFormat::Text,
+            "json" => LogFormat::Json,
+            _ => return Err(ConfigError::InvalidLogFormat),
+        };
         let server_url = raw
             .server_url
             .filter(|url| !url.is_empty())
@@ -321,6 +329,7 @@ impl AppConfig {
 
         Ok(Self {
             listen_addr,
+            log_format,
             bootstrap_token: SecretString::from(bootstrap_token),
             database_url: SecretString::from(database_url),
             api_enabled: raw.api_enabled,
@@ -356,6 +365,10 @@ impl AppConfig {
 
     pub const fn listen_addr(&self) -> SocketAddr {
         self.listen_addr
+    }
+
+    pub const fn log_format(&self) -> LogFormat {
+        self.log_format
     }
 
     pub const fn bootstrap_token(&self) -> &SecretString {
@@ -493,6 +506,7 @@ impl fmt::Debug for AppConfig {
         formatter
             .debug_struct("AppConfig")
             .field("listen_addr", &self.listen_addr)
+            .field("log_format", &self.log_format)
             .field("database", &"postgresql")
             .field("api_enabled", &self.api_enabled)
             .field("run_migrations", &self.run_migrations)
@@ -502,6 +516,10 @@ impl fmt::Debug for AppConfig {
 
 fn default_listen_addr() -> String {
     "127.0.0.1:8787".to_owned()
+}
+
+fn default_log_format() -> String {
+    "text".to_owned()
 }
 
 fn default_attachments_mode() -> String {
@@ -664,6 +682,8 @@ pub enum ConfigError {
         #[source]
         source: std::net::AddrParseError,
     },
+    #[error("log_format must be \"text\" or \"json\"")]
+    InvalidLogFormat,
     #[error("run_migrations = true requires api_enabled = true")]
     MigrationRequiresApi,
     #[error(
@@ -705,7 +725,7 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::AppConfig;
-    use crate::config::ConfigError;
+    use crate::{config::ConfigError, telemetry::LogFormat};
 
     fn base_config() -> &'static str {
         r#"
@@ -1198,5 +1218,86 @@ database_url = "sqlite://./data/server.db"
         ] {
             assert!(!debug.contains(secret), "Debug leaked {secret}: {debug}");
         }
+    }
+
+    #[test]
+    fn log_format_defaults_to_text_and_accepts_lowercase_json_and_text() {
+        let defaults = AppConfig::from_toml_str(base_config()).expect("defaults");
+        assert_eq!(defaults.log_format(), LogFormat::Text);
+        assert_eq!(LogFormat::default(), LogFormat::Text);
+
+        let json = AppConfig::from_toml_str(&format!("{}\nlog_format = \"json\"\n", base_config()))
+            .expect("explicit json log_format");
+        assert_eq!(json.log_format(), LogFormat::Json);
+        assert_eq!(json.log_format().as_str(), "json");
+        assert!(format!("{json:?}").contains("log_format: Json"));
+
+        let text = AppConfig::from_toml_str(&format!("{}\nlog_format = \"text\"\n", base_config()))
+            .expect("explicit text log_format");
+        assert_eq!(text.log_format(), LogFormat::Text);
+    }
+
+    #[test]
+    fn log_format_rejects_unknown_case_and_non_string_values_without_echoing_raw_value() {
+        for value in [
+            "\"JSON\"",
+            "\"Text\"",
+            "\"plain\"",
+            "\"\"",
+            "\" json\"",
+            "\"json \"",
+            "\"log-secret-canary-format\"",
+            "123",
+            "true",
+            "false",
+            "[]",
+        ] {
+            let toml = format!("{}\nlog_format = {value}\n", base_config());
+            let error = AppConfig::from_toml_str(&toml)
+                .expect_err("invalid log_format value must be rejected");
+            assert!(
+                !error.to_string().contains("log-secret-canary-format"),
+                "error leaked raw log_format: {error}"
+            );
+            assert!(
+                !format!("{error:?}").contains("log-secret-canary-format"),
+                "error Debug leaked raw log_format: {error:?}"
+            );
+        }
+        for value in [
+            "\"JSON\"",
+            "\"Text\"",
+            "\"plain\"",
+            "\" json\"",
+            "\"json \"",
+        ] {
+            let toml = format!("{}\nlog_format = {value}\n", base_config());
+            assert!(matches!(
+                AppConfig::from_toml_str(&toml),
+                Err(ConfigError::InvalidLogFormat)
+            ));
+        }
+
+        for invalid in ["\"YAML\"", "\"yaml-secret-canary\""] {
+            let toml = format!("{}\nlog_format = {invalid}\n", base_config());
+            let error =
+                AppConfig::from_toml_str(&toml).expect_err("non-lowercase format must be rejected");
+            assert!(matches!(error, ConfigError::InvalidLogFormat));
+            assert!(!error.to_string().contains("yaml-secret-canary"));
+            assert!(!format!("{error:?}").contains("yaml-secret-canary"));
+        }
+
+        // Competing TOML log level keys are rejected by `deny_unknown_fields`.
+        let competing = format!("{}\nlog_level = \"debug\"\n", base_config());
+        assert!(AppConfig::from_toml_str(&competing).is_err());
+    }
+
+    #[test]
+    fn config_example_explicitly_selects_json_and_parses_strictly() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("config.example.toml");
+        let config = AppConfig::from_file(&path).expect("config.example.toml must be valid");
+        assert_eq!(config.log_format(), LogFormat::Json);
     }
 }
