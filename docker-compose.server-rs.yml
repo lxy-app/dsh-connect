@@ -1,14 +1,14 @@
-# Rust Server 0.4.0-dev development deployment.
+# Rust Server 0.4.1-dev development deployment.
 # Copy server-rs/config.example.toml to server-rs/config.toml first and set the
 # required token, PostgreSQL 18 URL and external Server URL. No database is started.
 services:
   server-rs:
-    image: lxyapp/dsh-connect-rs:0.4.0-dev
+    image: lxyapp/dsh-connect-rs:0.4.1-dev
     build:
       context: .
       dockerfile: server-rs/Dockerfile
       args:
-        IMAGE_VERSION: 0.4.0-dev
+        IMAGE_VERSION: 0.4.1-dev
     container_name: dsh-connect-rs
     restart: unless-stopped
     ports:
@@ -28,7 +28,7 @@ services:
   # Optional Rust Office converter. Set preview_worker_url =
   # "http://preview-worker:8788" and the same preview_worker_token in config.toml.
   preview-worker:
-    image: lxyapp/dsh-connect-preview-worker:0.4.0-dev
+    image: lxyapp/dsh-connect-preview-worker:0.4.1-dev
     build:
       context: .
       dockerfile: Dockerfile
@@ -53,12 +53,12 @@ services:
     networks: [preview-internal]
 
   admin:
-    image: lxyapp/dsh-connect-admin:0.4.0-dev
+    image: lxyapp/dsh-connect-admin:0.4.1-dev
     build:
       context: .
       dockerfile: apps/admin/Dockerfile
       args:
-        IMAGE_VERSION: 0.4.0-dev
+        IMAGE_VERSION: 0.4.1-dev
     container_name: dsh-connect-admin
     restart: unless-stopped
     environment:

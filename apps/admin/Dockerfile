@@ -12,7 +12,7 @@ RUN npm run build
 # The unprivileged Nginx image listens on 8080 and processes templates through
 # its standard entrypoint. No backend credentials are needed in this image.
 FROM ${DOCKER_HUB_MIRROR}/nginxinc/nginx-unprivileged:${NGINX_VERSION} AS runtime
-ARG IMAGE_VERSION=0.4.0-dev
+ARG IMAGE_VERSION=0.4.1-dev
 LABEL org.opencontainers.image.title="DSH Connect Web Admin" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \

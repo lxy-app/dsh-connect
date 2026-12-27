@@ -2,7 +2,7 @@
 
 这是实际的 DeepSeek Harness 桌面 Connector，不是根目录的交互原型。
 
-当前兼容 **DSH `^0.4.0-alpha.1`**（对应插件 `0.4.0`），不再支持 0.3.x 或 0.2.x；Node 要求 `^24.22.3 || >=26.13.1`。DSH 0.4.x（含 `0.4.0-alpha.1`）请安装 `@lxyapp/dsh-connect@0.4.0`；DSH 0.3.x 请安装 `@lxyapp/dsh-connect@0.3.3`；DSH 0.2.x 请安装 `@lxyapp/dsh-connect@0.2.x`。DSH 按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围外会在启动时直接禁用 bundle，侧边栏不会出现 Connector 面板，不能使用“版本豁免”代替适配。
+当前兼容 **DSH `^0.4.0-alpha.1`**（对应插件 `0.4.1`），不再支持 0.3.x 或 0.2.x；Node 要求 `^24.22.3 || >=26.13.1`。DSH 0.4.x（含 `0.4.0-alpha.1`）请安装 `@lxyapp/dsh-connect@0.4.1`；DSH 0.3.x 请安装 `@lxyapp/dsh-connect@0.3.3`；DSH 0.2.x 请安装 `@lxyapp/dsh-connect@0.2.x`。DSH 按 `engines.dsh` 这一 SemVer 范围做兼容性预检，范围外会在启动时直接禁用 bundle，侧边栏不会出现 Connector 面板，不能使用“版本豁免”代替适配。
 
 0.4 适配核对了 `v0.3.0-rc.1` 至 `v0.4.0-alpha.1` 的相关升级指南和实际运行接口。Workspace 不再暴露 `Workspace.path`，Connector 统一通过 `workspace.defaultEnvironmentId` 与 `workspaceRegistry.environments.mainDirectory()` 读取默认 Environment 的主目录；线上 `WorkspaceInfo.path` 的名称与含义保持不变，授权仍按稳定 workspace id 和真实 `sessionIds` 归属执行，附件根目录无法解析时失败关闭。Session list 仍只发送 `cursor`，历史仍使用 `SessionController.events()`；`agents.create()`、prompt/follow/projection、反馈、附件、上传、模型选择与交互事件的现有公开调用保持兼容，未把 AgentFactory 的内部迁移误套到 `agents.create()` 调用方。Web Client 的 inputTriggers、`sessions.sessionOf`、conversation input、userText、现有 Slot 与 `useTheme` 均已对照 0.4 源码及实时 Slot 目录核对，manifest 也补齐了直接使用的 Client 包。旧专家 guard API 缺席不会跳过历史预选事实检查，含退役历史的 Session 继续失败关闭。
 
@@ -98,7 +98,7 @@ APP='/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'
 CLI='/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'
 
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop add \
-  '/absolute/path/to/lxyapp-dsh-connect-0.4.0.tgz'
+  '/absolute/path/to/lxyapp-dsh-connect-0.4.1.tgz'
 ELECTRON_RUN_AS_NODE=1 "$APP" "$CLI" plugin --profile desktop why \
   '@lxyapp/dsh-connect'
 ```

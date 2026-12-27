@@ -38,7 +38,7 @@ export const inject = [
   'modelController', 'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
 ];
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 
 export interface StartPairingRequest extends StartPairingInput {
   readonly serverUrl: string;
