@@ -88,6 +88,12 @@ jobs:
       - name: Install pinned Rust toolchain and target
         run: rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt --target "${{ matrix.target }}"
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server-rs
+          key: ${{ matrix.target }}
+
       - name: Build, package, and verify CLI release archive
         run: |
           set -euo pipefail
