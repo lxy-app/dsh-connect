@@ -226,6 +226,7 @@ GET  /v1/mobile/workspaces         → 用户有效工作区目录
 GET  /v1/mobile/sessions           → 仅有效 read 工作区内的会话
 POST /v1/mobile/sessions           → 需要 prompt scope，持久 requestId 幂等创建
 GET  /v1/mobile/sessions/{id}/messages → 稳定 transcript
+GET  /v1/mobile/sessions/{id}/sync → 需要 read scope，快照或连续增量投影同步（见下节）
 GET  /v1/mobile/workspaces/{id}/model  → 需要 read scope，新建会话草稿目录
 GET  /v1/mobile/sessions/{id}/model    → 需要 read scope，目录 + 当前会话模型
 GET  /v1/mobile/sessions/{id}/preset   → 需要 read scope，当前预设或明确 unknown
@@ -245,6 +246,63 @@ POST   /v1/mobile/sessions/{id}/cancel   → 需要 cancel scope
 - 单个手机可访问策略内的多个桌面；会话列表按桌面聚合，离线桌面只产生 warning，不阻塞其他桌面。
 
 **边界：** `/v1/devices`、`/v1/sessions`、`/v1/events/ws` 等调试 API 仍只接受 bootstrap token。移动 Access Token 只能访问上述 `/v1/mobile/*` 接口，且受所有者/策略授权与 visibility 约束；移动端通过 `/v1/mobile/events/ws` 订阅 `assistant.stream` 增量（Connector 已归一化为 `start/delta/end`），HTTP transcript 仍作为断线恢复和最终消息的兜底。原生 App 使用 `Authorization` 头；浏览器不能在 WebSocket 握手中设置自定义头，因此该路径额外接受短时 `accessToken` 查询参数，生产必须使用 WSS 并避免记录完整 URL。
+
+## 移动端会话增量同步 v1（session.sync）
+
+`GET /v1/mobile/sessions/{sessionId}/sync` 与只读命令 `session.sync` 是 additive 的 v1 契约，用于替代旧 App“每次全量拉 transcript”的恢复方式；既有 `/messages` 与 `session.transcript` 的请求/响应和语义完全不变，也不改变 WebSocket `follow` 与 `assistant.stream` 语义。
+
+```text
+Mobile REST:        GET /v1/mobile/sessions/{sessionId}/sync?deviceId=...&workspaceId=...&afterSeq=...&limit=...
+Connector command:  session.sync   params = SessionSyncParams   result = SessionSyncResult（仅投影；REST 身份字段由 Server 补充）
+Legacy unchanged:   GET /v1/mobile/sessions/{sessionId}/messages (session.transcript) + /v1/mobile/events/ws
+```
+
+### 权限、参数与错误
+
+- **权限与 `/messages` 一致（`read` scope）**：仅接受移动 Access Token（`mobileBearer`）。Server 在 RPC 前后重验当前用户对 `(deviceId, workspaceId)` 的有效 `read` 权限与 visibility（同 `session.list/transcript`），通过后把 `session.sync` 发往 `deviceId` 对应的在线桌面连接；Connector 再校验桌面 `read` grant 与真实 `session → workspace` 归属（`authorizeSession(sessionId, 'read', workspaceId)`），双侧 fail-closed。Server 只中继，不读取 DSH 文件，也不持久化消息正文。
+- **参数约束**：REST query 含必填 `deviceId`、`workspaceId` 与可选 `afterSeq`、`limit`。Command `SessionSyncParams` 仅含 `sessionId`（必填）、`workspaceId`（必填）、`afterSeq?`、`limit?`（`additionalProperties: false`；`deviceId` 不放进 params，由 Server 按目标连接路由并在响应中校验/覆盖身份字段）。`afterSeq` 为可选非负安全整数 `0..9007199254740991`（排他的持久日志锚点，省略表示首次/冷启动）；`limit` 可选 `1..200`，默认 `100`。未知字段、负数/非安全整数 `afterSeq` 或越界 `limit` 返回 400 `invalid_request`。
+- **异常未来游标校正**：若客户端 `afterSeq` 已大于 Connector 当前观测到的日志末尾，Connector 返回空 `delta`、`hasMore=false` 和真实日志末尾 `throughSeq`（可以小于请求的 `afterSeq`），不伪造未来事件。客户端必须保存该权威水位以修复损坏游标；带消息或仍有后续页面时，水位倒退仍属于协议错误。
+- **只读非持久幂等**：`session.sync` 与 `session.transcript` 一样不走持久幂等表，不记录幂等重放；超时/离线按普通只读命令失败处理。
+- **HTTP 错误码与 `/messages` 一致**：`400`（非法参数）、`401`（未登录/凭证失效）、`403`（无有效 `read` 权限或撤权）、`503`（`device_offline`，Connector 不在线）、`504`（命令超时）、`500`（`internal_error`）。此外，旧 Connector 不支持 `session.sync` 时会返回 `method_not_found`，由 Server 归一化为 `method_not_supported`（按现行 `command_error_response` 映射为 HTTP 502，body 为 `ErrorResponse`）。
+
+### 响应 DTO（`MobileSessionSyncResponse`）与坐标不变量
+
+`MobileSessionSyncResponse`（`commands.schema.json` 的 `SessionSyncResult` 仅含下列投影字段，不含路由身份）字段：
+
+- 标识：`sessionId`、`deviceId`、`workspaceId`（均为非空字符串，仅存在于 Mobile REST 响应，由 Server 按已授权路由补充，Connector 不返回这些字段）。
+- `mode`：`'snapshot' | 'delta'`（共享 TS 类型 `MobileSessionSyncMode`）。
+- `messages: MobileMessage[]`：**完整消息投影 upsert**，按持久事件 `seq` 升序排列；客户端按 **`(sessionId, seq)` upsert**（相同 `seq` 覆盖/更新本地项，绝不盲目 append）。`id`/`idPersistent` 规则不变：合成 `message-{seq}` fallback 不带 `idPersistent=true`，仍不可作为消息反馈目标。
+- `seq` 可以不连续：非投影事件（如 `turn/start`、工具调用或运行时上下文事件等）同样消耗 DSH log `seq`，所以 `messages[].seq` 存在空洞是正常的，**不能**把消息 `seq` 间隔当作漏页去补拉。
+- `throughSeq`（必填整数，`minimum: 0`）：本响应已覆盖的 DSH Session Log 高水位（含该序号），**不是** `max(messages[].seq)`。**即使 `messages` 为空，也可能（且应当）推进 `throughSeq`**；客户端的增量游标必须保存 `throughSeq` 并作为下一次 `afterSeq`，不能用最后一条消息的 `seq` 代替。
+- `assistant.stream` 坐标不可混入：`seq`、`afterSeq`、`throughSeq`、`turnEndSeq` 只允许持久 Session Log 事件坐标；`assistant.stream` 临时帧序号、chunk offset 或临时流游标绝不能写入这些字段。
+- `snapshot` 与 `delta`：
+  - `mode=snapshot` 用于**首次打开、冷启动、缓存重建，或无法保证从请求 `afterSeq` 连续覆盖**的情况。快照给出截至 `throughSeq` 的基准投影窗口（以及 `historyHasMore`/`historyCursor`）；客户端以该窗口对齐本地投影并把前向同步锚点重置为 `throughSeq`，不假设旧 `(afterSeq, throughSeq]` 区间已被逐条连续覆盖。即使请求带了 `afterSeq` 但响应回退为 `snapshot`，也按此基准语义对齐，而不是当作增量盲目叠加。
+  - `mode=delta` 只在 Connector 能证明持久日志区间 **`(afterSeq, throughSeq]` 连续覆盖**时返回（`throughSeq` 可以小于会话当前最新 log 末尾，此时 `hasMore=true` 表示后面还有更新页面）。客户端直接按 `sessionId+seq` upsert 并把游标推进到 `throughSeq`（空 `messages` 同样推进）。
+- `projectionVersion`（必填整数，`minimum: 1`）：投影映射/算法版本。**当响应的 `projectionVersion` 与本地缓存的值不一致时，客户端必须清空该会话的缓存消息与同步游标/状态，再从快照重建**，严禁混用不同版本的投影结果。连续拉取多页期间若发现 `projectionVersion` 变化，也必须立即停止本轮追页、清缓存并重新 snapshot。
+- `active`（必填 boolean）、`turnEndSeq?`（非负整数）、`truncated?`（boolean）、`expertRejected?`（复用 `MobileExpertRejection`）：与 transcript 对应的会话运行/turn 状态、窗口内最新 `turn/end` 持久序号、截断标记和临时专家拒绝原因。客户端用 `active` + `turnEndSeq` 对照 pending 用户消息判断轮次完成，不把历史 `turn/end` 当成当前轮完成；`expertRejected` 仍是 Connector 内存临时状态，不属于 Session Log。
+- 前向分页与历史分页严格分离：
+  - `hasMore`（必填 boolean）**只表示是否还有更新方向的 delta 页面需要继续拉**：`hasMore=true` 时客户端立即用相同 `deviceId/workspaceId/limit` 和 **`afterSeq=上一页 throughSeq`** 继续请求 `/sync`，直到 `hasMore=false`。
+  - `historyCursor?`（string）与 `historyHasMore?`（boolean）**只用于向回加载旧消息**：`historyHasMore=true` 时把 `historyCursor` 作为既有 `GET /v1/mobile/sessions/{sessionId}/messages` 的 `cursor` 拉取更早消息（该历史请求的响应仍是 `MobileTranscriptResponse`，其 `hasMore/nextCursor` 含义不变）。绝不把 `historyCursor` 当作 `afterSeq`，也绝不把 `hasMore=false` 理解为“没有更早历史”。
+
+### Connector 实现边界（不虚构 Host `afterSeq`）
+
+- 当前 DSH Host 的事件分页（`sessionController.events`，`SessionPageRequest`）只有 `throughSeq`（含端点的日志截断上界，省略为观测到的日志末尾）、`beforeSeq`（排他游标）、`maxMessages` 与 `turnWindow`，**没有 `afterSeq` 参数**。Connector **不得**向 Host 传入虚构的 `afterSeq`。
+- Connector **可使用现有 `events` 分页**组装同步结果：例如先固定一个已观测的上界 `throughSeq`（避免翻页过程中目标移动导致区间漂移），再用 `beforeSeq` 沿持久事件向回分页，直到在有界页数/预算内能够证明已覆盖请求的排他 `afterSeq`，再映射为 `MobileMessage` 投影并附带 `active`/`turnEndSeq` 等状态。所有连续性判断只基于持久事件坐标，绝不混入 `assistant.stream`。
+- 只有在可验证预算内完整检查并证明 `(afterSeq, response.throughSeq]` 连续覆盖时才返回 `delta`；当 `afterSeq` 省略、区间超出可验证预算、窗口/`turnWindow` 截断导致无法证明区间完整、游标过旧或投影重建时，**必须返回 `snapshot`**，并给出与快照窗口匹配的 `historyHasMore`/`historyCursor`。宁可回退 `snapshot` 也不能把未验证区间标成 `delta`。
+
+### 跨端同步步骤（新 App + 新 Server + 新 Connector）
+
+1. **首次/冷启动**：不带 `afterSeq` 调 `GET /sync`（`limit` 可省略取默认 100）。收到 `mode=snapshot` 后按 `sessionId+seq` upsert 写入本地缓存，保存 `throughSeq` 为本地同步游标并记录 `projectionVersion`；若用户上翻需要更早消息且 `historyHasMore=true`，用 `historyCursor` 调 `/messages` 向回分页。
+2. **实时流并行展示**：照旧通过 `/v1/mobile/events/ws` 订阅 `assistant.stream` 获得低延迟打字机效果；流式增量只作临时展示，不写进 `seq/afterSeq/throughSeq`。收到持久事件提示、turn 结束或重连信号时触发增量追平，用持久 `seq` 投影收敛并替换对应临时流气泡。
+3. **增量追平**：携带 `afterSeq=<本地 throughSeq>` 调 `/sync`。当 `mode=delta` 且 `projectionVersion` 与本地一致时，按 `(sessionId, seq)` upsert `messages` 并把本地游标更新为 `throughSeq`（`messages` 为空也更新）；若 `hasMore=true`，立即以新的 `throughSeq` 为 `afterSeq` 继续拉下一页直到 `hasMore=false`。
+4. **快照回退与版本变化**：若 `mode=snapshot`（服务端无法保证从 `afterSeq` 连续），按快照基准窗口对齐本地投影并把游标设为响应 `throughSeq`，同时刷新 `historyHasMore/historyCursor`；若 `projectionVersion` 与缓存不同，先**清空该会话缓存与同步游标**，再从快照重建。之后按响应 `hasMore` 继续前向追平。
+
+### 旧 App / 旧 Server / 旧 Connector 回退路径
+
+- **旧 App + 新 Server/Connector**：旧 App 从不调用 `/sync`，继续使用 `/messages`（`session.transcript`）与 `/v1/mobile/events/ws`。这两个既有接口的参数、`limit` 上限（`/messages` 默认 30、最大 100）、`MobileTranscriptResponse` 字段和事件流语义均未修改。
+- **新 App + 旧 Server**：旧 Server 未挂载 `/sync` 路由，返回 HTTP `404`（或无法识别 `session.sync` 命令）。新 App 识别到 404（或路由不支持）后，在当前会话回退到既有 `/messages` 分页 + `/v1/mobile/events/ws`（opening snapshot、`(sessionId,seq)` 去重、按 page 修复空洞）同步路径，并避免高频重试 `/sync`。
+- **新 App + 新 Server + 旧 Connector**：旧 Connector 拒绝未知的 `session.sync` 方法（`method_not_found`），Server 归一化为 `method_not_supported`（HTTP `502`，`error.code="method_not_supported"`）。新 App 捕获到 `method_not_supported` 后同样回退到 `/messages` + `/v1/mobile/events/ws` 路径，历史翻页继续使用 `/messages` 的 `cursor`/`nextCursor`；不得因此改用盲目重发 prompt 或把它当作权限拒绝（403）处理。
+- 回退仅切换消息读取通道；prompt、审批、反馈、队列、模型选择等既有接口与权限语义均不受影响。
 
 ## Web 个人自助与空间显示 v1
 

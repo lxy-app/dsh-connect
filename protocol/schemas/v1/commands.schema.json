@@ -32,6 +32,7 @@
             "session.create",
             "session.page",
             "session.transcript",
+            "session.sync",
             "session.prompt",
             "session.model.catalog",
             "session.model.select",
@@ -533,6 +534,57 @@
           "minimum": 1,
           "maximum": 200
         }
+      },
+      "additionalProperties": false
+    },
+    "SessionSyncParams": {
+      "description": "Params for the read-only v1 command session.sync (requires read scope; additionalProperties: false). sessionId and workspaceId are required; deviceId is not a param because Server routes the command over the selected desktop's Connector connection. afterSeq is an optional non-negative safe integer (0..9007199254740991) exclusive persistent DSH log anchor; limit is optional 1..200 default 100. IMPORTANT: DSH Host events pagination (SessionPageRequest) has NO afterSeq parameter — it accepts only throughSeq (inclusive log cut), beforeSeq (exclusive cursor), maxMessages and turnWindow. Connector must not fabricate a Host afterSeq argument. It may use existing events pages (for example, fix an observed upper throughSeq cut and page backward via beforeSeq until the exclusive afterSeq bound is provably reached within bounded page budgets) to assemble persistent-log coverage, never assistant.stream coordinates. Connector MUST return mode=delta only when it can prove continuous coverage of persistent log coordinates from afterSeq (exclusive) through result.throughSeq (inclusive); whenever afterSeq is omitted (first load / cold start) or continuity cannot be proven (range exceeds verifiable page budget, window/turnWindow truncation, unverifiable gaps, projection rebuild, etc.), Connector MUST return mode=snapshot with a fresh baseline window and matching historyHasMore/historyCursor.",
+      "type": "object",
+      "required": [
+        "sessionId",
+        "workspaceId"
+      ],
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Optional exclusive persistent DSH Session Log anchor (non-negative safe integer, <= Number.MAX_SAFE_INTEGER). Omit on first load or cold start. Never an assistant.stream coordinate or a historyCursor value."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 100,
+          "description": "Optional limit (1..200, default 100) bounding one sync response page. Forward continuation uses afterSeq=response.throughSeq while hasMore=true."
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionSyncResult": {
+      "description": "Connector projection returned by session.sync. Route identity is deliberately absent: Server supplies sessionId, deviceId and workspaceId when constructing MobileSessionSyncResponse, mirroring session.transcript.",
+      "type": "object",
+      "required": ["mode", "messages", "throughSeq", "hasMore", "projectionVersion", "active"],
+      "properties": {
+        "mode": {"type": "string", "enum": ["snapshot", "delta"]},
+        "messages": {"type": "array", "items": {"$ref": "mobile.schema.json#/$defs/MobileMessage"}},
+        "throughSeq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "hasMore": {"type": "boolean", "description": "Only remaining forward delta pages, never older history."},
+        "projectionVersion": {"type": "integer", "minimum": 1},
+        "active": {"type": "boolean"},
+        "turnEndSeq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "truncated": {"type": "boolean"},
+        "expertRejected": {"$ref": "mobile.schema.json#/$defs/MobileExpertRejection"},
+        "historyCursor": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "historyHasMore": {"type": "boolean"}
       },
       "additionalProperties": false
     },

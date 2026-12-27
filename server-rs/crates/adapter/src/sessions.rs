@@ -24,11 +24,12 @@ use dsh_connect_app::{
 };
 use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, Scope, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
-    ApiError, ApiErrorResponse, ConnectorTranscript, MobileGeneratedExpertListResponse,
-    MobileModelCatalogResponse, MobileModelSelectRequest, MobileModelSelectResponse,
-    MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest, MobileSessionCreateRequest,
-    MobileTranscriptResponse, ModelSelection as ProtocolModelSelection, SessionCreateResult,
-    SessionListParams, SessionModelCatalogParams, SessionQueueListParams, SessionTranscriptParams,
+    ApiError, ApiErrorResponse, ConnectorSessionSync, ConnectorTranscript,
+    MobileGeneratedExpertListResponse, MobileModelCatalogResponse, MobileModelSelectRequest,
+    MobileModelSelectResponse, MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest,
+    MobileSessionCreateRequest, MobileSessionSyncResponse, MobileTranscriptResponse,
+    ModelSelection as ProtocolModelSelection, SessionCreateResult, SessionListParams,
+    SessionModelCatalogParams, SessionQueueListParams, SessionSyncParams, SessionTranscriptParams,
 };
 use futures_util::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
@@ -155,6 +156,10 @@ impl MobileSessionService {
             .route(
                 "/v1/mobile/sessions/{sessionId}/messages",
                 get(read_transcript),
+            )
+            .route(
+                "/v1/mobile/sessions/{sessionId}/sync",
+                get(read_session_sync),
             )
             .route(
                 "/v1/mobile/workspaces/{workspaceId}/model",
@@ -1084,6 +1089,41 @@ struct TranscriptQuery {
     limit: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct SessionSyncQuery {
+    #[serde(rename = "deviceId")]
+    device_id: String,
+    #[serde(rename = "workspaceId")]
+    workspace_id: String,
+    #[serde(rename = "afterSeq")]
+    after_seq: Option<String>,
+    limit: Option<String>,
+}
+
+impl SessionSyncQuery {
+    fn parse(raw: Option<&str>) -> Result<Self, Response> {
+        for (name, _) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+            if !matches!(
+                name.as_ref(),
+                "deviceId" | "workspaceId" | "afterSeq" | "limit"
+            ) {
+                return Err(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "unknown session sync query parameter",
+                    false,
+                ));
+            }
+        }
+        Ok(Self {
+            device_id: query_value(raw, "deviceId").unwrap_or_default(),
+            workspace_id: query_value(raw, "workspaceId").unwrap_or_default(),
+            after_seq: query_value(raw, "afterSeq"),
+            limit: query_value(raw, "limit"),
+        })
+    }
+}
+
 impl TranscriptQuery {
     fn parse(raw: Option<&str>) -> Self {
         Self {
@@ -1116,6 +1156,125 @@ fn transcript_limit(raw: Option<&String>) -> Result<u32, Response> {
                 false,
             )
         })
+}
+
+fn sync_limit(raw: Option<&String>) -> Result<u32, Response> {
+    let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
+        return Ok(100);
+    };
+    raw.parse::<u32>()
+        .ok()
+        .filter(|limit| (1..=200).contains(limit))
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "limit must be between 1 and 200",
+                false,
+            )
+        })
+}
+
+fn sync_after_seq(raw: Option<&String>) -> Result<Option<u64>, Response> {
+    let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    raw.parse::<u64>()
+        .ok()
+        .filter(|seq| *seq <= 9_007_199_254_740_991)
+        .map(Some)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "afterSeq must be a non-negative safe integer",
+                false,
+            )
+        })
+}
+
+#[cfg(test)]
+mod session_sync_tests {
+    use dsh_connect_protocol::{
+        ConnectorSessionSync, MobileSessionSyncResponse, SessionSyncParams,
+    };
+    use serde_json::json;
+
+    use super::{SessionSyncQuery, sync_after_seq, sync_limit};
+
+    #[test]
+    fn sync_query_enforces_safe_cursors_and_bounded_pages() {
+        assert_eq!(
+            SessionSyncQuery::parse(Some("deviceId=dev-1&workspaceId=ws-1&cursor=unexpected"))
+                .expect_err("unknown query field")
+                .status(),
+            400
+        );
+        assert_eq!(sync_after_seq(None).expect("default cursor"), None);
+        assert_eq!(
+            sync_after_seq(Some(&"0".to_owned())).expect("zero"),
+            Some(0)
+        );
+        assert_eq!(
+            sync_after_seq(Some(&"9007199254740991".to_owned())).expect("safe maximum"),
+            Some(9_007_199_254_740_991)
+        );
+        for invalid in ["-1", "1.5", "9007199254740992", "abc"] {
+            assert_eq!(
+                sync_after_seq(Some(&invalid.to_owned()))
+                    .expect_err("invalid cursor")
+                    .status(),
+                400
+            );
+        }
+        assert_eq!(sync_limit(None).expect("default limit"), 100);
+        assert_eq!(sync_limit(Some(&"200".to_owned())).expect("maximum"), 200);
+        for invalid in ["0", "201", "1.5", "abc"] {
+            assert_eq!(
+                sync_limit(Some(&invalid.to_owned()))
+                    .expect_err("invalid limit")
+                    .status(),
+                400
+            );
+        }
+    }
+
+    #[test]
+    fn sync_params_and_response_keep_route_identity_at_the_server_boundary() {
+        let params = serde_json::to_value(SessionSyncParams {
+            session_id: "ses-1".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            after_seq: None,
+            limit: 100,
+        })
+        .expect("params JSON");
+        assert_eq!(
+            params,
+            json!({"sessionId": "ses-1", "workspaceId": "ws-1", "limit": 100})
+        );
+
+        let sync: ConnectorSessionSync = serde_json::from_value(json!({
+            "mode": "delta",
+            "messages": [],
+            "throughSeq": 42,
+            "hasMore": false,
+            "projectionVersion": 1,
+            "active": false
+        }))
+        .expect("connector projection");
+        let response = serde_json::to_value(MobileSessionSyncResponse::new(
+            "ses-1".to_owned(),
+            "dev-1".to_owned(),
+            "ws-1".to_owned(),
+            sync,
+        ))
+        .expect("response JSON");
+        assert_eq!(response["sessionId"], "ses-1");
+        assert_eq!(response["deviceId"], "dev-1");
+        assert_eq!(response["workspaceId"], "ws-1");
+        assert_eq!(response["throughSeq"], 42);
+        assert_eq!(response["messages"], json!([]));
+    }
 }
 
 async fn create_session(
@@ -1495,6 +1654,160 @@ async fn read_transcript(
             device_id.as_str().to_owned(),
             workspace_id.as_str().to_owned(),
             transcript,
+        ),
+    )
+}
+
+async fn read_session_sync(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let query = match SessionSyncQuery::parse(raw.as_deref()) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let (Ok(session_id), Ok(device_id), Ok(workspace_id)) = (
+        SessionId::new(session_id),
+        DeviceId::new(query.device_id),
+        WorkspaceId::new(query.workspace_id),
+    ) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "sessionId, deviceId and workspaceId are required",
+            false,
+        );
+    };
+    let after_seq = match sync_after_seq(query.after_seq.as_ref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let limit = match sync_limit(query.limit.as_ref()) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let allowed = match service
+        .authorizer
+        .allow_read(&actor, &device_id, &workspace_id)
+        .await
+    {
+        Ok(allowed) => allowed,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not recheck session sync read",
+                true,
+            );
+        }
+    };
+    if !allowed {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "workspace read access is not authorized",
+            false,
+        );
+    }
+    let params = match serde_json::to_vec(&SessionSyncParams {
+        session_id: session_id.as_str().to_owned(),
+        workspace_id: workspace_id.as_str().to_owned(),
+        after_seq,
+        limit,
+    }) {
+        Ok(params) => params,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not encode session.sync",
+                false,
+            );
+        }
+    };
+    let result = match service
+        .execute(&actor, CommandMethod::SessionSync, &device_id, params)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return command_error_response(error),
+    };
+    if !matches!(
+        service
+            .authorizer
+            .allow_read(&actor, &device_id, &workspace_id)
+            .await,
+        Ok(true)
+    ) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "workspace read access was revoked",
+            false,
+        );
+    }
+    let mut sync: ConnectorSessionSync = match serde_json::from_slice(&result) {
+        Ok(sync) => sync,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "desktop returned an invalid session sync",
+                false,
+            );
+        }
+    };
+    if !matches!(sync.mode.as_str(), "snapshot" | "delta")
+        || sync.projection_version == 0
+        || sync.through_seq > 9_007_199_254_740_991
+    {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "desktop returned an invalid session sync cursor",
+            false,
+        );
+    }
+    if sync.expert_rejected.as_ref().is_some_and(|rejection| {
+        rejection.at < 0
+            || !matches!(
+                rejection.reason.as_str(),
+                "legacy" | "malformed" | "ambiguous" | "not-injected"
+            )
+    }) {
+        sync.expert_rejected = None;
+    }
+    for message in &mut sync.messages {
+        sanitize_expert_display(message);
+        if message.id_persistent {
+            let fallback = format!("message-{}", message.seq);
+            if SessionId::new(message.id.clone()).is_err() || message.id == fallback {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "desktop marked a synthetic message id as persistent",
+                    false,
+                );
+            }
+        }
+    }
+    service
+        .attachments
+        .learn_transcript(&device_id, &workspace_id, &session_id, &mut sync.messages)
+        .await;
+    json_response(
+        StatusCode::OK,
+        MobileSessionSyncResponse::new(
+            session_id.as_str().to_owned(),
+            device_id.as_str().to_owned(),
+            workspace_id.as_str().to_owned(),
+            sync,
         ),
     )
 }

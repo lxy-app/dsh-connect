@@ -15,6 +15,7 @@ pub enum CommandMethod {
     SessionList,
     SessionPage,
     SessionTranscript,
+    SessionSync,
     SessionCancel,
     SessionPresetGet,
     SessionModelCatalog,
@@ -49,6 +50,7 @@ impl CommandMethod {
             Self::SessionList => "session.list",
             Self::SessionPage => "session.page",
             Self::SessionTranscript => "session.transcript",
+            Self::SessionSync => "session.sync",
             Self::SessionCancel => "session.cancel",
             Self::SessionPresetGet => "session.preset.get",
             Self::SessionModelCatalog => "session.model.catalog",
@@ -158,6 +160,8 @@ mod tests {
             "session.attachment.fetch"
         );
         assert!("session.attachment.fetch".parse::<DurableMethod>().is_err());
+        assert_eq!(super::CommandMethod::SessionSync.as_str(), "session.sync");
+        assert!("session.sync".parse::<DurableMethod>().is_err());
     }
 
     #[test]

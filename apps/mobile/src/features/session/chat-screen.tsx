@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Keyboard,
   Platform,
   Pressable,
@@ -56,7 +57,12 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { useKeyboardInset } from '@/hooks/use-keyboard-inset';
 import { RECORDING_AUDIO_MODE } from '@/lib/audio-session';
+import { mobileCache, nextMobileCacheWriteGeneration } from '@/lib/mobile-cache';
+import { dedupeAndSortMobileMessages, mobileAccountScope } from '@shared/lib/mobile-cache';
+import { parseMobileSessionSyncCursor, readSessionSyncLatest } from '@shared/lib/session-sync';
 import { appendAssistantDelta, beginAssistantStream, endAssistantStream, initialAssistantStreamState, shouldClearAssistantStream, type AssistantStreamState } from '@shared/lib/assistant-stream-state';
+import { initialSessionSyncState, recordSessionSyncFailure, recordSessionSyncSuccess } from '@shared/lib/session-sync-state';
+import { sessionPollIntervalMs, shouldOpenSessionStream } from '@shared/lib/session-sync-policy';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
@@ -77,6 +83,7 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileTranscript,
+  getMobileSessionSync,
   getMobileMessageFeedback,
   putMobileMessageFeedback,
   deleteMobileMessageFeedback,
@@ -128,7 +135,7 @@ function ChatScreenContent() {
   const theme = useAppTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { authorized, session, connection, rememberSession } = useMobileSession();
+  const { authorized, session, connection, rememberSession, cacheGeneration } = useMobileSession();
   // Attachment images need a live bearer token in their request headers, so the
   // screen resolves one connection snapshot and refreshes it with the session.
   const [attachmentAuth, setAttachmentAuth] = useState<AttachmentAuth | null>(null);
@@ -168,6 +175,11 @@ function ChatScreenContent() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState(initialSessionSyncState);
+  const syncStateRef = useRef(initialSessionSyncState);
+  const [screenFocused, setScreenFocused] = useState(true);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const [streamConnected, setStreamConnected] = useState(false);
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<PromptAttachmentDraft[]>([]);
   const attachmentUploads = useRef(new KeyedPublishQueue<PromptAttachmentDraft>());
@@ -251,10 +263,42 @@ function ChatScreenContent() {
   const inflight = useRef(false);
   const cursorInitialized = useRef(false);
   const latestSeqRef = useRef(0);
+  const cacheScope = session ? mobileAccountScope(session) : null;
+  const transcriptRef = useRef<MobileTranscript | null>(null);
+  const syncCursorRef = useRef<string | null>(null);
+  const syncUnsupportedRef = useRef(false);
+  const [cacheReadScope, setCacheReadScope] = useState<string | null>(null);
+  const cacheReady = cacheScope === null || cacheReadScope === cacheScope;
   const streamText = assistantStream.text;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
   const turnOffsets = useRef(new Map<string, number>());
   const stickToBottom = useRef(true);
+
+  useEffect(() => {
+    let active = true;
+    if (!cacheScope) return;
+    syncUnsupportedRef.current = false;
+    void Promise.all([
+      mobileCache.readTranscript(cacheScope, { sessionId, deviceId, workspaceId }),
+      mobileCache.readSyncCursor(cacheScope, { sessionId, deviceId }),
+    ]).then(([cached, syncCursor]) => {
+      if (!active) return;
+      syncCursorRef.current = syncCursor;
+      if (!cached) return;
+      const latestIds = new Set(cached.transcript.messages.map((message) => message.seq));
+      transcriptRef.current = cached.transcript;
+      setTranscript(cached.transcript);
+      setOlder(cached.allMessages.filter((message) => !latestIds.has(message.seq)));
+      setOlderCursor(cached.transcript.nextCursor);
+      setOlderHasMore(cached.transcript.hasMore);
+      latestSeqRef.current = cached.allMessages.reduce((highest, message) => Math.max(highest, message.seq), 0);
+      cursorInitialized.current = true;
+      setLoading(false);
+    }).catch(() => undefined).finally(() => {
+      if (active) setCacheReadScope(cacheScope);
+    });
+    return () => { active = false; };
+  }, [cacheScope, deviceId, sessionId, workspaceId]);
 
   const resetVoice = useCallback(() => {
     voiceStarting.current = false;
@@ -342,7 +386,11 @@ function ChatScreenContent() {
   const voiceEventsActive = useRef(true);
   useFocusEffect(useCallback(() => {
     voiceEventsActive.current = true;
-    return () => { voiceEventsActive.current = false; };
+    setScreenFocused(true);
+    return () => {
+      voiceEventsActive.current = false;
+      setScreenFocused(false);
+    };
   }, []));
 
   useSpeechRecognitionEvent('start', () => {
@@ -513,6 +561,7 @@ function ChatScreenContent() {
       }
       if (inflight.current) return;
       inflight.current = true;
+      const syncGeneration = nextMobileCacheWriteGeneration();
       if (mode === 'initial') setLoading(true);
       if (mode === 'refresh') {
         setRefreshing(true);
@@ -520,11 +569,55 @@ function ChatScreenContent() {
         void refreshQueue().catch(() => undefined);
       }
       try {
-        const next = await authorized((serverUrl, token) =>
-          getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }),
-        );
+        const readLegacy = () => authorized((serverUrl, token) =>
+          getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }));
+        let next: MobileTranscript;
+        let nextUpsertMessages: MobileMessage[] | undefined;
+        let nextSyncCursor: string | undefined;
+        let resetProjection = false;
+        if (cacheScope && !syncUnsupportedRef.current) {
+          try {
+            const synced = await authorized((serverUrl, token) => readSessionSyncLatest({
+              current: transcriptRef.current,
+              cursor: parseMobileSessionSyncCursor(syncCursorRef.current),
+              request: (afterSeq) => getMobileSessionSync(serverUrl, token, sessionId, {
+                deviceId, workspaceId, afterSeq, limit: 100,
+              }),
+            }));
+            next = synced.transcript;
+            nextUpsertMessages = synced.upsertMessages;
+            nextSyncCursor = synced.cursor;
+            resetProjection = synced.resetProjection;
+            syncCursorRef.current = nextSyncCursor;
+          } catch (cause) {
+            if (!isSessionSyncUnsupported(cause)) throw cause;
+            syncUnsupportedRef.current = true;
+            next = await readLegacy();
+          }
+        } else {
+          next = await readLegacy();
+        }
+        const incomingMessages = nextUpsertMessages ?? next.messages;
+        const previousLatest = transcriptRef.current?.messages ?? [];
+        transcriptRef.current = next;
         setTranscript(next);
+        if (resetProjection) {
+          setOlder([]);
+        } else {
+          const latestIds = new Set(next.messages.map((message) => message.seq));
+          setOlder((current) => dedupeAndSortMobileMessages([...current, ...previousLatest, ...incomingMessages])
+            .filter((message) => !latestIds.has(message.seq)));
+        }
         setDeviceOnline(true);
+        if (cacheScope) {
+          void mobileCache.writeTranscript(cacheScope, { ...next, messages: incomingMessages }, nextSyncCursor, {
+            accountGeneration: cacheGeneration,
+            generation: syncGeneration,
+            replace: resetProjection,
+          }).catch(() => undefined);
+        }
+        syncStateRef.current = recordSessionSyncSuccess(syncStateRef.current);
+        setSyncState(syncStateRef.current);
         setOptimistic((current) => {
           if (!current) return current;
           const matched = next.messages.some(
@@ -547,43 +640,59 @@ function ChatScreenContent() {
         }
         setError(null);
       } catch (cause) {
-        setDeviceOnline(cause instanceof MobileApiError && cause.code === 'device_offline' ? false : undefined);
-        setError(describeMobileApiError(cause));
+        const accessRevoked = cause instanceof MobileApiError
+          && ['forbidden', 'not_found', 'workspace_forbidden', 'workspace_mismatch'].includes(cause.code);
+        const nextSyncState = recordSessionSyncFailure(syncStateRef.current, cause, Date.now());
+        syncStateRef.current = nextSyncState;
+        setSyncState(nextSyncState);
+        setDeviceOnline(nextSyncState.connectorLikelyOffline ? false : undefined);
+        if (mode !== 'silent' || accessRevoked) setError(describeMobileApiError(cause));
+        if (cacheScope && accessRevoked) {
+          transcriptRef.current = null;
+          syncCursorRef.current = null;
+          setTranscript(null);
+          setOlder([]);
+          void mobileCache.clearTranscript(cacheScope, { sessionId, deviceId, workspaceId }, syncGeneration).catch(() => undefined);
+        }
       } finally {
         inflight.current = false;
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
+    [authorized, cacheGeneration, cacheScope, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
   );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadLatest('initial');
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [loadLatest]);
-
+  const syncActive = screenFocused && appActive && cacheReady;
   const awaitingReply = sending || pendingReply !== null || transcript?.active === true;
   const expertSelectionBlocked = sending || awaitingReply;
   const expertSelectionDisabledReason = awaitingReply || sending ? '发送或执行中，完成后再选择专家' : null;
   const expertRejection = transcript?.expertRejected && transcript.expertRejected.at > dismissedExpertRejectionAt
     ? transcript.expertRejected
     : null;
-  const waitingForAttachments = transcript?.messages.some((message) =>
-    message.attachments?.some((attachment) => attachment.state === 'fetching'),
-  ) === true;
-  const shouldStream = Boolean(
-    session && (sending || pendingReply !== null || transcript?.active === true || waitingForAttachments),
-  );
+  const shouldStream = shouldOpenSessionStream(syncActive, Boolean(session && sessionId && deviceId && workspaceId));
+  const pollInterval = sessionPollIntervalMs({ syncActive, streamConnected, awaitingReply });
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      setAppActive(state === 'active');
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!syncActive) return;
+    const timer = setTimeout(() => void loadLatest('silent'), 0);
+    return () => clearTimeout(timer);
+  }, [loadLatest, syncActive]);
+
+  useEffect(() => {
+    if (pollInterval === null) return;
     const timer = setInterval(() => {
       void loadLatest('silent');
-    }, awaitingReply ? 1_800 : 3_000);
+    }, pollInterval);
     return () => clearInterval(timer);
-  }, [awaitingReply, loadLatest]);
+  }, [loadLatest, pollInterval]);
 
   useEffect(() => {
     if (!awaitingReply) return;
@@ -625,10 +734,14 @@ function ChatScreenContent() {
           },
           {
             onOpen: () => {
+              if (disposed) return;
               attempts = 0;
               retryScheduled = false;
+              setStreamConnected(true);
             },
             onClose: () => {
+              if (disposed) return;
+              setStreamConnected(false);
               scheduleReconnect();
             },
             onStart: (attemptId) => {
@@ -651,6 +764,8 @@ function ChatScreenContent() {
           },
         );
       } catch {
+        if (disposed) return;
+        setStreamConnected(false);
         scheduleReconnect();
       }
     }
@@ -661,6 +776,7 @@ function ChatScreenContent() {
     void connect();
     return () => {
       disposed = true;
+      setStreamConnected(false);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       socket?.close();
     };
@@ -780,6 +896,7 @@ function ChatScreenContent() {
 
   const loadOlder = useCallback(async () => {
     if (!olderCursor || loadingOlder) return;
+    const syncGeneration = nextMobileCacheWriteGeneration();
     setLoadingOlder(true);
     try {
       const page = await authorized((serverUrl, token) =>
@@ -797,12 +914,25 @@ function ChatScreenContent() {
       });
       setOlderCursor(page.nextCursor);
       setOlderHasMore(page.hasMore);
+      const historyTranscript = transcriptRef.current
+        ? { ...transcriptRef.current, hasMore: page.hasMore, nextCursor: page.nextCursor }
+        : page;
+      transcriptRef.current = historyTranscript;
+      setTranscript((current) => current ? { ...current, hasMore: page.hasMore, nextCursor: page.nextCursor } : current);
+      if (cacheScope) {
+        void mobileCache.writeTranscript(cacheScope, {
+          ...page,
+          active: historyTranscript.active,
+          turnEndSeq: historyTranscript.turnEndSeq,
+          expertRejected: historyTranscript.expertRejected,
+        }, undefined, { accountGeneration: cacheGeneration, generation: syncGeneration }).catch(() => undefined);
+      }
     } catch (cause) {
       Alert.alert('加载更早消息失败', describeMobileApiError(cause));
     } finally {
       setLoadingOlder(false);
     }
-  }, [authorized, deviceId, loadingOlder, olderCursor, sessionId, workspaceId]);
+  }, [authorized, cacheGeneration, cacheScope, deviceId, loadingOlder, olderCursor, sessionId, workspaceId]);
 
   /** Reads one picked local file into memory for upload. */
   const readAttachmentBytes = useCallback(async (uri: string): Promise<Uint8Array> => {
@@ -1352,13 +1482,13 @@ function ChatScreenContent() {
         />
       </View>
 
-      {error ? (
+      {error || syncState.showBanner ? (
         <Pressable
           accessibilityRole="button"
           onPress={() => void loadLatest('refresh')}
           style={[styles.error, { backgroundColor: theme.warningSoft, borderColor: theme.warning }]}
         >
-          <Text style={[styles.errorText, { color: theme.warning }]}>{error}</Text>
+          <Text style={[styles.errorText, { color: theme.warning }]}>{error ?? '同步暂时不可用，正在自动重试；已保留当前消息。'}</Text>
           <Text style={[styles.errorAction, { color: theme.warning }]}>重试</Text>
         </Pressable>
       ) : null}
@@ -1989,6 +2119,15 @@ function parseScopes(value: string): string[] {
   } catch {
     return [];
   }
+}
+
+function isSessionSyncUnsupported(cause: unknown): boolean {
+  return cause instanceof MobileApiError && (
+    cause.status === 404
+    || cause.code === 'method_not_supported'
+    || cause.code === 'method_not_found'
+    || cause.code === 'unsupported_method'
+  );
 }
 
 function single(value: string | string[] | undefined): string {

@@ -20,6 +20,8 @@ import {
 } from '@/lib/mobile-api';
 import { InteractionsScreen } from '@/features/interactions/interactions-screen';
 import { useInteractions } from '@/providers/interactions-provider';
+import { mobileCache } from '@/lib/mobile-cache';
+import { mobileAccountScope } from '@shared/lib/mobile-cache';
 import { settleMobileOverviewAndSessions } from '@shared/lib/mobile-overview-and-sessions';
 import { mergeMobileHomeDevices, resolveMobileNewSessionAction } from '@shared/lib/mobile-home';
 import { useMobileSession } from '@/providers/mobile-session-provider';
@@ -40,7 +42,7 @@ export function HomeScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ tab?: HomeTab }>();
   const insets = useSafeAreaInsets();
-  const { session, authorized, disconnect, lastSession, rememberSession } = useMobileSession();
+  const { session, authorized, disconnect, lastSession, rememberSession, cacheGeneration } = useMobileSession();
   const { pendingCount } = useInteractions();
   const openInteractions = () => router.push('/interactions');
   const requestedTab = params.tab === 'interactions' || params.tab === 'devices' || params.tab === 'profile' ? params.tab : 'sessions';
@@ -54,6 +56,9 @@ export function HomeScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cacheScope = session ? mobileAccountScope(session) : null;
+  const [cacheReadScope, setCacheReadScope] = useState<string | null>(null);
+  const cacheReady = cacheScope === null || cacheReadScope === cacheScope;
   const changeTab = (next: HomeTab) => {
     setManualSessionBrowsing(false);
     setTab(next);
@@ -79,6 +84,13 @@ export function HomeScreen() {
         } else {
           setError(null);
         }
+        if (cacheScope && result.overview.status === 'fulfilled' && result.ownedDevices.status === 'fulfilled' && result.sessions.status === 'fulfilled') {
+          void mobileCache.writeHome(cacheScope, {
+            overview: result.overview.value,
+            ownedDevices: result.ownedDevices.value,
+            sessions: result.sessions.value.sessions,
+          }, cacheGeneration).catch(() => undefined);
+        }
       } catch (cause) {
         setError(describeMobileApiError(cause));
       } finally {
@@ -86,13 +98,28 @@ export function HomeScreen() {
         setRefreshing(false);
       }
     },
-    [authorized],
+    [authorized, cacheGeneration, cacheScope],
   );
+
+  useEffect(() => {
+    let active = true;
+    if (!cacheScope) return;
+    void mobileCache.readHome(cacheScope).then((cached) => {
+      if (!active || !cached) return;
+      setOverview(cached.overview);
+      setOwnedDevices(cached.ownedDevices);
+      setSessionList({ sessions: cached.sessions, warnings: [] });
+      setLoading(false);
+    }).catch(() => undefined).finally(() => {
+      if (active) setCacheReadScope(cacheScope);
+    });
+    return () => { active = false; };
+  }, [cacheScope]);
 
   useFocusEffect(
     useCallback(() => {
-      void load('silent');
-    }, [load]),
+      if (cacheReady) void load('silent');
+    }, [cacheReady, load]),
   );
 
   const workspaces = useMemo<WorkspaceEntry[]>(() => {

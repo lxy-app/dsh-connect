@@ -5,6 +5,8 @@ import { Platform } from 'react-native';
 
 import { clearAttachmentDocumentCache } from '@/lib/attachment-document';
 import { clearOriginalFileCache } from '@/lib/attachment-original';
+import { mobileCache } from '@/lib/mobile-cache';
+import { mobileAccountScope } from '@shared/lib/mobile-cache';
 import {
   getMobileIdentity,
   isUnauthorizedError,
@@ -45,6 +47,7 @@ type AuthorizedOperation<T> = (serverUrl: string, accessToken: string) => Promis
 type AuthorizedConnection = { serverUrl: string; accessToken: string };
 
 type MobileSessionContextValue = MobileSessionState & {
+  cacheGeneration: number;
   login: (input: LoginInput) => Promise<void>;
   disconnect: () => Promise<void>;
   dismissNotice: () => void;
@@ -68,6 +71,8 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<MobileSessionState>(INITIAL_STATE);
   const [lastSession, setLastSession] = useState<MobileSession | null>(null);
   const operationGeneration = useRef(0);
+  const [cacheGeneration, setCacheGeneration] = useState(0);
+  const cacheGenerationRef = useRef(0);
   const sessionRef = useRef<StoredMobileSession | null>(null);
   const refresherRef = useRef<ReturnType<typeof createMobileSessionRefresher> | null>(null);
   const refreshSession = useCallback((current: StoredMobileSession) => {
@@ -82,6 +87,12 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
       });
     }
     return refresherRef.current(current);
+  }, []);
+  const advanceCacheGeneration = useCallback((): number => {
+    const next = cacheGenerationRef.current + 1;
+    cacheGenerationRef.current = next;
+    setCacheGeneration(next);
+    return next;
   }, []);
 
   useEffect(() => {
@@ -108,7 +119,8 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
             (current !== null && !isSameStoredSession(current, stored))) {
             return;
           }
-          bestEffortClearAttachmentDocuments();
+          const generation = advanceCacheGeneration();
+          const cacheCleared = await bestEffortClearLocalData(stored, generation);
           try {
             await deleteStoredMobileSession();
           } catch {
@@ -117,7 +129,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
           setIfActive({
             status: 'unpaired',
             session: null,
-            notice: '登录凭据已失效，请重新登录。',
+            notice: cacheCleared ? '登录凭据已失效，请重新登录。' : '凭据已失效，但本机缓存清理失败，请检查应用数据。',
           });
           return;
         }
@@ -152,7 +164,8 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
           (current !== null && !isSameStoredSession(current, stored))) {
           return;
         }
-        bestEffortClearAttachmentDocuments();
+        const generation = advanceCacheGeneration();
+        const cacheCleared = await bestEffortClearLocalData(stored, generation);
         try {
           await deleteStoredMobileSession();
         } catch {
@@ -161,7 +174,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
         setIfActive({
           status: 'unpaired',
           session: null,
-          notice: '登录凭据已过期，请重新登录。',
+          notice: cacheCleared ? '登录凭据已过期，请重新登录。' : '凭据已过期，但本机缓存清理失败，请检查应用数据。',
         });
         return;
       }
@@ -213,7 +226,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [refreshSession]);
+  }, [advanceCacheGeneration, refreshSession]);
 
   const login = useCallback(
     async ({ serverUrl, email, password }: LoginInput) => {
@@ -230,30 +243,34 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
       });
       const stored = storedFromLogin(normalizedServerUrl, response, device.name);
       operationGeneration.current += 1;
+      const generation = advanceCacheGeneration();
       sessionRef.current = stored;
       const notice = await persist(stored);
-      setState({ status: 'paired', session: stored, notice });
 
       if (previous) {
-        bestEffortClearAttachmentDocuments();
+        const cacheCleared = await bestEffortClearLocalData(previous, generation);
+        setState({ status: 'paired', session: stored, notice: notice ?? (cacheCleared ? null : '旧账号的本机缓存清理失败，请检查应用数据。') });
         // Replacing the local login should revoke the previous device credential.
         void bestEffortRevoke(previous);
+      } else {
+        setState({ status: 'paired', session: stored, notice });
       }
     },
-    [state.session],
+    [advanceCacheGeneration, state.session],
   );
 
   const disconnect = useCallback(async () => {
     const current = state.session;
-    bestEffortClearAttachmentDocuments();
+    const generation = advanceCacheGeneration();
+    const cacheCleared = current ? await bestEffortClearLocalData(current, generation) : true;
     await deleteStoredMobileSession();
     operationGeneration.current += 1;
     sessionRef.current = null;
-    setState({ status: 'unpaired', session: null, notice: null });
+    setState({ status: 'unpaired', session: null, notice: cacheCleared ? null : '已退出登录，但本机缓存清理失败，请检查应用数据。' });
     if (current) {
       void bestEffortRevoke(current);
     }
-  }, [state.session]);
+  }, [advanceCacheGeneration, state.session]);
 
   const dismissNotice = useCallback(() => {
     setState((current) => ({ ...current, notice: null }));
@@ -287,7 +304,8 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
     // A delayed 401 must not delete a newer rotation or a newer login. A grace
     // replay keeps the refresh token, so the access token decides too.
     if (!current || !isSameStoredSession(current, invalidated)) return;
-    bestEffortClearAttachmentDocuments();
+    const generation = advanceCacheGeneration();
+    const cacheCleared = await bestEffortClearLocalData(invalidated, generation);
     try {
       await deleteStoredMobileSession();
     } catch {
@@ -299,9 +317,9 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
     setState({
       status: 'unpaired',
       session: null,
-      notice: '登录凭据已失效，请重新登录。',
+      notice: cacheCleared ? '登录凭据已失效，请重新登录。' : '凭据已失效，但本机缓存清理失败，请检查应用数据。',
     });
-  }, [state.session]);
+  }, [advanceCacheGeneration, state.session]);
 
   const authorized = useCallback(
     async <T,>(operation: AuthorizedOperation<T>): Promise<T> => {
@@ -344,6 +362,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
     <MobileSessionContext.Provider
       value={{
         ...state,
+        cacheGeneration,
         login,
         disconnect,
         dismissNotice,
@@ -429,13 +448,13 @@ function appVersion(): string {
  * expired by rotating once first. Local credentials are already replaced or
  * deleted when this runs, so failures are intentionally best-effort.
  */
-function bestEffortClearAttachmentDocuments(): void {
-  void clearAttachmentDocumentCache().catch(() => {
-    // Cache cleanup is best-effort; no image cache or credential flow changes.
-  });
-  void clearOriginalFileCache().catch(() => {
-    // Original-file cache cleanup is also best-effort.
-  });
+async function bestEffortClearLocalData(session: StoredMobileSession, generation: number): Promise<boolean> {
+  const results = await Promise.allSettled([
+    clearAttachmentDocumentCache().catch(() => undefined),
+    clearOriginalFileCache().catch(() => undefined),
+    mobileCache.clearAccount(mobileAccountScope(session), generation),
+  ]);
+  return results.every((result) => result.status === 'fulfilled');
 }
 
 async function bestEffortRevoke(session: StoredMobileSession): Promise<void> {

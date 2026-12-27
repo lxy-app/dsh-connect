@@ -41,6 +41,90 @@ pub struct MobileTranscriptResponse {
     pub expert_rejected: Option<MobileExpertRejection>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ConnectorSessionSync {
+    pub mode: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub messages: Vec<MobileMessage>,
+    #[serde(default, deserialize_with = "null_default", rename = "throughSeq")]
+    pub through_seq: u64,
+    #[serde(default, deserialize_with = "null_default", rename = "hasMore")]
+    pub has_more: bool,
+    #[serde(
+        default,
+        deserialize_with = "null_default",
+        rename = "projectionVersion"
+    )]
+    pub projection_version: u32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub active: bool,
+    #[serde(default, deserialize_with = "null_default", rename = "turnEndSeq")]
+    pub turn_end_seq: u64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub truncated: bool,
+    #[serde(default, rename = "expertRejected")]
+    pub expert_rejected: Option<MobileExpertRejection>,
+    #[serde(default, deserialize_with = "null_default", rename = "historyCursor")]
+    pub history_cursor: String,
+    #[serde(default, deserialize_with = "null_default", rename = "historyHasMore")]
+    pub history_has_more: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MobileSessionSyncResponse {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(rename = "deviceId")]
+    pub device_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    pub mode: String,
+    pub messages: Vec<MobileMessage>,
+    #[serde(rename = "throughSeq")]
+    pub through_seq: u64,
+    #[serde(rename = "hasMore")]
+    pub has_more: bool,
+    #[serde(rename = "projectionVersion")]
+    pub projection_version: u32,
+    pub active: bool,
+    #[serde(rename = "turnEndSeq", skip_serializing_if = "is_zero")]
+    pub turn_end_seq: u64,
+    #[serde(skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(rename = "expertRejected", skip_serializing_if = "Option::is_none")]
+    pub expert_rejected: Option<MobileExpertRejection>,
+    #[serde(rename = "historyCursor", skip_serializing_if = "String::is_empty")]
+    pub history_cursor: String,
+    #[serde(rename = "historyHasMore", skip_serializing_if = "is_false")]
+    pub history_has_more: bool,
+}
+
+impl MobileSessionSyncResponse {
+    pub fn new(
+        session_id: String,
+        device_id: String,
+        workspace_id: String,
+        sync: ConnectorSessionSync,
+    ) -> Self {
+        Self {
+            session_id,
+            device_id,
+            workspace_id,
+            mode: sync.mode,
+            messages: sync.messages,
+            through_seq: sync.through_seq,
+            has_more: sync.has_more,
+            projection_version: sync.projection_version,
+            active: sync.active,
+            turn_end_seq: sync.turn_end_seq,
+            truncated: sync.truncated,
+            expert_rejected: sync.expert_rejected,
+            history_cursor: sync.history_cursor,
+            history_has_more: sync.history_has_more,
+        }
+    }
+}
+
 impl MobileTranscriptResponse {
     pub fn new(
         session_id: String,

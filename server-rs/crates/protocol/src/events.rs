@@ -85,6 +85,17 @@ pub struct SessionTranscriptParams {
 }
 
 #[derive(Debug, Serialize)]
+pub struct SessionSyncParams {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    #[serde(rename = "afterSeq", skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+    pub limit: u32,
+}
+
+#[derive(Debug, Serialize)]
 pub struct EventErrorFrame {
     pub v: u32,
     #[serde(rename = "type")]
