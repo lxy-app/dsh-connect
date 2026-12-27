@@ -52,7 +52,7 @@ RUN cargo build --release --locked --package dsh-connect-server
 # The default image is now the Rust Server. Admin is deployed separately through
 # apps/admin/Dockerfile; runtime configuration is the mounted TOML below.
 FROM ${DOCKER_REGISTRY}/alpine:${ALPINE_VERSION} AS server-runtime
-ARG IMAGE_VERSION=0.4.0-dev
+ARG IMAGE_VERSION=0.4.1-dev
 LABEL org.opencontainers.image.title="DSH Connect Rust Server" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \

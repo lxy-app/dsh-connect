@@ -81,7 +81,7 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
    | DSH 版本 | Connector 安装包 |
    | --- | --- |
-   | 0.4.x（含 `0.4.0-alpha.1`） | `@lxyapp/dsh-connect@0.4.0` |
+   | 0.4.x（含 `0.4.0-alpha.1`） | `@lxyapp/dsh-connect@0.4.1` |
    | `0.3.x` | `@lxyapp/dsh-connect@0.3.3` |
    | `0.2.x` | `@lxyapp/dsh-connect@0.2.x` |
 

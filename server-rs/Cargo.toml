@@ -12,7 +12,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 rust-version = "1.100"
 license = "AGPL-3.0-only"
@@ -29,11 +29,11 @@ clap = { version = "4", features = ["derive"] }
 config = { version = "0.15", default-features = false, features = ["toml"] }
 data-encoding = "2"
 percent-encoding = "2"
-dsh-connect-adapter = { path = "crates/adapter", version = "0.4.0" }
-dsh-connect-app = { path = "crates/app", version = "0.4.0" }
-dsh-connect-domain = { path = "crates/domain", version = "0.4.0" }
-dsh-connect-infrastructure = { path = "crates/infrastructure", version = "0.4.0" }
-dsh-connect-protocol = { path = "crates/protocol", version = "0.4.0" }
+dsh-connect-adapter = { path = "crates/adapter", version = "0.4.1" }
+dsh-connect-app = { path = "crates/app", version = "0.4.1" }
+dsh-connect-domain = { path = "crates/domain", version = "0.4.1" }
+dsh-connect-infrastructure = { path = "crates/infrastructure", version = "0.4.1" }
+dsh-connect-protocol = { path = "crates/protocol", version = "0.4.1" }
 http-body-util = "0.1"
 hex = "0.4"
 httpdate = "1"

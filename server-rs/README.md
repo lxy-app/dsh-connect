@@ -89,7 +89,7 @@ curl --fail http://127.0.0.1:8787/healthz
 ```sh
 docker build \
   --file server-rs/Dockerfile \
-  --tag lxyapp/dsh-connect-rs:0.4.0-dev \
+  --tag lxyapp/dsh-connect-rs:0.4.1-dev \
   .
 ```
 
@@ -104,7 +104,7 @@ docker run --rm \
   -p 8787:8787 \
   --mount type=bind,src="$PWD/server-rs/config.toml",dst=/app/config.toml,readonly \
   -v dsh-connect-rs-attachments:/data/attachments \
-  lxyapp/dsh-connect-rs:0.4.0-dev
+  lxyapp/dsh-connect-rs:0.4.1-dev
 ```
 
 也可以使用 Compose；先复制 `server-rs/config.example.toml` 为 `server-rs/config.toml`，并填写 PostgreSQL 18、Token、外部 URL 与 Owner 配置：
@@ -121,7 +121,7 @@ Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-conne
 
 ```sh
 docker build --target preview-worker \
-  --tag lxyapp/dsh-connect-preview-worker:0.4.0-dev .
+  --tag lxyapp/dsh-connect-preview-worker:0.4.1-dev .
 docker compose -f docker-compose.server-rs.yml --profile office-preview up -d
 ```
 
@@ -591,4 +591,4 @@ invitation_smtp_timeout_ms = 15000        # 默认 15000（15s），必须 > 0
 - Rust 现役跨组件 E2E、CLI 双 Server E2E、强制 PG/差分、传输/关停/durable 恢复已在本地通过；独立 Colima 中的真实 Compose 构建、健康、Admin/Worker 代理及 358ms 优雅停机冒烟也已通过。真实 GitHub Actions 首次运行仍需观察。
 - 真实 DSH Host/Agent（含所需挂载服务与模型凭据）、真实 Mobile/鸿蒙、公网 HTTPS/WSS、长稳与故障演练尚未完成；完成这些及 Go 回滚演练前，不决定生产切换，也不宣称完整 v1 兼容或端到端 exactly-once。
 
-根 `Dockerfile` 默认主镜像与 `preview-worker` 目标以及 `release-server.yml` 发布的 `lxyapp/dsh-connect`、`lxyapp/dsh-connect-preview-worker` 镜像均已使用 Rust 产物（`server-rs/Dockerfile` 另提供 `0.4.0-dev` 开发镜像构建方式）；CI/CD 不构建也不发布 Go Server 镜像，Go 回滚仅有源码编译二进制的同库接管验证。Docker 发布物采用 Rust 不等于生产实现基线已切换：Go Server 仍是生产与差分基线，在上述验收与加固完成前不宣称 Rust 可生产替换 Go。
+根 `Dockerfile` 默认主镜像与 `preview-worker` 目标以及 `release-server.yml` 发布的 `lxyapp/dsh-connect`、`lxyapp/dsh-connect-preview-worker` 镜像均已使用 Rust 产物（`server-rs/Dockerfile` 另提供 `0.4.1-dev` 开发镜像构建方式）；CI/CD 不构建也不发布 Go Server 镜像，Go 回滚仅有源码编译二进制的同库接管验证。Docker 发布物采用 Rust 不等于生产实现基线已切换：Go Server 仍是生产与差分基线，在上述验收与加固完成前不宣称 Rust 可生产替换 Go。

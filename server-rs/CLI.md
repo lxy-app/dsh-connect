@@ -54,7 +54,7 @@ make package-cli-host
 #   CLI_EXPECTED_VERSION   非空时必须等于 Cargo package dsh-connect-cli 版本，否则失败
 ```
 
-- **本地产物路径**：`.tmp/cli-package/dsh-connect-<version>-<target>.tar.gz` 与同目录的外层 `SHA256SUMS`（覆盖该目录下已有的全部 `dsh-connect-*.tar.gz`）。当前 Cargo package 版本来自 `server-rs/Cargo.toml` `[workspace.package] version`（`dsh-connect-cli` 为 `version.workspace = true`，当前 `0.4.0`）。Cargo 二进制在已忽略的 `server-rs/target/<target>/release/`，默认输出在已忽略的 `.tmp/` 下，不污染源码目录。
+- **本地产物路径**：`.tmp/cli-package/dsh-connect-<version>-<target>.tar.gz` 与同目录的外层 `SHA256SUMS`（覆盖该目录下已有的全部 `dsh-connect-*.tar.gz`）。当前 Cargo package 版本来自 `server-rs/Cargo.toml` `[workspace.package] version`（`dsh-connect-cli` 为 `version.workspace = true`，当前 `0.4.1`）。Cargo 二进制在已忽略的 `server-rs/target/<target>/release/`，默认输出在已忽略的 `.tmp/` 下，不污染源码目录。
 - **压缩包内文件**：根目录固定为 `dsh-connect-<version>-<target>/`，其中恰好包含 6 个文件（无子目录）：
   - `dsh-connect`（权限 `0755`）
   - `LICENSE`、`NOTICE`、`TRADEMARK.md`（均来自仓库根目录）与 `CLI.md`（来自 `server-rs/CLI.md`，权限 `0644`）
@@ -69,7 +69,7 @@ make package-cli-host
 cd .tmp/cli-package
 shasum -a 256 -c SHA256SUMS
 
-version=0.4.0
+version=0.4.1
 target=x86_64-apple-darwin   # 按本机架构改为 aarch64-apple-darwin 等已分发 target
 tar -xzf "dsh-connect-${version}-${target}.tar.gz"
 cd "dsh-connect-${version}-${target}"
@@ -90,7 +90,7 @@ install -m 0755 dsh-connect "$HOME/.local/bin/dsh-connect"
 
 工作流：`.github/workflows/release-cli.yml`（`Release CLI`）。所有第三方 Actions 均固定到完整 40 位 commit SHA。
 
-- **触发与门禁**：tag push 过滤 `cli-v*`（tag 必须为 `cli-v<严格 SemVer>`，如 `cli-v0.4.0`、`cli-v0.4.0-rc.1`）和手动 `workflow_dispatch` dry-run（输入 `version`，如 `0.4.0`）。复用 `scripts/ci/release-version.sh cli` 解析并输出 `version`/`stable`/`tag`，用 `cargo metadata --locked --no-deps` 校验版本与 `dsh-connect-cli` Cargo package 版本一致，并用 `scripts/ci/verify-ci-gate.sh` 要求当前 commit 最近一次 `CI Gate` check run 为 `completed`/`success`。
+- **触发与门禁**：tag push 过滤 `cli-v*`（tag 必须为 `cli-v<严格 SemVer>`，如 `cli-v0.4.1`、`cli-v0.4.1-rc.1`）和手动 `workflow_dispatch` dry-run（输入 `version`，如 `0.4.1`）。复用 `scripts/ci/release-version.sh cli` 解析并输出 `version`/`stable`/`tag`，用 `cargo metadata --locked --no-deps` 校验版本与 `dsh-connect-cli` Cargo package 版本一致，并用 `scripts/ci/verify-ci-gate.sh` 要求当前 commit 最近一次 `CI Gate` check run 为 `completed`/`success`。
 - **构建矩阵**（`fail-fast: false`）：
   - `macos-arm64`：`macos-15`（Apple Silicon arm64）原生构建 `aarch64-apple-darwin`，原生执行 `--version`/`--help` smoke。
   - `macos-x64`：`macos-15`（arm64）交叉编译 `x86_64-apple-darwin`。不用原生 Intel 标签的原因：`macos-13` 已于 2025-12 被 GitHub 退役，而当前原生 Intel 标签 `macos-15-intel` 尚未被仓库 CI 固定的 `actionlint@v1.7.7` 收录（直接写会报 `label "macos-15-intel" is unknown`）。该矩阵项在 runner 的 Rosetta 2 可用时执行 `--version`/`--help` smoke，否则跳过执行并用 `lipo -archs` 验证 `x86_64`，不宣称已运行。
