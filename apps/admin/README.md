@@ -34,7 +34,7 @@ Vite 开发服务器把 `/v1` 代理到 `http://127.0.0.1:8787`（可用 `DSH_CO
 | `/policies` | 访问策略 CRUD、启停、成员关联、按桌面×工作区×scope 配置与 revision 冲突处理 |
 | `/running` | 只读会话元数据，按设备、状态、工作区筛选；单桌面异常以 warning 展示 |
 | `/approvals` | 只读待处理审批/提问与完整详情；Owner/Admin 可用 revision 更新远程审批开关与 TTL |
-| `/settings` | Owner/Admin 只读查看 Server 运行配置、当前进程资源、数据库健康与未接入能力状态 |
+| `/settings` | Owner/Admin 只读查看 Server 运行配置、Server 与 Preview Worker 资源指标、数据库健康与未接入能力状态 |
 | `/audit` | 审计日志，支持动作/操作者/结果/时间范围过滤与分页；策略变更可展开 before/after 差异 |
 
 ## 邀请管理与账号激活
@@ -92,6 +92,8 @@ Web Admin 的 `/experts` 页面与审核操作入口已下线；旧 Server 仍�
 `/approvals` 的待处理列表和详情对 owner/admin/auditor 均为只读，不提供审批决定操作。交互只能明确决定一次，超时、离线、撤回或协议错误均失败关闭；Connector 未处理时保留桌面审批链。Owner/Admin 可修改远程审批开关和 TTL，PATCH 必须携带 revision；冲突时保留当前草稿。生物识别仅显示“移动端待接入”。
 
 `/settings` 仅 owner/admin 可访问，展示 Server 地址、各类 TTL、附件限制、Rust 工具链版本、数据库连接状态和配置生成时间。资源区展示当前主进程的归一化 CPU、RSS、运行时长和线程数，页面可见时每 10 秒读取缓存快照，隐藏/卸载时中止；首次 CPU 采样、失败和 30 秒未更新分别展示。APNs/FCM 与锁屏通知隐私明确标为未接入，由部署配置管理；页面不读取或展示配对码、Token、数据库凭据或推送密钥。
+
+其下方的「Preview Worker 资源与任务」卡片调用独立只读接口 `GET /v1/admin/preview-worker/metrics`，拥有独立的轮询与状态机（不重构 Server 轮询）：主指标为 CPU、RSS、处理中任务（含上传、转换、读取与清理，非仅 LibreOffice 转换）和排队任务，次级信息为 Worker 版本、运行时长、线程数和启动时间；页面可见时每 10 秒轮询并带约 5 秒前端兜底中止，30 秒未成功弱化旧值；`not_configured`（提示 PDF 原文件预览不受影响）与 `unsupported`/HTTP 404 停止周期轮询和回前台补拉、支持手动重新检测，仅在返回 `ok`/`warming_up` 后恢复自动轮询；503 `preview_worker_metrics_unavailable` 保留旧值并警告、不触发登出，401/403 沿用现有全局登出/本地无权限规则；响应经运行时校验后才写入状态。CPU/RSS 仅统计 Worker 主进程，不含 LibreOffice 子进程，指标可用不代表每一次文档转换均成功。
 
 ## 视觉与响应式
 

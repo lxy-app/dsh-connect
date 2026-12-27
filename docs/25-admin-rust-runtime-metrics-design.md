@@ -4,6 +4,7 @@
 - 日期：2026-12-27
 - 范围：Web Admin「系统设置」、Rust Server 只读运行指标接口
 - 配套技术选型：[Rust Server 资源监控与日志体系技术选型](26-rust-observability-technology-selection.md)
+- 后续扩展：[Preview Worker 服务监控方案](28-preview-worker-monitoring-design.md)
 - 效果图：[优化后的系统设置](../prototype/previews/admin-settings-runtime-metrics.png)
 - 可离线打开的高保真原型：[HTML](../prototype/previews/admin-settings-runtime-metrics.html)
 - 效果图数据：全部为演示数据，不代表真实 Server 采样结果

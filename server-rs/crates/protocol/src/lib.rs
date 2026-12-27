@@ -5,12 +5,14 @@ use serde::{Deserialize, Serialize};
 pub mod admin_access;
 mod admin_interactions;
 mod admin_operations;
+mod admin_preview_worker_metrics;
 mod attachment;
 mod invitation;
 pub use admin_operations::{
     AdminAccessWarning, AdminAuditEntry, AdminDeviceCounts, AdminOverviewResponse,
     AdminPendingRequest, AdminPromptTrendPoint, AdminSessionMetadata, AdminUserCounts,
 };
+pub use admin_preview_worker_metrics::{PreviewWorkerMetrics, PreviewWorkerMetricsStatus};
 mod admin_settings;
 pub mod admin_system_metrics;
 mod connector;

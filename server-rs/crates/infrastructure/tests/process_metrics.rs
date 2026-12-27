@@ -8,8 +8,7 @@ use async_trait::async_trait;
 use dsh_connect_adapter::admin_system_metrics::admin_system_metrics_router;
 use dsh_connect_app::{
     AdminError, AdminService, AdminStore, AdminUser, ApprovalPolicy, AuditEntry, AuditOverview,
-    AuditPage, AuditQuery, CreateUserInput, ProcessMetricsSource, UpdateUserInput,
-    UserUpdateOutcome,
+    AuditPage, AuditQuery, CreateUserInput, UpdateUserInput, UserUpdateOutcome,
 };
 use dsh_connect_domain::{DeviceId, Role, UserId};
 use dsh_connect_infrastructure::process_metrics::spawn_process_metrics_sampler;

@@ -6,6 +6,7 @@ members = [
     "crates/domain",
     "crates/infrastructure",
     "crates/preview-worker",
+    "crates/process-metrics",
     "crates/protocol",
     "crates/server",
 ]
@@ -33,6 +34,7 @@ dsh-connect-adapter = { path = "crates/adapter", version = "0.4.1" }
 dsh-connect-app = { path = "crates/app", version = "0.4.1" }
 dsh-connect-domain = { path = "crates/domain", version = "0.4.1" }
 dsh-connect-infrastructure = { path = "crates/infrastructure", version = "0.4.1" }
+dsh-connect-process-metrics = { path = "crates/process-metrics", version = "0.4.1" }
 dsh-connect-protocol = { path = "crates/protocol", version = "0.4.1" }
 http-body-util = "0.1"
 hex = "0.4"

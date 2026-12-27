@@ -26,6 +26,8 @@ import { adminApi, ApiError } from '../api/client';
 import type { AdminSettings, AdminSystemMetrics } from '../api/client';
 import { useAuth } from '../auth/AuthProvider';
 import { formatDateTime } from '../utils/format';
+import { PreviewWorkerMetricsCard } from './PreviewWorkerMetricsCard';
+import { usePreviewWorkerMetricsPolling } from './usePreviewWorkerMetricsPolling';
 
 const { Title, Text } = Typography;
 
@@ -322,14 +324,22 @@ export function SettingsPage() {
     scheduleStaleCheck,
   ]);
 
+  const workerMetrics = usePreviewWorkerMetricsPolling(canView);
+  const refreshWorkerMetrics = workerMetrics.refresh;
+
   const handleManualRefresh = useCallback(() => {
     void loadSettings();
     void fetchMetrics();
-  }, [fetchMetrics, loadSettings]);
+    void refreshWorkerMetrics();
+  }, [fetchMetrics, loadSettings, refreshWorkerMetrics]);
 
   const handleRetryMetrics = useCallback(() => {
     void fetchMetrics();
   }, [fetchMetrics]);
+
+  const handleRefreshWorker = useCallback(() => {
+    void refreshWorkerMetrics();
+  }, [refreshWorkerMetrics]);
 
   if (!canView) {
     return (
@@ -396,7 +406,7 @@ export function SettingsPage() {
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 20, gap: 16, flexWrap: 'wrap' }}>
         <div>
           <Title level={4} style={{ marginBottom: 2 }}>系统设置</Title>
-          <Text type="secondary">查看 Server 当前生效的只读运行配置、进程资源与数据库健康状态</Text>
+          <Text type="secondary">查看 Server 与 Preview Worker 的只读运行配置、服务资源和数据库健康状态</Text>
         </div>
         <Button icon={<ReloadOutlined />} onClick={handleManualRefresh} loading={loading}>刷新</Button>
       </div>
@@ -446,6 +456,7 @@ export function SettingsPage() {
       </Card>
 
       <Card
+        data-testid="system-metrics-card"
         title={
           <Space wrap size={8}>
             <span>Server 资源占用</span>
@@ -601,6 +612,16 @@ export function SettingsPage() {
           />
         ) : null}
       </Card>
+
+      <PreviewWorkerMetricsCard
+        metrics={workerMetrics.metrics}
+        initialLoading={workerMetrics.initialLoading}
+        refreshing={workerMetrics.refreshing}
+        error={workerMetrics.error}
+        terminalStatus={workerMetrics.terminalStatus}
+        stale={workerMetrics.stale}
+        onRefresh={handleRefreshWorker}
+      />
 
       <Card
         title="数据库健康"

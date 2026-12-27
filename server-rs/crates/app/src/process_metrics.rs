@@ -1,61 +1,9 @@
-use std::{sync::Arc, time::Duration};
-use time::OffsetDateTime;
+use std::sync::Arc;
 
-/// Maximum age of the latest accepted server-side sample before metrics are unavailable.
-pub const SYSTEM_METRICS_MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(15);
-
-/// Immutable current-process resource snapshot produced by the background sampler.
-///
-/// Pure application data: no sysinfo, HTTP, or wire DTO types cross this boundary.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProcessMetricsSnapshot {
-    /// Wall-clock timestamp written by the sampler when this sample completed.
-    pub sampled_at: OffsetDateTime,
-    /// Current process start time reported by the OS.
-    pub process_started_at: OffsetDateTime,
-    /// Process CPU usage normalized to `0..=100`; `None` iff warming up.
-    pub cpu_usage_percent: Option<f32>,
-    /// Number of logical CPUs in the sampler `System` (`cpus().len()`), always >= 1.
-    pub logical_cpu_count: usize,
-    /// Resident set size in bytes (excluding swap).
-    pub memory_rss_bytes: u64,
-    /// Current process thread count, or `None` when unsupported on this platform.
-    pub thread_count: Option<u64>,
-    /// Monotonic milliseconds between completed sample points; `None` iff warming up.
-    pub sample_window_ms: Option<u64>,
-}
-
-impl ProcessMetricsSnapshot {
-    pub fn is_warming_up(&self) -> bool {
-        self.cpu_usage_percent.is_none()
-    }
-
-    /// `floor(sampledAt - processStartedAt)` in whole seconds, clamped to >= 0.
-    pub fn uptime_seconds(&self) -> u64 {
-        u64::try_from((self.sampled_at - self.process_started_at).whole_seconds()).unwrap_or(0)
-    }
-
-    /// Wire invariants that must hold before a snapshot is serialized.
-    pub fn is_consistent(&self) -> bool {
-        if self.logical_cpu_count == 0 {
-            return false;
-        }
-        match (self.cpu_usage_percent, self.sample_window_ms) {
-            (None, None) => true,
-            (Some(percent), Some(window_ms)) => {
-                percent.is_finite() && (0.0..=100.0).contains(&percent) && window_ms >= 1
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Health-aware read result for current-process metrics.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ProcessMetricsReading {
-    Available(ProcessMetricsSnapshot),
-    Unavailable,
-}
+pub use dsh_connect_process_metrics::{
+    PROCESS_METRICS_MAX_SNAPSHOT_AGE as SYSTEM_METRICS_MAX_SNAPSHOT_AGE, ProcessMetricsReading,
+    ProcessMetricsSnapshot,
+};
 
 /// Narrow, non-blocking port for inbound adapters to read cached process metrics.
 ///

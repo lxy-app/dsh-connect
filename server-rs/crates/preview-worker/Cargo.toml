@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+dsh-connect-process-metrics.workspace = true
+dsh-connect-protocol.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 futures-util.workspace = true
@@ -19,6 +21,7 @@ sha2.workspace = true
 subtle.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-util.workspace = true
 tower.workspace = true

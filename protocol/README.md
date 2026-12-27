@@ -3,7 +3,7 @@
 - `openapi.yaml`：Admin/App debug REST 与事件 WebSocket Upgrade 接口。
 - `asyncapi.yaml`：Connector 配对/命令/事件和 App 事件帧。
 - `schemas/v1/`：JSON Schema 2020-12 版本化 DTO 与 P0 错误码。
-- `schemas/v1/admin.schema.json`：Web Admin 登录、用户、设备、访问策略、运行会话、概览指标、审计、运行配置、当前进程资源指标（`AdminSystemMetrics`）与桌面配对生命周期 DTO；Admin 配对通过稳定 `pairingId` 跟踪，明文 code 仅在创建响应出现。
+- `schemas/v1/admin.schema.json`：Web Admin 登录、用户、设备、访问策略、运行会话、概览指标、审计、运行配置、当前进程资源指标（`AdminSystemMetrics`）、Preview Worker 指标（`PreviewWorkerMetrics`）与桌面配对生命周期 DTO；Admin 配对通过稳定 `pairingId` 跟踪，明文 code 仅在创建响应出现。
 - `schemas/v1/invitation.schema.json`：邀请创建/列表/吊销、邀请码校验、邮箱验证与账号激活 DTO。邀请只负责准入，激活固定创建 active `member`，不授予桌面设备或工作区权限。
 - `schemas/v1/mobile.schema.json`：手机用户登录、设备身份、有效用户权限、移动会话与令牌轮换 DTO。
 - `schemas/v1/personal.schema.json`：Web 自助配对、本人桌面/手机设备管理、display-safe 共享设备投影与按账号移动空间显示偏好 DTO。个人 `pair.challenge` 另带 Server 派生的 `ownerAccount`（显示名和邮箱），供桌面在授权前核对目标账号；旧 Admin/bootstrap 配对省略该字段。
@@ -36,6 +36,24 @@ Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DS
   3. 服务端按单调时钟计算最近成功快照年龄 `> 15` 秒。
   采样日志只在失败状态迁移时写一条 WARN（白名单 `failure_kind`、`consecutive_failures`），持续失败不逐周期刷屏，恢复时写一条 INFO，正常采样不写 INFO。
 - **`goVersion` 兼容槽位**：`AdminRuntimeSettings.goVersion` 保留既有线上字段名不变，值是由 `crates/server/build.rs` 构建期注入并经 `AdminSettingsConfig.rust_version` 传入的规范化 Rust 工具链版本（如 `rustc 1.100.1`），Admin 固定显示为「Rust 版本」。
+
+## Admin Preview Worker 指标（Rust Server 扩展）
+
+`GET /v1/admin/preview-worker/metrics` 是 **Rust Server 专属扩展**（仅 `api_enabled=true` 时挂载）。Go Server 与 health-only Rust Server 均不挂载该路由，返回 `text/plain` 的路由级 404（`404 page not found\n`），Admin 按 HTTP 404 判定后端不支持并停止自动轮询。`api_enabled=false` 或 Go Server 的 404 与已鉴权 Worker 404 的 `unsupported` 含义不同，客户端应分别处理。
+
+- **鉴权与上游读取**：复用写级权限 `authenticate_write`（Owner/Admin 与 bootstrap token 可读；Auditor/Member 403；无/错凭据、Mobile access token、Connector device token 401），且先完成 Admin 鉴权再访问 Worker。Server 复用 `PreviewService` 的配置与 Bearer Token 请求 `{preview_worker_url}/internal/metrics`（不是 `/convert/internal/metrics`），禁代理、禁重定向，单次请求总超时 **2 秒**（不复用转换超时），响应体上限 **64 KiB**。上游解析允许未来新增可选字段（向后兼容），对 Admin 输出严格固定 DTO，绝不透传上游 body、状态码原文、Header、URL 或错误细节。所有响应（200/401/403/503）均带 `Cache-Control: no-store`。
+- **200 裸 JSON `oneOf` 三分支**（每个分支字段全 `required`、`additionalProperties: false`，分支互斥，无 `{data: ...}` 或 Rust 变体外层标签）：
+  1. 完整 `PreviewWorkerMetrics`（13 个字段全部 required）：
+     - `status`：仅 `ok` 或 `warming_up`（由 Server 侧 `process.is_warming_up()` 派生），不变量为 `status == "warming_up"` 当且仅当 `cpuUsagePercent == null`，且此时 `sampleWindowMs == null`；`threadCount == null` 不改变 `status`。
+     - `workerVersion`：`1..=64` 字符非空版本串（Worker `CARGO_PKG_VERSION`）。
+     - `sampledAt` / `processStartedAt`：`date-time`（RFC3339，后台采样器快照时间，不由 HTTP handler 重写）。
+     - `uptimeSeconds`：整数 `>=0`，由 `floor(sampledAt - processStartedAt)` 派生（`process.uptime_seconds()`）。
+     - `cpuUsagePercent`：`[0,100]` 的 number 或 `null`；分母 `logicalCpuCount` 为整数 `>=1`，与采样器 `sysinfo` CPU 列表一致。**CPU/RSS 只统计 Worker 主进程，不含 LibreOffice 子进程**。
+     - `memoryRssBytes`：整数 `>=0`（主进程 RSS 字节）；`threadCount`：可空整数，非空时 `>=0`；`sampleWindowMs`：可空整数，非空时 `>=1`。
+     - `activeJobs`（整数 `>=0`）为已占槽位任务数（含输入落盘、转换、结果读取与取消清理），`queuedJobs`（整数 `>=0`）为已通过校验、等待槽位的任务数，`maxConcurrency`（整数 `>=1`，默认 2）为并发槽位数。跨字段不变量 **`activeJobs <= maxConcurrency` 由 Worker 与 Server 运行时强制校验**（不由标准 JSON Schema 表达）。`activeJobs + queuedJobs` 不是原子事务总和，允许各自独立抖动。
+  2. `{"status":"not_configured"}`：Server 未配置 Worker URL/Token，**不发任何上游 HTTP 请求**；PDF 原文件直出预览不受影响。
+  3. `{"status":"unsupported"}`：已鉴权 Worker 对 `/internal/metrics` 返回 404（旧版 Worker 无该扩展）。
+- **503 统一降级**：上游 401/403、5xx、连接失败、2 秒超时（含慢响应体）、非法 JSON、不变量校验失败或响应超过 64 KiB 统一返回 `503` `ErrorResponse`：`error.code = "preview_worker_metrics_unavailable"`、`error.retryable = true`、固定 `message`（`"preview Worker metrics are temporarily unavailable"`），不携带 `details`。上游 401 绝不透传为 401，避免触发 Admin 前端全局登出；Worker 指标失败不影响 Server `system-metrics` 与数据库健康状态。
 
 ## 邀请制账号准入 v1
 

@@ -16,10 +16,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dsh_connect_app::AttachmentStore;
+use async_trait::async_trait;
+use dsh_connect_app::{
+    AttachmentStore, PreviewWorkerMetricsOutcome, PreviewWorkerMetricsSnapshot,
+    PreviewWorkerMetricsSource, PreviewWorkerMetricsUnavailable, ProcessMetricsSnapshot,
+};
 use secrecy::{ExposeSecret, SecretString};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use url::Url;
@@ -35,6 +41,12 @@ pub const MAX_PREVIEW_CONCURRENCY: usize = 4;
 
 const FAILED_FLIGHT_TTL: Duration = Duration::from_secs(30);
 const OFFICE_EXTENSIONS: [&str; 6] = ["doc", "docx", "ppt", "pptx", "xls", "xlsx"];
+/// Total budget for Server -> Worker `GET /internal/metrics` (connect + headers + body).
+const METRICS_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum accepted upstream metrics response body size (64 KiB).
+const MAX_METRICS_RESPONSE_BYTES: usize = 64 * 1024;
+/// Maximum accepted Worker package version length after trimming.
+const MAX_WORKER_VERSION_LEN: usize = 64;
 
 /// Configuration for [`PreviewService`].
 ///
@@ -154,6 +166,7 @@ impl fmt::Debug for PreviewService {
 
 struct Inner {
     endpoint: Option<String>,
+    metrics_endpoint: Option<String>,
     token: Option<SecretString>,
     http: reqwest::Client,
     timeout: Duration,
@@ -194,7 +207,7 @@ impl PreviewService {
         if config.directory.as_os_str().is_empty() {
             return Err(PreviewConfigError::InvalidDirectory);
         }
-        let (endpoint, token) = match config
+        let (endpoint, metrics_endpoint, token) = match config
             .worker_url
             .as_deref()
             .map(str::trim)
@@ -222,9 +235,13 @@ impl PreviewService {
                     return Err(PreviewConfigError::InvalidWorkerToken);
                 }
                 let base = parsed.as_str().trim_end_matches('/');
-                (Some(format!("{base}/convert")), Some(token.clone()))
+                (
+                    Some(format!("{base}/convert")),
+                    Some(format!("{base}/internal/metrics")),
+                    Some(token.clone()),
+                )
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -236,6 +253,7 @@ impl PreviewService {
         Ok(Self {
             inner: Arc::new(Inner {
                 endpoint,
+                metrics_endpoint,
                 token,
                 http,
                 timeout: config.timeout,
@@ -390,6 +408,150 @@ impl PreviewService {
         }
         self.inner.tasks.wait().await;
     }
+}
+
+#[async_trait]
+impl PreviewWorkerMetricsSource for PreviewService {
+    async fn load_preview_worker_metrics(
+        &self,
+    ) -> Result<PreviewWorkerMetricsOutcome, PreviewWorkerMetricsUnavailable> {
+        let (Some(endpoint), Some(token)) = (
+            self.inner.metrics_endpoint.as_deref(),
+            self.inner.token.as_ref(),
+        ) else {
+            return Ok(PreviewWorkerMetricsOutcome::NotConfigured);
+        };
+        let fetch = fetch_worker_metrics(&self.inner.http, endpoint, token.expose_secret());
+        // Outer monotonic deadline covers DNS/connect plus body streaming; the
+        // reqwest per-request timeout also caps header wait at 2 seconds.
+        tokio::time::timeout(METRICS_REQUEST_TIMEOUT, fetch)
+            .await
+            .map_err(|_| PreviewWorkerMetricsUnavailable)?
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum UpstreamPreviewWorkerMetricsStatus {
+    Ok,
+    WarmingUp,
+}
+
+/// Private forward-compatible mirror of Worker `GET /internal/metrics`.
+///
+/// Intentionally allows unknown fields so future Workers can add optional
+/// metrics without breaking this Server; never re-exported or serialized to Admin.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpstreamPreviewWorkerMetrics {
+    status: UpstreamPreviewWorkerMetricsStatus,
+    worker_version: String,
+    sampled_at: String,
+    process_started_at: String,
+    uptime_seconds: u64,
+    cpu_usage_percent: Option<f32>,
+    logical_cpu_count: usize,
+    memory_rss_bytes: u64,
+    thread_count: Option<u64>,
+    sample_window_ms: Option<u64>,
+    active_jobs: u64,
+    queued_jobs: u64,
+    max_concurrency: u64,
+}
+
+impl UpstreamPreviewWorkerMetrics {
+    fn into_snapshot(
+        self,
+    ) -> Result<PreviewWorkerMetricsSnapshot, PreviewWorkerMetricsUnavailable> {
+        let worker_version = self.worker_version.trim();
+        if worker_version.is_empty()
+            || worker_version.chars().count() > MAX_WORKER_VERSION_LEN
+            || worker_version.chars().any(char::is_control)
+        {
+            return Err(PreviewWorkerMetricsUnavailable);
+        }
+        let sampled_at = OffsetDateTime::parse(&self.sampled_at, &Rfc3339)
+            .map_err(|_| PreviewWorkerMetricsUnavailable)?;
+        let process_started_at = OffsetDateTime::parse(&self.process_started_at, &Rfc3339)
+            .map_err(|_| PreviewWorkerMetricsUnavailable)?;
+        let process = ProcessMetricsSnapshot {
+            sampled_at,
+            process_started_at,
+            cpu_usage_percent: self.cpu_usage_percent,
+            logical_cpu_count: self.logical_cpu_count,
+            memory_rss_bytes: self.memory_rss_bytes,
+            thread_count: self.thread_count,
+            sample_window_ms: self.sample_window_ms,
+        };
+        if !process.is_consistent() {
+            return Err(PreviewWorkerMetricsUnavailable);
+        }
+        let upstream_warming_up =
+            matches!(self.status, UpstreamPreviewWorkerMetricsStatus::WarmingUp);
+        if upstream_warming_up != process.is_warming_up() {
+            return Err(PreviewWorkerMetricsUnavailable);
+        }
+        // Uptime is derived from timestamps on output; cross-check the upstream
+        // field against the Rfc3339 round-trip (allowing 1s truncation slack).
+        if process.uptime_seconds().abs_diff(self.uptime_seconds) > 1 {
+            return Err(PreviewWorkerMetricsUnavailable);
+        }
+        if self.max_concurrency == 0 || self.active_jobs > self.max_concurrency {
+            return Err(PreviewWorkerMetricsUnavailable);
+        }
+        Ok(PreviewWorkerMetricsSnapshot {
+            process,
+            worker_version: worker_version.to_owned(),
+            active_jobs: self.active_jobs,
+            queued_jobs: self.queued_jobs,
+            max_concurrency: self.max_concurrency,
+        })
+    }
+}
+
+async fn fetch_worker_metrics(
+    http: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+) -> Result<PreviewWorkerMetricsOutcome, PreviewWorkerMetricsUnavailable> {
+    let mut response = http
+        .get(endpoint)
+        .bearer_auth(token)
+        .timeout(METRICS_REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|_| PreviewWorkerMetricsUnavailable)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(PreviewWorkerMetricsOutcome::Unsupported);
+    }
+    if status != reqwest::StatusCode::OK {
+        // Never pass upstream 401/403/5xx (or redirect statuses) through to Admin.
+        return Err(PreviewWorkerMetricsUnavailable);
+    }
+    if let Some(length) = response.content_length()
+        && length > MAX_METRICS_RESPONSE_BYTES as u64
+    {
+        return Err(PreviewWorkerMetricsUnavailable);
+    }
+    let mut data = Vec::new();
+    loop {
+        let chunk = response
+            .chunk()
+            .await
+            .map_err(|_| PreviewWorkerMetricsUnavailable)?;
+        let Some(chunk) = chunk else {
+            break;
+        };
+        if data.len().saturating_add(chunk.len()) > MAX_METRICS_RESPONSE_BYTES {
+            return Err(PreviewWorkerMetricsUnavailable);
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let upstream: UpstreamPreviewWorkerMetrics =
+        serde_json::from_slice(&data).map_err(|_| PreviewWorkerMetricsUnavailable)?;
+    let snapshot = upstream.into_snapshot()?;
+    Ok(PreviewWorkerMetricsOutcome::Available(snapshot))
 }
 
 fn lock_registry(registry: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
@@ -786,5 +948,37 @@ mod tests {
         assert!(!format!("{config:?}").contains("super-secret-preview-token"));
         let service = PreviewService::new(config).expect("valid config");
         assert!(service.is_worker_configured());
+    }
+
+    #[test]
+    fn derive_convert_and_metrics_endpoints_from_same_validated_base() {
+        let token = SecretString::from("secret-token".to_owned());
+        let service = PreviewService::new(PreviewConfig::new(
+            Some("http://127.0.0.1:8788/preview/".to_owned()),
+            Some(token.clone()),
+            Duration::from_secs(90),
+            1024,
+            PathBuf::from("/tmp/preview-test"),
+        ))
+        .expect("valid service");
+        assert_eq!(
+            service.inner.endpoint.as_deref(),
+            Some("http://127.0.0.1:8788/preview/convert")
+        );
+        assert_eq!(
+            service.inner.metrics_endpoint.as_deref(),
+            Some("http://127.0.0.1:8788/preview/internal/metrics")
+        );
+
+        let unconfigured = PreviewService::new(PreviewConfig::new(
+            None,
+            Some(token),
+            Duration::from_secs(90),
+            1024,
+            PathBuf::from("/tmp/preview-test"),
+        ))
+        .expect("unconfigured service");
+        assert!(unconfigured.inner.endpoint.is_none());
+        assert!(unconfigured.inner.metrics_endpoint.is_none());
     }
 }

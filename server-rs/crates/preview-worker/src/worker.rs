@@ -1,20 +1,33 @@
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use axum::{
     Router,
     body::Body,
     extract::{DefaultBodyLimit, State},
     http::{
-        HeaderMap, Request, StatusCode,
+        HeaderMap, HeaderValue, Request, StatusCode,
         header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE},
     },
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
+use dsh_connect_process_metrics::{
+    ProcessMetricsReader, ProcessMetricsReading, ProcessMetricsSnapshot,
+};
+use dsh_connect_protocol::{PreviewWorkerMetrics, PreviewWorkerMetricsStatus};
 use futures_util::StreamExt;
 use secrecy::ExposeSecret;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use time::format_description::well_known::Rfc3339;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::Semaphore,
@@ -45,6 +58,9 @@ struct Inner {
     config: WorkerConfig,
     converter: Arc<ConverterFn>,
     slots: Arc<Semaphore>,
+    metrics: ProcessMetricsReader,
+    active_jobs: Arc<AtomicUsize>,
+    queued_jobs: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for Worker {
@@ -58,18 +74,17 @@ impl std::fmt::Debug for Worker {
 
 impl Worker {
     pub fn new(config: WorkerConfig) -> Self {
-        let converter = LibreOfficeConverter::new(config.soffice.clone());
-        Self::with_deadline_converter(
-            config,
-            move |directory, extension, deadline, cancellation| {
-                let converter = converter.clone();
-                async move {
-                    converter
-                        .convert(&directory, &extension, deadline, cancellation)
-                        .await
-                }
-            },
-        )
+        let converter = libreoffice_converter(&config);
+        Self::with_deadline_converter(config, converter)
+    }
+
+    /// Constructs a Worker with an explicit shared process metrics reader.
+    ///
+    /// The caller (`main`) owns the sampler handle and its lifecycle; Worker only
+    /// keeps a cloneable reader and never starts background sampling itself.
+    pub fn with_process_metrics(config: WorkerConfig, metrics: ProcessMetricsReader) -> Self {
+        let converter = libreoffice_converter(&config);
+        Self::with_deadline_converter_and_metrics(config, metrics, converter)
     }
 
     #[cfg(test)]
@@ -91,6 +106,25 @@ impl Worker {
             + 'static,
         Fut: Future<Output = Result<(), ConversionError>> + Send + 'static,
     {
+        Self::with_deadline_converter_and_metrics(
+            config,
+            ProcessMetricsReader::unavailable(),
+            converter,
+        )
+    }
+
+    fn with_deadline_converter_and_metrics<F, Fut>(
+        config: WorkerConfig,
+        metrics: ProcessMetricsReader,
+        converter: F,
+    ) -> Self
+    where
+        F: Fn(PathBuf, String, tokio::time::Instant, CancellationToken) -> Fut
+            + Send
+            + Sync
+            + 'static,
+        Fut: Future<Output = Result<(), ConversionError>> + Send + 'static,
+    {
         let converter = Arc::new(move |directory, extension, deadline, cancellation| {
             Box::pin(converter(directory, extension, deadline, cancellation)) as ConverterFuture
         });
@@ -99,6 +133,9 @@ impl Worker {
                 slots: Arc::new(Semaphore::new(config.concurrency)),
                 config,
                 converter,
+                metrics,
+                active_jobs: Arc::new(AtomicUsize::new(0)),
+                queued_jobs: Arc::new(AtomicUsize::new(0)),
             }),
         }
     }
@@ -107,6 +144,7 @@ impl Worker {
         Router::new()
             .route("/healthz", get(health))
             .route("/convert", post(convert))
+            .route("/internal/metrics", get(internal_metrics))
             .fallback(not_found)
             .method_not_allowed_fallback(method_not_allowed)
             .layer(DefaultBodyLimit::disable())
@@ -116,10 +154,16 @@ impl Worker {
 
     async fn execute(&self, body: Body, extension: &str) -> Result<Vec<u8>, WorkerError> {
         let deadline = tokio::time::Instant::now() + self.inner.config.timeout;
+        let queued = QueuedJobGuard::new(self.inner.queued_jobs.clone());
         let permit = tokio::time::timeout_at(deadline, self.inner.slots.clone().acquire_owned())
             .await
             .map_err(|_| WorkerError::ConversionTimeout)?
             .map_err(|_| WorkerError::ConversionFailedInternal)?;
+
+        // Leave the queue before counting as active so one job is never in both.
+        drop(queued);
+        let active = ActiveJobGuard::new(self.inner.active_jobs.clone());
+
         let directory = tempfile::Builder::new()
             .prefix("dsh-connect-preview-")
             .tempdir()
@@ -143,9 +187,10 @@ impl Worker {
         // At most `concurrency` conversion tasks exist because each task is
         // spawned only after acquiring its slot. If the HTTP future is dropped,
         // cancellation still lets the task kill/reap LibreOffice before releasing
-        // the slot and temporary directory.
+        // the slot, active count, and temporary directory.
         let conversion = tokio::spawn(async move {
             let _permit = permit;
+            let _active = active;
             let _directory = directory;
             match converter(job_directory.clone(), extension, deadline, cancellation).await {
                 Ok(()) => {}
@@ -162,6 +207,118 @@ impl Worker {
             Err(_) => Err(WorkerError::ConversionFailedInternal),
         }
     }
+
+    fn metrics_response(&self) -> Response {
+        let ProcessMetricsReading::Available(snapshot) = self.inner.metrics.current_metrics()
+        else {
+            return metrics_unavailable_response();
+        };
+        let Some(dto) = build_metrics_dto(
+            &snapshot,
+            self.inner.active_jobs.load(Ordering::Relaxed),
+            self.inner.queued_jobs.load(Ordering::Relaxed),
+            self.inner.config.concurrency,
+        ) else {
+            return metrics_unavailable_response();
+        };
+        // Serialize the DTO directly (not via serde_json::Value) so f32 CPU values
+        // keep their compact shortest representation.
+        let mut response = (StatusCode::OK, axum::Json(dto)).into_response();
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response.headers_mut().insert(
+            "X-Content-Type-Options",
+            HeaderValue::from_static("nosniff"),
+        );
+        response
+    }
+}
+
+fn libreoffice_converter(
+    config: &WorkerConfig,
+) -> impl Fn(PathBuf, String, tokio::time::Instant, CancellationToken) -> ConverterFuture
++ Send
++ Sync
++ 'static {
+    let converter = LibreOfficeConverter::new(config.soffice.clone());
+    move |directory, extension, deadline, cancellation| {
+        let converter = converter.clone();
+        Box::pin(async move {
+            converter
+                .convert(&directory, &extension, deadline, cancellation)
+                .await
+        })
+    }
+}
+
+struct QueuedJobGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl QueuedJobGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self { counter }
+    }
+}
+
+impl Drop for QueuedJobGuard {
+    fn drop(&mut self) {
+        let previous = self.counter.fetch_sub(1, Ordering::Relaxed);
+        debug_assert!(previous >= 1, "queued job counter underflow");
+    }
+}
+
+struct ActiveJobGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl ActiveJobGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self { counter }
+    }
+}
+
+impl Drop for ActiveJobGuard {
+    fn drop(&mut self) {
+        let previous = self.counter.fetch_sub(1, Ordering::Relaxed);
+        debug_assert!(previous >= 1, "active job counter underflow");
+    }
+}
+
+fn build_metrics_dto(
+    snapshot: &ProcessMetricsSnapshot,
+    active_jobs: usize,
+    queued_jobs: usize,
+    max_concurrency: usize,
+) -> Option<PreviewWorkerMetrics> {
+    if !snapshot.is_consistent() || max_concurrency == 0 || active_jobs > max_concurrency {
+        return None;
+    }
+    let sampled_at = snapshot.sampled_at.format(&Rfc3339).ok()?;
+    let process_started_at = snapshot.process_started_at.format(&Rfc3339).ok()?;
+    let status = if snapshot.is_warming_up() {
+        PreviewWorkerMetricsStatus::WarmingUp
+    } else {
+        PreviewWorkerMetricsStatus::Ok
+    };
+    Some(PreviewWorkerMetrics {
+        status,
+        worker_version: env!("CARGO_PKG_VERSION").to_owned(),
+        sampled_at,
+        process_started_at,
+        uptime_seconds: snapshot.uptime_seconds(),
+        cpu_usage_percent: snapshot.cpu_usage_percent,
+        logical_cpu_count: snapshot.logical_cpu_count,
+        memory_rss_bytes: snapshot.memory_rss_bytes,
+        thread_count: snapshot.thread_count,
+        sample_window_ms: snapshot.sample_window_ms,
+        active_jobs: u64::try_from(active_jobs).ok()?,
+        queued_jobs: u64::try_from(queued_jobs).ok()?,
+        max_concurrency: u64::try_from(max_concurrency).ok()?,
+    })
 }
 
 struct CancelRequestOnDrop(CancellationToken);
@@ -186,16 +343,22 @@ async fn not_found() -> Response {
 }
 
 async fn method_not_allowed(request: Request<Body>) -> Response {
-    let allow = if request.uri().path() == "/healthz" {
-        "GET, HEAD"
-    } else {
-        "POST"
+    let path = request.uri().path();
+    let allow = match path {
+        "/healthz" | "/internal/metrics" => "GET, HEAD",
+        _ => "POST",
     };
-    plain_http_error(
+    let mut response = plain_http_error(
         StatusCode::METHOD_NOT_ALLOWED,
         "Method Not Allowed\n",
         Some(allow),
-    )
+    );
+    if path == "/internal/metrics" {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
 }
 
 fn plain_http_error(
@@ -385,6 +548,18 @@ fn worker_error(status: StatusCode, code: &str) -> Response {
         .header("X-Content-Type-Options", "nosniff")
         .body(Body::from(body_with_newline))
         .expect("static worker error response")
+}
+
+fn metrics_unavailable_response() -> Response {
+    worker_error(StatusCode::SERVICE_UNAVAILABLE, "metrics_unavailable")
+}
+
+async fn internal_metrics(State(worker): State<Worker>, headers: HeaderMap) -> Response {
+    // Authenticate before touching the metrics reader, mirroring `/convert`.
+    if !authorized(&headers, worker.inner.config.token.expose_secret()) {
+        return worker_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    worker.metrics_response()
 }
 
 #[cfg(test)]
@@ -825,5 +1000,844 @@ mod tests {
                 .expect("validation response");
             assert_eq!(response.status(), expected_status, "mode {mode}");
         }
+    }
+
+    use dsh_connect_process_metrics::spawn_process_metrics_sampler;
+    use time::OffsetDateTime;
+
+    fn metrics_request(method: &str, token: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri("/internal/metrics");
+        if let Some(token) = token {
+            builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        builder.body(Body::empty()).expect("metrics request")
+    }
+
+    async fn metrics_response(worker: &Worker) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let response = worker
+            .router()
+            .oneshot(metrics_request("GET", Some("shared-secret")))
+            .await
+            .expect("metrics response");
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response_bytes(response).await;
+        (status, headers, bytes)
+    }
+
+    async fn metrics_json(worker: &Worker) -> (StatusCode, HeaderMap, serde_json::Value) {
+        let (status, headers, bytes) = metrics_response(worker).await;
+        let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, headers, value)
+    }
+
+    async fn wait_for_counter(counter: &AtomicUsize, expected: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while counter.load(Ordering::Relaxed) != expected {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "counter did not reach {expected} before timeout (now {})",
+                counter.load(Ordering::Relaxed)
+            )
+        });
+    }
+
+    async fn wait_for_available_reader(reader: &ProcessMetricsReader) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !matches!(
+                reader.current_metrics(),
+                ProcessMetricsReading::Available(_)
+            ) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("process metrics reader became available");
+    }
+
+    fn metrics_worker_with<F, Fut>(
+        config: WorkerConfig,
+        reader: ProcessMetricsReader,
+        converter: F,
+    ) -> Worker
+    where
+        F: Fn(PathBuf, String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), ConversionError>> + Send + 'static,
+    {
+        Worker::with_deadline_converter_and_metrics(config, reader, move |dir, ext, _, _| {
+            converter(dir, ext)
+        })
+    }
+
+    fn assert_no_store(response_headers: &HeaderMap) {
+        assert_eq!(
+            response_headers
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("no-store")
+        );
+    }
+
+    #[tokio::test]
+    async fn internal_metrics_authenticates_before_reading_unavailable_reader() {
+        let worker = Worker::with_process_metrics(
+            config(1024, Duration::from_secs(1), 2),
+            ProcessMetricsReader::unavailable(),
+        );
+        for token in [
+            None,
+            Some("wrong-secret"),
+            Some("shared-secret extra"),
+            Some(""),
+        ] {
+            let response = worker
+                .router()
+                .oneshot(metrics_request("GET", token))
+                .await
+                .expect("unauthorized metrics response");
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_no_store(response.headers());
+            let body = response_bytes(response).await;
+            assert_eq!(body, b"{\"error\":{\"code\":\"unauthorized\"}}\n");
+            let text = String::from_utf8_lossy(&body);
+            assert!(!text.contains("wrong-secret"));
+            assert!(!text.contains("shared-secret"));
+        }
+
+        let (status, headers, body) = metrics_response(&worker).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&headers);
+        assert_eq!(
+            body, b"{\"error\":{\"code\":\"metrics_unavailable\"}}\n",
+            "503 must use a fixed generic body"
+        );
+        let body_text = String::from_utf8_lossy(&body);
+        assert!(!body_text.contains("shared-secret"));
+        assert!(!body_text.contains("soffice"));
+
+        // Compatibility constructor defaults to an unavailable reader and never
+        // spawns sampling on its own; auth still runs first.
+        let compat = Worker::new(config(1024, Duration::from_secs(1), 2));
+        let (status, headers, _) = metrics_json(&compat).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&headers);
+        let unauth = compat
+            .router()
+            .oneshot(metrics_request("GET", None))
+            .await
+            .expect("compat unauthorized");
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_no_store(unauth.headers());
+
+        assert_eq!(worker.inner.active_jobs.load(Ordering::Relaxed), 0);
+        assert_eq!(worker.inner.queued_jobs.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn internal_metrics_405_allow_and_other_routes_unchanged() {
+        let worker = Worker::new(config(1024, Duration::from_secs(1), 2));
+        for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+            for token in [None, Some("shared-secret")] {
+                let response = worker
+                    .router()
+                    .oneshot(metrics_request(method, token))
+                    .await
+                    .expect("method not allowed response");
+                assert_eq!(
+                    response.status(),
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "{method}"
+                );
+                assert_eq!(
+                    response
+                        .headers()
+                        .get("allow")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("GET, HEAD"),
+                    "{method}"
+                );
+                assert_no_store(response.headers());
+                assert_eq!(response_bytes(response).await, b"Method Not Allowed\n");
+            }
+        }
+
+        let health_post = worker
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/healthz")
+                    .body(Body::empty())
+                    .expect("health post"),
+            )
+            .await
+            .expect("health post response");
+        assert_eq!(health_post.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(health_post.headers().get("allow").unwrap(), "GET, HEAD");
+        assert!(health_post.headers().get(CACHE_CONTROL).is_none());
+
+        let convert_get = worker
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/convert")
+                    .body(Body::empty())
+                    .expect("convert get"),
+            )
+            .await
+            .expect("convert get response");
+        assert_eq!(convert_get.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(convert_get.headers().get("allow").unwrap(), "POST");
+        assert!(convert_get.headers().get(CACHE_CONTROL).is_none());
+
+        let trailing = worker
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/internal/metrics/")
+                    .body(Body::empty())
+                    .expect("trailing request"),
+            )
+            .await
+            .expect("trailing response");
+        assert_eq!(trailing.status(), StatusCode::NOT_FOUND);
+        assert!(trailing.headers().get("allow").is_none());
+    }
+
+    #[tokio::test]
+    async fn internal_metrics_real_sampler_warming_up_and_stops_on_shutdown_or_parent_cancel() {
+        let parent = CancellationToken::new();
+        let handle = spawn_process_metrics_sampler(parent.clone());
+        let reader = handle.reader();
+        wait_for_available_reader(&reader).await;
+        let worker =
+            Worker::with_process_metrics(config(1024, Duration::from_secs(1), 3), handle.reader());
+
+        let response = worker
+            .router()
+            .oneshot(metrics_request("GET", Some("shared-secret")))
+            .await
+            .expect("metrics response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_no_store(response.headers());
+        assert_eq!(
+            response.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        let bytes = response_bytes(response).await;
+        let body_text = String::from_utf8(bytes.clone()).expect("utf8 metrics json");
+        assert!(!body_text.contains("shared-secret"));
+        assert!(!body_text.contains("source."));
+        assert!(!body_text.contains("soffice"));
+
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("valid metrics json");
+        let object = value.as_object().expect("object");
+        assert_eq!(object.len(), 13, "unexpected keys: {object:?}");
+        for key in [
+            "status",
+            "workerVersion",
+            "sampledAt",
+            "processStartedAt",
+            "uptimeSeconds",
+            "cpuUsagePercent",
+            "logicalCpuCount",
+            "memoryRssBytes",
+            "threadCount",
+            "sampleWindowMs",
+            "activeJobs",
+            "queuedJobs",
+            "maxConcurrency",
+        ] {
+            assert!(object.contains_key(key), "missing field {key}");
+        }
+        assert_eq!(value["status"], "warming_up");
+        assert_eq!(value["cpuUsagePercent"], serde_json::Value::Null);
+        assert_eq!(value["sampleWindowMs"], serde_json::Value::Null);
+        assert_eq!(value["workerVersion"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(value["maxConcurrency"], 3);
+        assert_eq!(value["activeJobs"], 0);
+        assert_eq!(value["queuedJobs"], 0);
+        assert!(
+            value["logicalCpuCount"]
+                .as_u64()
+                .is_some_and(|count| count >= 1)
+        );
+        assert!(value["memoryRssBytes"].as_u64().is_some_and(|rss| rss > 0));
+
+        let dto: PreviewWorkerMetrics = serde_json::from_slice(&bytes).expect("deserializable DTO");
+        assert_eq!(dto.status, PreviewWorkerMetricsStatus::WarmingUp);
+        assert!(OffsetDateTime::parse(&dto.sampled_at, &Rfc3339).is_ok());
+        assert!(OffsetDateTime::parse(&dto.process_started_at, &Rfc3339).is_ok());
+
+        let head = worker
+            .router()
+            .oneshot(metrics_request("HEAD", Some("shared-secret")))
+            .await
+            .expect("head metrics response");
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers().get(CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
+        assert_no_store(head.headers());
+        assert!(response_bytes(head).await.is_empty());
+
+        // Sampler shutdown makes subsequent reads unavailable within budget.
+        handle.shutdown().await;
+        assert!(
+            !parent.is_cancelled(),
+            "handle shutdown must not cancel parent"
+        );
+        let (status, headers, _) = metrics_json(&worker).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&headers);
+
+        // Parent cancellation (main shutdown token) also stops the sampler.
+        let parent2 = CancellationToken::new();
+        let handle2 = spawn_process_metrics_sampler(parent2.clone());
+        let worker2 =
+            Worker::with_process_metrics(config(1024, Duration::from_secs(1), 2), handle2.reader());
+        wait_for_available_reader(&handle2.reader()).await;
+        parent2.cancel();
+        handle2.shutdown().await;
+        let (status, _, _) = metrics_json(&worker2).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn build_metrics_dto_maps_ok_and_warming_up_and_rejects_inconsistent_values() {
+        let started = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("started");
+        let base = ProcessMetricsSnapshot {
+            sampled_at: started + time::Duration::seconds(42),
+            process_started_at: started,
+            cpu_usage_percent: Some(12.5),
+            logical_cpu_count: 8,
+            memory_rss_bytes: 90_000_000,
+            thread_count: Some(16),
+            sample_window_ms: Some(5002),
+        };
+
+        // active == max is valid, and queued may exceed max.
+        let ok = build_metrics_dto(&base, 2, 7, 2).expect("valid ok dto");
+        assert_eq!(ok.status, PreviewWorkerMetricsStatus::Ok);
+        assert_eq!(ok.uptime_seconds, 42);
+        assert_eq!(ok.active_jobs, 2);
+        assert_eq!(ok.queued_jobs, 7);
+        assert_eq!(ok.max_concurrency, 2);
+        assert_eq!(ok.worker_version, env!("CARGO_PKG_VERSION"));
+        let compact = serde_json::to_string(&ok).expect("serialize ok");
+        assert!(compact.contains("\"cpuUsagePercent\":12.5"), "{compact}");
+        assert!(compact.contains("\"status\":\"ok\""), "{compact}");
+
+        let mut threadless = base.clone();
+        threadless.thread_count = None;
+        let threadless_dto = build_metrics_dto(&threadless, 0, 0, 2).expect("thread null ok");
+        assert_eq!(threadless_dto.status, PreviewWorkerMetricsStatus::Ok);
+        assert_eq!(threadless_dto.thread_count, None);
+
+        let warming = ProcessMetricsSnapshot {
+            cpu_usage_percent: None,
+            sample_window_ms: None,
+            ..base.clone()
+        };
+        let warming_dto = build_metrics_dto(&warming, 0, 0, 2).expect("warming dto");
+        assert_eq!(warming_dto.status, PreviewWorkerMetricsStatus::WarmingUp);
+        let warming_json: serde_json::Value =
+            serde_json::to_value(&warming_dto).expect("warming value");
+        assert_eq!(warming_json["cpuUsagePercent"], serde_json::Value::Null);
+        assert_eq!(warming_json["sampleWindowMs"], serde_json::Value::Null);
+
+        assert!(build_metrics_dto(&base, 3, 0, 2).is_none(), "active > max");
+        assert!(build_metrics_dto(&base, 0, 0, 0).is_none(), "zero max");
+        for bad_percent in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01, 100.01] {
+            let bad = ProcessMetricsSnapshot {
+                cpu_usage_percent: Some(bad_percent),
+                ..base.clone()
+            };
+            assert!(build_metrics_dto(&bad, 0, 0, 2).is_none(), "{bad_percent}");
+        }
+        for (percent, window) in [(None, Some(100)), (Some(10.0), None), (Some(10.0), Some(0))] {
+            let bad = ProcessMetricsSnapshot {
+                cpu_usage_percent: percent,
+                sample_window_ms: window,
+                ..base.clone()
+            };
+            assert!(build_metrics_dto(&bad, 0, 0, 2).is_none());
+        }
+        let zero_cpus = ProcessMetricsSnapshot {
+            logical_cpu_count: 0,
+            ..base.clone()
+        };
+        assert!(build_metrics_dto(&zero_cpus, 0, 0, 2).is_none());
+
+        // RFC3339 cannot format negative years; fail closed, never panic.
+        let negative_year =
+            OffsetDateTime::from_unix_timestamp(-100_000_000_000).expect("negative year");
+        let bad_sampled = ProcessMetricsSnapshot {
+            sampled_at: negative_year,
+            ..base.clone()
+        };
+        assert!(build_metrics_dto(&bad_sampled, 0, 0, 2).is_none());
+        let bad_started = ProcessMetricsSnapshot {
+            process_started_at: negative_year,
+            ..base.clone()
+        };
+        assert!(build_metrics_dto(&bad_started, 0, 0, 2).is_none());
+    }
+
+    #[tokio::test]
+    async fn internal_metrics_rejects_active_above_max_via_router() {
+        let parent = CancellationToken::new();
+        let handle = spawn_process_metrics_sampler(parent);
+        let reader = handle.reader();
+        wait_for_available_reader(&reader).await;
+        let worker =
+            Worker::with_process_metrics(config(1024, Duration::from_secs(1), 2), handle.reader());
+        worker.inner.active_jobs.store(3, Ordering::Relaxed);
+        let (status, headers, bytes) = metrics_response(&worker).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_no_store(&headers);
+        assert!(!String::from_utf8_lossy(&bytes).contains("12.5"));
+        worker.inner.active_jobs.store(0, Ordering::Relaxed);
+        let (status, _, _) = metrics_json(&worker).await;
+        assert_eq!(status, StatusCode::OK);
+        handle.shutdown().await;
+    }
+
+    #[test]
+    fn job_guards_increment_once_and_decrement_on_drop_only() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let first = QueuedJobGuard::new(counter.clone());
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        {
+            let second = QueuedJobGuard::new(counter.clone());
+            assert_eq!(counter.load(Ordering::Relaxed), 2);
+            drop(first);
+            assert_eq!(counter.load(Ordering::Relaxed), 1);
+            drop(second);
+            assert_eq!(counter.load(Ordering::Relaxed), 0);
+        }
+
+        let active = Arc::new(AtomicUsize::new(0));
+        {
+            let _guard = ActiveJobGuard::new(active.clone());
+            assert_eq!(active.load(Ordering::Relaxed), 1);
+        }
+        assert_eq!(active.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn metrics_expose_queue_wait_and_slot_handoff_and_never_block_on_slots() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, mut started_rx) = mpsc::channel(4);
+        let (release_tx, release_rx) = watch::channel(false);
+        let handle = spawn_process_metrics_sampler(CancellationToken::new());
+        let reader = handle.reader();
+        wait_for_available_reader(&reader).await;
+        let worker = metrics_worker_with(
+            config(1024, Duration::from_secs(5), 1),
+            reader,
+            move |directory, _| {
+                let id = calls.fetch_add(1, Ordering::SeqCst);
+                let started_tx = started_tx.clone();
+                let mut release = release_rx.clone();
+                async move {
+                    started_tx.send(id).await.expect("started signal");
+                    if id == 0 {
+                        release.wait_for(|value| *value).await.expect("release");
+                    }
+                    tokio::fs::write(directory.join("source.pdf"), b"%PDF-handoff")
+                        .await
+                        .expect("write pdf");
+                    Ok(())
+                }
+            },
+        );
+        let active_counter = worker.inner.active_jobs.clone();
+        let queued_counter = worker.inner.queued_jobs.clone();
+        let serve = |worker: Worker| {
+            tokio::spawn(async move {
+                worker
+                    .router()
+                    .oneshot(request(b"source", Some("shared-secret"), "docx"))
+                    .await
+                    .expect("conversion response")
+            })
+        };
+
+        let first = serve(worker.clone());
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), started_rx.recv())
+                .await
+                .expect("first started timeout")
+                .expect("first started"),
+            0
+        );
+        assert_eq!(active_counter.load(Ordering::Relaxed), 1);
+        assert_eq!(queued_counter.load(Ordering::Relaxed), 0);
+        let (status, headers, json) = metrics_json(&worker).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_no_store(&headers);
+        assert_eq!(json["activeJobs"], 1);
+        assert_eq!(json["queuedJobs"], 0);
+        assert_eq!(json["maxConcurrency"], 1);
+
+        let second = serve(worker.clone());
+        wait_for_counter(&queued_counter, 1).await;
+        assert_eq!(active_counter.load(Ordering::Relaxed), 1);
+
+        // Metrics and health must respond without waiting for conversion slots.
+        tokio::time::timeout(Duration::from_millis(300), async {
+            let (_, _, json) = metrics_json(&worker).await;
+            assert_eq!(json["activeJobs"], 1);
+            assert_eq!(json["queuedJobs"], 1);
+            assert_eq!(json["maxConcurrency"], 1);
+            let health = worker
+                .router()
+                .oneshot(
+                    Request::builder()
+                        .uri("/healthz")
+                        .body(Body::empty())
+                        .expect("health request"),
+                )
+                .await
+                .expect("health response");
+            assert_eq!(health.status(), StatusCode::OK);
+        })
+        .await
+        .expect("metrics must not wait on conversion slots");
+
+        release_tx.send(true).expect("release first conversion");
+        for task in [first, second] {
+            let response = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .expect("conversion completion")
+                .expect("conversion task");
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        wait_for_counter(&active_counter, 0).await;
+        assert_eq!(queued_counter.load(Ordering::Relaxed), 0);
+        let (_, _, json) = metrics_json(&worker).await;
+        assert_eq!(json["activeJobs"], 0);
+        assert_eq!(json["queuedJobs"], 0);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn metrics_cover_upload_in_progress_and_disconnect_during_upload_releases_slot() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handle = spawn_process_metrics_sampler(CancellationToken::new());
+        let reader = handle.reader();
+        wait_for_available_reader(&reader).await;
+        let worker = metrics_worker_with(config(1024, Duration::from_secs(5), 1), reader, {
+            let calls = calls.clone();
+            move |directory, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    tokio::fs::write(directory.join("source.pdf"), b"%PDF-upload")
+                        .await
+                        .expect("write pdf");
+                    Ok(())
+                }
+            }
+        });
+        let active_counter = worker.inner.active_jobs.clone();
+        let queued_counter = worker.inner.queued_jobs.clone();
+
+        let first_chunk = futures_util::stream::once(async {
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"part"))
+        });
+        let pending = futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+        let mut slow_upload = request(b"", Some("shared-secret"), "docx");
+        *slow_upload.body_mut() = Body::from_stream(first_chunk.chain(pending));
+        let upload_task = tokio::spawn(worker.clone().router().oneshot(slow_upload));
+
+        wait_for_counter(&active_counter, 1).await;
+        assert_eq!(queued_counter.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "converter must not start before upload completes"
+        );
+        let (_, _, json) = metrics_json(&worker).await;
+        assert_eq!(json["activeJobs"], 1, "uploading job holds an active slot");
+        assert_eq!(json["queuedJobs"], 0);
+
+        let next = tokio::spawn(worker.clone().router().oneshot(request(
+            b"next",
+            Some("shared-secret"),
+            "docx",
+        )));
+        wait_for_counter(&queued_counter, 1).await;
+        assert_eq!(active_counter.load(Ordering::Relaxed), 1);
+
+        // Disconnect during upload drops write_input in-place (not detached).
+        upload_task.abort();
+        let _ = upload_task.await;
+
+        let next_response = tokio::time::timeout(Duration::from_secs(2), next)
+            .await
+            .expect("next request must proceed once upload slot released")
+            .expect("next task")
+            .expect("next response");
+        assert_eq!(next_response.status(), StatusCode::OK);
+        wait_for_counter(&active_counter, 0).await;
+        assert_eq!(queued_counter.load(Ordering::Relaxed), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn queued_count_recovers_on_disconnect_and_timeout_and_invalid_requests_not_counted() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker = Worker::with_converter(config(1024, Duration::from_millis(80), 1), {
+            let calls = calls.clone();
+            move |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok(()) }
+            }
+        });
+        let active_counter = worker.inner.active_jobs.clone();
+        let queued_counter = worker.inner.queued_jobs.clone();
+
+        // 1. Disconnect while queued drops QueuedJobGuard immediately.
+        let held = worker
+            .inner
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("hold only slot");
+        let queued_task = tokio::spawn(worker.clone().router().oneshot(request(
+            b"source",
+            Some("shared-secret"),
+            "docx",
+        )));
+        wait_for_counter(&queued_counter, 1).await;
+        assert_eq!(active_counter.load(Ordering::Relaxed), 0);
+        queued_task.abort();
+        let _ = queued_task.await;
+        wait_for_counter(&queued_counter, 0).await;
+
+        // 2. Requests failing pre-execute validation never touch queued/active.
+        for invalid in [
+            request(b"source", None, "docx"),
+            request(b"source", Some("wrong"), "docx"),
+            request(b"source", Some("shared-secret"), "exe"),
+        ] {
+            let response = worker
+                .router()
+                .oneshot(invalid)
+                .await
+                .expect("invalid response");
+            assert!(response.status().is_client_error());
+        }
+        let mut too_large_header = request(b"source", Some("shared-secret"), "docx");
+        too_large_header
+            .headers_mut()
+            .insert(CONTENT_LENGTH, "999999".parse().expect("content length"));
+        let response = worker
+            .router()
+            .oneshot(too_large_header)
+            .await
+            .expect("oversized content-length response");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(queued_counter.load(Ordering::Relaxed), 0);
+        assert_eq!(active_counter.load(Ordering::Relaxed), 0);
+
+        // 3. Queue wait timeout maps to 504 and releases queued count.
+        let timing_out = tokio::spawn(worker.clone().router().oneshot(request(
+            b"source",
+            Some("shared-secret"),
+            "docx",
+        )));
+        wait_for_counter(&queued_counter, 1).await;
+        let timeout_response = tokio::time::timeout(Duration::from_secs(1), timing_out)
+            .await
+            .expect("queue timeout")
+            .expect("timing out task")
+            .expect("timing out response");
+        assert_eq!(timeout_response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(queued_counter.load(Ordering::Relaxed), 0);
+        assert_eq!(active_counter.load(Ordering::Relaxed), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn upload_timeout_recovers_active_count_immediately() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let worker = Worker::with_converter(config(1024, Duration::from_millis(40), 1), {
+            let calls = calls.clone();
+            move |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async { Ok(()) }
+            }
+        });
+        let pending = futures_util::stream::pending::<Result<axum::body::Bytes, std::io::Error>>();
+        let mut streamed = request(b"", Some("shared-secret"), "docx");
+        *streamed.body_mut() = Body::from_stream(pending);
+        let response = worker
+            .router()
+            .oneshot(streamed)
+            .await
+            .expect("upload timeout response");
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(worker.inner.active_jobs.load(Ordering::Relaxed), 0);
+        assert_eq!(worker.inner.queued_jobs.load(Ordering::Relaxed), 0);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn active_count_stays_held_after_http_disconnect_until_background_cleanup_finishes() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, mut started_rx) = mpsc::channel(1);
+        let (cleaned_tx, mut cleaned_rx) = mpsc::channel(1);
+        let handle = spawn_process_metrics_sampler(CancellationToken::new());
+        let reader = handle.reader();
+        wait_for_available_reader(&reader).await;
+        let worker = Worker::with_deadline_converter_and_metrics(
+            config(1024, Duration::from_secs(5), 1),
+            reader,
+            move |directory, _, _, cancellation| {
+                let id = calls.fetch_add(1, Ordering::SeqCst);
+                let started_tx = started_tx.clone();
+                let cleaned_tx = cleaned_tx.clone();
+                async move {
+                    if id == 0 {
+                        started_tx.send(()).await.expect("started signal");
+                        cancellation.cancelled().await;
+                        // Simulate LibreOffice process-group kill/reap time.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        cleaned_tx.send(()).await.expect("cleaned signal");
+                        return Err(ConversionError::Failed);
+                    }
+                    tokio::fs::write(directory.join("source.pdf"), b"%PDF-next")
+                        .await
+                        .expect("next output");
+                    Ok(())
+                }
+            },
+        );
+        let active_counter = worker.inner.active_jobs.clone();
+        let queued_counter = worker.inner.queued_jobs.clone();
+        let first = tokio::spawn(worker.clone().router().oneshot(request(
+            b"source",
+            Some("shared-secret"),
+            "docx",
+        )));
+        tokio::time::timeout(Duration::from_secs(1), started_rx.recv())
+            .await
+            .expect("started timeout")
+            .expect("started signal");
+        assert_eq!(active_counter.load(Ordering::Relaxed), 1);
+        assert_eq!(queued_counter.load(Ordering::Relaxed), 0);
+
+        first.abort();
+        assert!(
+            first
+                .await
+                .expect_err("first HTTP task must be aborted")
+                .is_cancelled()
+        );
+        // HTTP waiter is gone, but the detached background task is still cleaning up.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            active_counter.load(Ordering::Relaxed),
+            1,
+            "activeJobs must follow the background task, not the HTTP waiter"
+        );
+        let (_, _, json) = metrics_json(&worker).await;
+        assert_eq!(json["activeJobs"], 1);
+        assert_eq!(json["queuedJobs"], 0);
+
+        tokio::time::timeout(Duration::from_secs(2), cleaned_rx.recv())
+            .await
+            .expect("cleanup timeout")
+            .expect("cleanup signal");
+        wait_for_counter(&active_counter, 0).await;
+        let (_, _, json) = metrics_json(&worker).await;
+        assert_eq!(json["activeJobs"], 0);
+        assert_eq!(json["queuedJobs"], 0);
+
+        let next = worker
+            .router()
+            .oneshot(request(b"source", Some("shared-secret"), "docx"))
+            .await
+            .expect("next response");
+        assert_eq!(next.status(), StatusCode::OK);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn active_and_queued_recover_after_panic_failure_timeout_and_invalid_pdf() {
+        let handle = spawn_process_metrics_sampler(CancellationToken::new());
+        let reader = handle.reader();
+        wait_for_available_reader(&reader).await;
+        let worker = metrics_worker_with(
+            config(64, Duration::from_millis(300), 2),
+            reader,
+            move |directory, extension| async move {
+                let input = tokio::fs::read(directory.join(format!("source.{extension}")))
+                    .await
+                    .expect("read input");
+                match input.as_slice() {
+                    b"panic" => panic!("simulated conversion task panic"),
+                    b"fail" => Err(ConversionError::Failed),
+                    b"badpdf" => {
+                        tokio::fs::write(directory.join("source.pdf"), b"not-a-pdf")
+                            .await
+                            .expect("write bad pdf");
+                        Ok(())
+                    }
+                    _ => {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        Err(ConversionError::Timeout)
+                    }
+                }
+            },
+        );
+        let router = worker.router();
+        let tasks: Vec<_> = [
+            (&b"panic"[..], StatusCode::INTERNAL_SERVER_ERROR),
+            (&b"fail"[..], StatusCode::UNPROCESSABLE_ENTITY),
+            (&b"badpdf"[..], StatusCode::UNPROCESSABLE_ENTITY),
+            (&b"sleep"[..], StatusCode::GATEWAY_TIMEOUT),
+        ]
+        .into_iter()
+        .map(|(body, expected)| {
+            let router = router.clone();
+            tokio::spawn(async move {
+                let response = router
+                    .oneshot(request(body, Some("shared-secret"), "docx"))
+                    .await
+                    .expect("response");
+                (response.status(), expected)
+            })
+        })
+        .collect();
+        for task in tasks {
+            let (actual, expected) = task.await.expect("request task join");
+            assert_eq!(actual, expected);
+        }
+
+        assert_eq!(worker.inner.active_jobs.load(Ordering::Relaxed), 0);
+        assert_eq!(worker.inner.queued_jobs.load(Ordering::Relaxed), 0);
+        // Worker process sampler itself is unaffected by conversion task panics.
+        let (status, _, json) = metrics_json(&worker).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["activeJobs"], 0);
+        assert_eq!(json["queuedJobs"], 0);
+        handle.shutdown().await;
     }
 }

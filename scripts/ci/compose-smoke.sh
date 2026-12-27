@@ -202,6 +202,37 @@ if not isinstance(users, list) or not any(u.get("email") == sys.argv[2] for u in
 PY
 }
 
+assert_worker_metrics_json() {
+  python3 - "$1" <<'PY'
+import json
+import sys
+
+data = json.loads(sys.argv[1])
+expected = {
+    "status", "workerVersion", "sampledAt", "processStartedAt", "uptimeSeconds",
+    "cpuUsagePercent", "logicalCpuCount", "memoryRssBytes", "threadCount",
+    "sampleWindowMs", "activeJobs", "queuedJobs", "maxConcurrency",
+}
+if set(data) != expected:
+    raise SystemExit(f"unexpected Worker metrics fields: {sorted(data)}")
+if data["status"] not in ("ok", "warming_up"):
+    raise SystemExit(f"unexpected Worker metrics status: {data['status']}")
+if not data["workerVersion"] or data["maxConcurrency"] < 1:
+    raise SystemExit("invalid Worker version or concurrency")
+if data["logicalCpuCount"] < 1 or data["memoryRssBytes"] < 1:
+    raise SystemExit("invalid Worker CPU count or RSS")
+if data["activeJobs"] != 0 or data["queuedJobs"] != 0:
+    raise SystemExit("idle Compose smoke must not report active/queued jobs")
+if data["activeJobs"] > data["maxConcurrency"]:
+    raise SystemExit("activeJobs exceeds maxConcurrency")
+if data["status"] == "warming_up":
+    if data["cpuUsagePercent"] is not None or data["sampleWindowMs"] is not None:
+        raise SystemExit("warming_up must keep CPU and sample window null")
+elif not isinstance(data["cpuUsagePercent"], (int, float)) or not 0 <= data["cpuUsagePercent"] <= 100:
+    raise SystemExit("invalid Worker CPU usage")
+PY
+}
+
 # Probes Worker /convert from inside the server-rs container over preview-internal.
 # busybox wget sends application/x-www-form-urlencoded for --post-data. For a
 # valid Office extension ("doc") the Worker's handler order is:
@@ -234,6 +265,42 @@ probe_worker_convert_status() {
       ;;
     *)
       fail "unknown worker probe mode: $mode"
+      ;;
+  esac
+  python3 - "$out" "$err" <<'PY'
+import pathlib
+import re
+import sys
+
+text = "\n".join(pathlib.Path(p).read_text(errors="replace") for p in sys.argv[1:])
+codes = re.findall(r"HTTP/[0-9.]+\s+(\d{3})", text)
+print(codes[-1] if codes else "000")
+PY
+}
+
+probe_worker_metrics_status() {
+  local mode="$1"
+  local out="$WORK/worker-metrics-probe.out" err="$WORK/worker-metrics-probe.err"
+  : >"$out"
+  : >"$err"
+  case "$mode" in
+    none)
+      compose exec -T server-rs sh -c \
+        'exec wget -S -T 20 -O /dev/null http://preview-worker:8788/internal/metrics' \
+        >"$out" 2>"$err" || true
+      ;;
+    wrong)
+      compose exec -T -e "WORKER_TOKEN=${PREVIEW_TOKEN}-wrong" server-rs sh -c \
+        'exec wget -S -T 20 -O /dev/null --header="Authorization: Bearer ${WORKER_TOKEN}" http://preview-worker:8788/internal/metrics' \
+        >"$out" 2>"$err" || true
+      ;;
+    token)
+      compose exec -T -e "WORKER_TOKEN=$PREVIEW_TOKEN" server-rs sh -c \
+        'exec wget -S -T 20 -O /dev/null --header="Authorization: Bearer ${WORKER_TOKEN}" http://preview-worker:8788/internal/metrics' \
+        >"$out" 2>"$err" || true
+      ;;
+    *)
+      fail "unknown Worker metrics probe mode: $mode"
       ;;
   esac
   python3 - "$out" "$err" <<'PY'
@@ -598,6 +665,28 @@ probe_code="$(probe_worker_convert_status token)"
 [[ "$probe_code" == "415" ]] || fail "Worker /convert with matching token expected 415 past auth, got $probe_code"
 log "PASS Worker /convert auth parity differential (no/wrong token -> 401, matching token -> 415 past auth)"
 
+probe_code="$(probe_worker_metrics_status none)"
+[[ "$probe_code" == "401" ]] || fail "Worker /internal/metrics without token expected 401, got $probe_code"
+probe_code="$(probe_worker_metrics_status wrong)"
+[[ "$probe_code" == "401" ]] || fail "Worker /internal/metrics with wrong token expected 401, got $probe_code"
+probe_code="$(probe_worker_metrics_status token)"
+[[ "$probe_code" == "200" ]] || fail "Worker /internal/metrics with matching token expected 200, got $probe_code"
+worker_metrics_json="$(compose exec -T -e "WORKER_TOKEN=$PREVIEW_TOKEN" server-rs sh -c \
+  'exec wget -q -T 20 -O - --header="Authorization: Bearer ${WORKER_TOKEN}" http://preview-worker:8788/internal/metrics')"
+assert_worker_metrics_json "$worker_metrics_json"
+log "PASS Worker /internal/metrics auth and real current-process snapshot over preview-internal"
+
+status="$(http_request "$WORK/worker-metrics-direct.json" -H "Authorization: Bearer $direct_token" \
+  "$SERVER_URL/v1/admin/preview-worker/metrics")"
+assert_status 200 "Direct Owner GET Preview Worker metrics" "$status" "$WORK/worker-metrics-direct.json"
+assert_worker_metrics_json "$(<"$WORK/worker-metrics-direct.json")"
+
+status="$(http_request "$WORK/worker-metrics-proxy.json" -H "Authorization: Bearer $direct_token" \
+  "$ADMIN_URL/v1/admin/preview-worker/metrics")"
+assert_status 200 "Proxied Owner GET Preview Worker metrics via Admin Nginx" "$status" "$WORK/worker-metrics-proxy.json"
+assert_worker_metrics_json "$(<"$WORK/worker-metrics-proxy.json")"
+log "PASS Preview Worker metrics through direct Server and Admin Nginx proxy"
+
 # ---------- 6. Graceful stop: Server must not be 137 SIGKILLed and stop within budget ----------
 
 server_stop_start_ms="$(now_ms)"
@@ -625,6 +714,19 @@ if ! grep -Fq "shutdown signal received; stopping admission" <<<"$server_logs"; 
 fi
 printf 'PASS server-rs graceful stop: exit=%s OOMKilled=%s elapsed=%sms (< %ss budget, well inside 60s stop_grace_period)\n' \
   "$server_exit_code" "$server_oom" "$server_stop_ms" "$SERVER_STOP_BUDGET_SECONDS"
+
+worker_stop_start_ms="$(now_ms)"
+compose stop preview-worker
+worker_stop_ms=$(( $(now_ms) - worker_stop_start_ms ))
+worker_running_after="$(running_of "$worker_cid")"
+worker_exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$worker_cid")"
+[[ "$worker_running_after" == "false" ]] || fail "preview-worker still running after compose stop"
+[[ "$worker_exit_code" == "0" ]] || fail "preview-worker expected clean exit 0 after SIGTERM, got $worker_exit_code"
+if [[ "$worker_stop_ms" -ge 15000 ]]; then
+  fail "preview-worker stop took ${worker_stop_ms}ms, exceeding its 15s stop_grace_period"
+fi
+printf 'PASS preview-worker graceful stop: exit=%s elapsed=%sms (< 15s budget)\n' \
+  "$worker_exit_code" "$worker_stop_ms"
 
 remaining_stop_start_ms="$(now_ms)"
 compose stop

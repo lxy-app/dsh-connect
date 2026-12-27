@@ -13,6 +13,7 @@ base64.workspace = true
 bcrypt.workspace = true
 data-encoding.workspace = true
 dsh-connect-domain.workspace = true
+dsh-connect-process-metrics.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true

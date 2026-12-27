@@ -7,6 +7,7 @@ use dsh_connect_adapter::{
     admin_access::admin_access_router,
     admin_interactions::admin_interaction_router,
     admin_operations::{AdminOperationsParts, AdminOperationsService},
+    admin_preview_worker_metrics::admin_preview_worker_metrics_router,
     admin_sessions::admin_session_router,
     admin_settings::{AdminSettingsConfig, AdminSettingsLimits, admin_settings_router_with_limits},
     admin_system_metrics::admin_system_metrics_router,
@@ -538,6 +539,10 @@ async fn build_runtime(
             admin.clone(),
             process_metrics.reader(),
         ))
+        .merge(admin_preview_worker_metrics_router(
+            admin.clone(),
+            Arc::new(preview_core.clone()),
+        ))
         .merge(admin_interaction_router(
             admin.clone(),
             interactions.clone(),
@@ -629,4 +634,62 @@ async fn build_runtime(
             events,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use dsh_connect_adapter::http;
+    use tokio_util::sync::CancellationToken;
+    use tower::ServiceExt;
+
+    use super::{AppConfig, build_runtime};
+
+    #[tokio::test]
+    async fn health_only_build_runtime_does_not_mount_worker_or_server_metrics() {
+        let tempdir = tempfile::tempdir().expect("config tempdir");
+        let config_path = tempdir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+bootstrap_token = "health-only-bootstrap-token"
+database_url = "postgres://unused:unused@127.0.0.1:5432/unused?sslmode=disable"
+listen_addr = "127.0.0.1:0"
+api_enabled = false
+run_migrations = false
+attachments_mode = "off"
+preview_worker_url = "http://127.0.0.1:1"
+preview_worker_token = "unused-worker-token"
+"#,
+        )
+        .expect("write config");
+        let config = AppConfig::from_file(&config_path).expect("valid config");
+        assert!(!config.api_enabled());
+        let (router, runtime) = build_runtime(&config, CancellationToken::new())
+            .await
+            .expect("health-only runtime builds without database");
+        assert!(runtime.is_none());
+        let router = http::with_route_error_fallbacks(router);
+
+        for path in [
+            "/v1/admin/preview-worker/metrics",
+            "/v1/admin/system-metrics",
+        ] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(path)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "path {path}");
+        }
+    }
 }

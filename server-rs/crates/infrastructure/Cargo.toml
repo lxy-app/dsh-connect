@@ -15,6 +15,7 @@ chrono-tz = "0.10"
 config.workspace = true
 dsh-connect-app.workspace = true
 dsh-connect-domain.workspace = true
+dsh-connect-process-metrics.workspace = true
 hex.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

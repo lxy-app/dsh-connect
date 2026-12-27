@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DSH Connect · Preview Worker 监控方案</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #17181e;
+      --panel: #141414;
+      --panel-soft: #1b1c22;
+      --panel-hover: #202127;
+      --line: #30313a;
+      --line-soft: #292a32;
+      --text: #ededf2;
+      --muted: #a6a7b5;
+      --subtle: #7c7e8c;
+      --violet: #928bff;
+      --violet-bg: #322f51;
+      --green: #73d58c;
+      --green-bg: rgba(46, 139, 75, .13);
+      --blue: #79aaff;
+      --blue-bg: rgba(38, 99, 181, .15);
+      --amber: #d8b365;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: var(--bg); }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      font-size: 14px;
+    }
+    button { font: inherit; }
+    .shell { display: grid; grid-template-columns: 296px minmax(0, 1fr); width: 100%; min-height: 100vh; }
+    .sidebar { height: 100vh; position: sticky; top: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); }
+    .brand { height: 102px; flex: 0 0 102px; display: flex; align-items: center; gap: 14px; padding: 0 28px; border-bottom: 1px solid var(--line); }
+    .logo { width: 46px; height: 46px; border-radius: 14px; background: linear-gradient(145deg, #aaa4ff, #7167ed); display: grid; place-items: center; box-shadow: inset 0 1px 0 rgba(255,255,255,.25); }
+    .logo svg { width: 28px; height: 28px; }
+    .brand-name { font-size: 17px; font-weight: 700; letter-spacing: .1px; }
+    .brand-sub { font-size: 11px; color: var(--subtle); letter-spacing: 1.6px; margin-top: 4px; }
+    .nav { padding: 25px 7px; }
+    .nav-group { color: var(--muted); font-size: 11px; letter-spacing: 1.5px; font-weight: 600; margin: 11px 23px 10px; }
+    .nav-group:not(:first-child) { margin-top: 28px; }
+    .nav-item { height: 55px; display: flex; align-items: center; gap: 16px; padding: 0 24px; border-radius: 10px; color: #d0d0d8; margin: 3px 0; font-size: 15px; }
+    .nav-item svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+    .nav-item.active { color: var(--violet); background: var(--violet-bg); }
+    .sidebar-footer { margin: auto 26px 0; padding: 22px 0; border-top: 1px solid var(--line); color: var(--subtle); font-size: 11px; letter-spacing: .7px; }
+    .workspace { min-width: 0; }
+    .header { height: 85px; padding: 0 40px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 24px; }
+    .icon-button { width: 34px; height: 34px; border: 0; background: transparent; color: #d6d6de; display: grid; place-items: center; }
+    .icon-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+    .header-title { font-size: 19px; font-weight: 650; }
+    .header-right { margin-left: auto; display: flex; align-items: center; gap: 18px; }
+    .owner-tag { border: 1px solid #564426; color: var(--amber); border-radius: 6px; padding: 4px 10px; font-size: 12px; background: rgba(98, 71, 25, .12); }
+    .avatar { width: 28px; height: 28px; border-radius: 50%; background: #4a4b53; display: grid; place-items: center; color: #e1e1e7; }
+    .owner-name { font-size: 14px; }
+    .content { padding: 42px 40px 52px; max-width: 1800px; margin: 0 auto; }
+    .page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 28px; }
+    h1 { margin: 0 0 8px; font-size: 25px; line-height: 1.25; letter-spacing: .2px; }
+    .subtitle { color: var(--muted); font-size: 14px; }
+    .refresh { height: 40px; padding: 0 18px; border-radius: 8px; border: 1px solid #454650; background: #1b1c21; color: #e2e2e9; display: flex; align-items: center; gap: 10px; }
+    .refresh svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+    .alert { display: flex; gap: 18px; align-items: flex-start; padding: 23px 28px; border: 1px solid #294767; border-radius: 10px; background: linear-gradient(100deg, rgba(30, 75, 130, .24), rgba(24, 51, 84, .16)); margin-bottom: 22px; }
+    .info-icon { flex: 0 0 23px; width: 23px; height: 23px; border-radius: 50%; background: #1685dc; color: white; display: grid; place-items: center; font-weight: 700; font-family: serif; margin-top: 1px; }
+    .alert-title { font-size: 16px; font-weight: 650; margin-bottom: 10px; }
+    .alert-copy { color: #c2c7d1; font-size: 14px; line-height: 1.6; }
+    .card { border: 1px solid var(--line); border-radius: 11px; background: var(--panel); overflow: hidden; margin-bottom: 22px; }
+    .card-header { height: 73px; padding: 0 31px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+    .card-title { font-size: 18px; font-weight: 650; }
+    .card-extra { margin-left: auto; display: flex; align-items: center; gap: 13px; color: var(--muted); font-size: 12px; }
+    .readonly { background: #2a2b31; border-radius: 5px; padding: 4px 10px; color: #d0d0d6; }
+    .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px rgba(115, 213, 140, .08); }
+    .live-label { color: var(--green); }
+    .config-body { padding: 30px; }
+    .config-grid { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+    .config-pair { display: grid; grid-template-columns: 42% 58%; min-height: 72px; }
+    .config-pair:nth-child(odd) { border-right: 1px solid var(--line); }
+    .config-pair:nth-child(n+3) { border-top: 1px solid var(--line); }
+    .config-label, .config-value { display: flex; align-items: center; padding: 0 31px; }
+    .config-label { background: #1b1c21; color: #b4b4bf; }
+    .config-value { color: #e2e2e9; min-width: 0; overflow-wrap: anywhere; }
+    code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; background: #2a2b31; border: 1px solid #373840; border-radius: 5px; padding: 4px 8px; color: #e4e2ee; font-size: 13px; }
+    .rust-code { color: #d7d2ff; border-color: #484361; background: #29263a; }
+    .copy { color: var(--violet); margin-left: 7px; }
+    .runtime-body { padding: 27px 30px 25px; }
+    .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+    .metric { border: 1px solid #33343d; border-radius: 9px; background: linear-gradient(145deg, #1c1d23, #18191e); padding: 21px 23px 19px; min-height: 148px; display: flex; flex-direction: column; }
+    .metric-top { display: flex; align-items: center; gap: 9px; color: #b7b8c3; font-size: 13px; }
+    .metric-top svg { width: 17px; height: 17px; fill: none; stroke: #9899ff; stroke-width: 1.7; }
+    .help { margin-left: auto; width: 16px; height: 16px; border: 1px solid #666875; color: #9496a3; border-radius: 50%; display: grid; place-items: center; font-size: 11px; }
+    .metric-value { margin-top: 15px; font-size: 30px; line-height: 1; font-weight: 600; letter-spacing: -.5px; color: #f0f0f4; }
+    .metric-value .unit { font-size: 17px; font-weight: 500; margin-left: 4px; color: #c6c7d0; letter-spacing: 0; }
+    .metric-foot { color: #8e909e; font-size: 12px; margin-top: auto; padding-top: 12px; white-space: nowrap; }
+    .meter { height: 4px; background: #30313a; border-radius: 3px; overflow: hidden; margin-top: 16px; }
+    .meter > span { display: block; height: 100%; border-radius: inherit; background: var(--violet); }
+    .meter.green > span { background: #6fc993; }
+    .runtime-note { margin-top: 18px; padding: 13px 16px; background: #191a20; border-radius: 7px; color: #989aa8; font-size: 12px; display: flex; align-items: center; gap: 9px; line-height: 1.6; }
+    .runtime-note strong { color: #c6c7d0; font-weight: 550; }
+    .worker-meta { margin-top: 16px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; overflow: hidden; border: 1px solid #30313a; border-radius: 8px; background: #30313a; }
+    .worker-meta-item { background: #191a20; padding: 14px 17px; min-width: 0; }
+    .worker-meta-label { color: #858795; font-size: 11px; margin-bottom: 5px; }
+    .worker-meta-value { color: #d4d5df; font-size: 13px; overflow-wrap: anywhere; }
+    .health-body { padding: 25px 31px 29px; }
+    .health-row { display: flex; align-items: center; gap: 13px; margin-bottom: 19px; }
+    .health-label { font-weight: 600; }
+    .plain-tag { background: #2a2b31; border-radius: 5px; padding: 4px 10px; color: #d0d0d6; font-size: 12px; }
+    .demo-tag { color: #e3bd72; border: 1px solid #66532e; background: rgba(135, 96, 28, .12); }
+    .success-tag { color: var(--green); background: var(--green-bg); border: 1px solid rgba(90, 174, 110, .2); border-radius: 5px; padding: 3px 10px; font-size: 12px; }
+    .health-message { background: var(--green-bg); border: 1px solid rgba(79, 161, 101, .28); color: #a5ddb1; padding: 15px 18px; border-radius: 8px; display: flex; align-items: center; gap: 11px; }
+    .check { width: 18px; height: 18px; border-radius: 50%; background: #45a862; color: #fff; display: grid; place-items: center; font-size: 12px; }
+    .design-note { color: #8e909e; font-size: 11px; line-height: 1.7; text-align: left; margin: -4px 2px 0; }
+    @media (max-width: 1100px) {
+      .shell { grid-template-columns: 80px minmax(0, 1fr); }
+      .brand-name, .brand-sub, .nav-item span, .nav-group, .sidebar-footer { display: none; }
+      .brand { padding: 0 17px; }
+      .nav-item { justify-content: center; padding: 0; }
+      .metrics { grid-template-columns: 1fr 1fr; }
+      .worker-meta { grid-template-columns: 1fr 1fr; }
+      .config-grid { grid-template-columns: 1fr; }
+      .config-pair:nth-child(odd) { border-right: 0; }
+      .config-pair:nth-child(n+2) { border-top: 1px solid var(--line); }
+    }
+    @media (max-width: 640px) {
+      .content { padding: 24px 16px 36px; }
+      .header { padding: 0 16px; gap: 10px; }
+      .owner-tag, .owner-name { display: none; }
+      .page-heading { flex-wrap: wrap; }
+      .metrics { grid-template-columns: 1fr; }
+      .worker-meta { grid-template-columns: 1fr; }
+      .metric-foot { white-space: normal; }
+      .card-header { height: auto; min-height: 64px; flex-wrap: wrap; gap: 8px 12px; padding: 16px 20px; }
+      .card-extra { margin-left: 0; flex-wrap: wrap; }
+      .config-body, .runtime-body, .health-body { padding: 20px 16px; }
+      .config-pair { grid-template-columns: 40% 60%; }
+      .config-label, .config-value { padding: 0 16px; }
+      .runtime-note { align-items: flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><path d="M9 9.5a8.5 8.5 0 1 0 13.2 8.9" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/><circle cx="23.5" cy="8.5" r="3" fill="#fff"/></svg>
+        </div>
+        <div><div class="brand-name">DSH Connect</div><div class="brand-sub">CONTROL CENTER</div></div>
+      </div>
+      <nav class="nav">
+        <div class="nav-group">工作台</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m12 12 4-5M7 17h10"/></svg><span>概览</span></div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9h6v6H9zM4 4l3 3M20 4l-3 3"/></svg><span>运行会话</span></div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 3 3 5-6"/></svg><span>远程审批</span></div>
+        <div class="nav-group">资源与权限</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2"/><path d="M3 19c0-3 2-5 6-5s6 2 6 5M15 14c3 0 5 2 5 4"/></svg><span>用户与角色</span></div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><path d="M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10"/></svg><span>内测邀请</span></div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><path d="M7 18a5 5 0 1 1 1-9.9A6 6 0 0 1 20 11a3.5 3.5 0 0 1-1 7z"/><path d="M9 15h6M12 12v6"/></svg><span>设备管理</span></div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6z"/><path d="m9 12 2 2 4-5"/></svg><span>访问策略</span></div>
+        <div class="nav-group">系统</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h5M8 16h6"/></svg><span>审计日志</span></div>
+        <div class="nav-item active"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>系统设置</span></div>
+      </nav>
+      <div class="sidebar-footer">DSH CONNECT · ADMIN</div>
+    </aside>
+
+    <main class="workspace">
+      <header class="header">
+        <button class="icon-button" aria-label="收起导航"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M9 4v16"/></svg></button>
+        <div class="header-title">系统设置</div>
+        <div class="header-right">
+          <button class="icon-button" aria-label="切换主题"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></svg></button>
+          <span class="owner-tag">所有者</span><span class="avatar">◉</span><span class="owner-name">Owner</span>
+        </div>
+      </header>
+
+      <div class="content">
+        <div class="page-heading">
+          <div><h1>系统设置</h1><div class="subtitle">查看 Server 与 Preview Worker 的只读运行配置、服务资源和数据库健康状态</div></div>
+          <button class="refresh"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M18.5 9A7 7 0 0 0 6 6.5L4 9M5.5 15A7 7 0 0 0 18 17.5l2-2.5"/></svg>刷新</button>
+        </div>
+
+        <section class="alert">
+          <div class="info-icon">i</div>
+          <div><div class="alert-title">运行配置由部署管理</div><div class="alert-copy">此页不提供在线修改，也不展示配对码、Token、数据库凭据或推送密钥。需要变更时请调整部署配置。</div></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header"><div class="card-title">Server 运行配置</div><div class="card-extra"><span class="readonly">只读</span></div></div>
+          <div class="config-body">
+            <div class="config-grid">
+              <div class="config-pair"><div class="config-label">Server 地址</div><div class="config-value">https://connect.example.com <span class="copy">▣</span></div></div>
+              <div class="config-pair"><div class="config-label">生成时间</div><div class="config-value">2026-12-27 12:34:08</div></div>
+              <div class="config-pair"><div class="config-label">配对码有效期</div><div class="config-value">600 秒</div></div>
+              <div class="config-pair"><div class="config-label">手机 Access Token 有效期</div><div class="config-value">900 秒</div></div>
+              <div class="config-pair"><div class="config-label">Admin 会话有效期</div><div class="config-value">43,200 秒</div></div>
+              <div class="config-pair"><div class="config-label">命令超时</div><div class="config-value">15 秒</div></div>
+              <div class="config-pair"><div class="config-label">附件模式</div><div class="config-value"><code>readwrite</code></div></div>
+              <div class="config-pair"><div class="config-label">单附件上限</div><div class="config-value">20 MiB (20,971,520 B)</div></div>
+              <div class="config-pair"><div class="config-label">附件保留时间</div><div class="config-value">604,800 秒</div></div>
+              <div class="config-pair"><div class="config-label">Rust 版本</div><div class="config-value"><code class="rust-code">rustc 1.100.1</code></div></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div class="card-title">Server 资源占用</div><span class="plain-tag">当前 Server 进程</span><span class="plain-tag demo-tag">演示数据 · 非真实采样</span>
+            <div class="card-extra"><span class="live-dot"></span><span class="live-label">指标可用</span><span>每 10 秒自动刷新</span><span>采样于 12:34:08</span></div>
+          </div>
+          <div class="runtime-body">
+            <div class="metrics">
+              <div class="metric">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3M10 10h4v4h-4z"/></svg>CPU 使用率<span class="help">?</span></div>
+                <div class="metric-value">3.8<span class="unit">%</span></div>
+                <div class="meter"><span style="width:3.8%"></span></div>
+                <div class="metric-foot">最近采样窗口 · 8 个逻辑核</div>
+              </div>
+              <div class="metric memory">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><path d="M5 7h14v10H5zM8 4v3M12 4v3M16 4v3M8 17v3M12 17v3M16 17v3M2 10h3M2 14h3M19 10h3M19 14h3"/></svg>内存占用 RSS<span class="help">?</span></div>
+                <div class="metric-value">86.4<span class="unit">MiB</span></div>
+                <div class="metric-foot">常驻物理内存 · 不含 Swap</div>
+              </div>
+              <div class="metric">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>运行时长</div>
+                <div class="metric-value">6<span class="unit">天</span> 4<span class="unit">小时</span></div>
+                <div class="metric-foot">启动于 2026-12-21 08:16:42</div>
+              </div>
+              <div class="metric">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><path d="M8 5H5v14h3M16 5h3v14h-3M9 8h6M9 12h6M9 16h6"/></svg>线程数<span class="help">?</span></div>
+                <div class="metric-value">16<span class="unit">个</span></div>
+                <div class="metric-foot">Server 进程当前线程总数</div>
+              </div>
+            </div>
+            <div class="runtime-note"><span class="info-icon" style="width:17px;height:17px;flex-basis:17px;font-size:11px;background:#555763">i</span><div><strong>统计口径：</strong>仅统计当前 Rust Server 主进程，不含数据库、Connector 与 preview-worker；CPU 已按全部可见逻辑核归一化。首版仅展示 RSS 绝对值，不推断容器限额，不计算内存占用百分比。</div></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div class="card-title">Preview Worker 资源与任务</div><span class="plain-tag">独立服务 · 当前 Worker 进程</span><span class="plain-tag demo-tag">演示数据 · 非真实采样</span>
+            <div class="card-extra"><span class="live-dot"></span><span class="live-label">指标可用</span><span>每 10 秒自动刷新</span><span>采样于 12:34:08</span></div>
+          </div>
+          <div class="runtime-body">
+            <div class="metrics">
+              <div class="metric">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3M10 10h4v4h-4z"/></svg>CPU 使用率<span class="help">?</span></div>
+                <div class="metric-value">6.4<span class="unit">%</span></div>
+                <div class="meter"><span style="width:6.4%"></span></div>
+                <div class="metric-foot">最近采样窗口 · 8 个逻辑核</div>
+              </div>
+              <div class="metric">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><path d="M5 7h14v10H5zM8 4v3M12 4v3M16 4v3M8 17v3M12 17v3M16 17v3M2 10h3M2 14h3M19 10h3M19 14h3"/></svg>内存占用 RSS<span class="help">?</span></div>
+                <div class="metric-value">128.6<span class="unit">MiB</span></div>
+                <div class="metric-foot">Worker 主进程 · 不含 LibreOffice</div>
+              </div>
+              <div class="metric">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6M9 13h6M9 17h4"/></svg>处理中任务<span class="help">?</span></div>
+                <div class="metric-value">1<span class="unit">/ 2 个槽位</span></div>
+                <div class="meter green"><span style="width:50%"></span></div>
+                <div class="metric-foot">已占槽位 · 含上传、转换与读取</div>
+              </div>
+              <div class="metric">
+                <div class="metric-top"><svg viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14M8 3v6M16 9v6M10 15v6"/></svg>排队任务<span class="help">?</span></div>
+                <div class="metric-value">0<span class="unit">个</span></div>
+                <div class="metric-foot">正在等待可用并发槽位</div>
+              </div>
+            </div>
+            <div class="worker-meta">
+              <div class="worker-meta-item"><div class="worker-meta-label">Worker 版本</div><div class="worker-meta-value">0.4.1</div></div>
+              <div class="worker-meta-item"><div class="worker-meta-label">运行时长</div><div class="worker-meta-value">2 天 8 小时</div></div>
+              <div class="worker-meta-item"><div class="worker-meta-label">线程数</div><div class="worker-meta-value">18 个</div></div>
+              <div class="worker-meta-item"><div class="worker-meta-label">启动时间</div><div class="worker-meta-value">2026-12-25 04:16:42</div></div>
+            </div>
+            <div class="runtime-note"><span class="info-icon" style="width:17px;height:17px;flex-basis:17px;font-size:11px;background:#555763">i</span><div><strong>统计口径：</strong>CPU/RSS 仅统计 Worker 主进程，不含 LibreOffice 子进程；处理中任务表示已占用并发槽位，排队任务表示等待槽位。指标可用不代表每一次文档转换均成功。</div></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header"><div class="card-title">数据库健康</div><div class="card-extra"><span>随页面加载/手动刷新 · 不自动轮询</span></div></div>
+          <div class="health-body">
+            <div class="health-row"><span class="health-label">数据库方言</span><span class="plain-tag">postgres</span><span class="health-label">连接状态</span><span class="success-tag">已连接</span></div>
+            <div class="health-message"><span class="check">✓</span>Server 当前可连接数据库</div>
+          </div>
+        </section>
+        <div class="design-note">注：本图所有数值、时间与地址均为演示数据，不代表真实 Server 或 Preview Worker 采样结果；下方「尚未接入的能力」卡片保持现状，本图省略。</div>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

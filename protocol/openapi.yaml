@@ -507,6 +507,112 @@ paths:
                   code: metrics_unavailable
                   message: process metrics are temporarily unavailable
                   retryable: true
+  /v1/admin/preview-worker/metrics:
+    get:
+      tags: [admin]
+      operationId: getAdminPreviewWorkerMetrics
+      summary: Read aggregated Preview Worker metrics and job counts (Rust Server extension)
+      description: |
+        Rust Server extension only, mounted when `api_enabled=true`; Go Server and
+        health-only Rust Server do not mount this route and return a route-level
+        `text/plain` HTTP 404 (clients treat that 404 as unsupported and stop
+        automatic polling). Available to `owner` and `admin` roles (so Auditor and
+        Member receive 403) and to the bootstrap token; missing, wrong, Mobile
+        access, or Connector device tokens receive 401. Admin authentication runs
+        before any upstream call.
+
+        Server reads the configured Worker's internal `GET /internal/metrics` with
+        the Worker Bearer token, no proxy, no redirects, a 2 second total timeout,
+        and a 64 KiB response cap (never the 90 second conversion budget). 200 is a
+        bare JSON discriminated union (`oneOf`) of three strict branches:
+        - Full `PreviewWorkerMetrics`: `status` is `warming_up` iff `cpuUsagePercent`
+          is null (and `sampleWindowMs` is null); `uptimeSeconds` is derived from
+          `sampledAt - processStartedAt`; `activeJobs <= maxConcurrency` and
+          `maxConcurrency >= 1` are validated at runtime.
+        - `{"status":"not_configured"}` when no Worker URL/token is configured (no
+          upstream HTTP request is sent; PDF passthrough preview still works).
+        - `{"status":"unsupported"}` when an authenticated Worker returns 404 for
+          `/internal/metrics` (older Worker without metrics extension).
+
+        CPU and RSS cover only the Worker main process, excluding LibreOffice
+        child processes; inspect `activeJobs` / `queuedJobs` for conversion load.
+        `activeJobs` counts jobs holding a slot (input write, conversion, result
+        read, cancel cleanup), `queuedJobs` counts validated jobs waiting for a
+        slot. Upstream 401/403, 5xx, timeout, connection failure, invalid JSON,
+        invariant violations, or bodies over 64 KiB all map to `503` with
+        `error.code = "preview_worker_metrics_unavailable"` and `retryable = true`
+        — upstream status codes and bodies are never passed through, so a Worker
+        401 never triggers Admin session logout. Worker metrics failures do not
+        affect Server metrics or database health. All responses carry
+        `Cache-Control: no-store` and never expose Worker URLs, tokens, paths, or
+        task content.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      responses:
+        "200":
+          description: "Bare JSON metrics union (`PreviewWorkerMetrics`, `not_configured`, or `unsupported`) with `Cache-Control: no-store`."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: schemas/v1/admin.schema.json#/$defs/PreviewWorkerMetrics}
+                  - {$ref: schemas/v1/admin.schema.json#/$defs/PreviewWorkerMetricsNotConfigured}
+                  - {$ref: schemas/v1/admin.schema.json#/$defs/PreviewWorkerMetricsUnsupported}
+              examples:
+                ok:
+                  summary: Worker process metrics and slot counts available.
+                  value:
+                    status: ok
+                    workerVersion: "0.4.1"
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    processStartedAt: "2026-12-24T20:16:42Z"
+                    uptimeSeconds: 202646
+                    cpuUsagePercent: 6.4
+                    logicalCpuCount: 8
+                    memoryRssBytes: 134846669
+                    threadCount: 18
+                    sampleWindowMs: 5002
+                    activeJobs: 1
+                    queuedJobs: 0
+                    maxConcurrency: 2
+                warmingUp:
+                  summary: First CPU window not yet formed; other metrics are real values.
+                  value:
+                    status: warming_up
+                    workerVersion: "0.4.1"
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    processStartedAt: "2026-12-27T04:34:03Z"
+                    uptimeSeconds: 5
+                    cpuUsagePercent: null
+                    logicalCpuCount: 8
+                    memoryRssBytes: 90177536
+                    threadCount: null
+                    sampleWindowMs: null
+                    activeJobs: 0
+                    queuedJobs: 0
+                    maxConcurrency: 2
+                notConfigured:
+                  summary: Worker URL/token not configured on Server (PDF passthrough unaffected).
+                  value:
+                    status: not_configured
+                unsupported:
+                  summary: Configured Worker returned 404 on internal metrics endpoint.
+                  value:
+                    status: unsupported
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503":
+          description: "Worker metrics temporarily unavailable (upstream 401/403, 5xx, timeout, connection error, invalid/inconsistent payload, or >64 KiB body). Upstream status/body is never passed through; `Cache-Control: no-store` is set."
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+              example:
+                v: 1
+                error:
+                  code: preview_worker_metrics_unavailable
+                  message: preview Worker metrics are temporarily unavailable
+                  retryable: true
   /v1/admin/users:
     get:
       tags: [admin]
