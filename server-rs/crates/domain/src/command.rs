@@ -16,7 +16,6 @@ pub enum CommandMethod {
     SessionPage,
     SessionTranscript,
     SessionCancel,
-    SessionExpertGet,
     SessionPresetGet,
     SessionModelCatalog,
     SessionFeedbackList,
@@ -51,7 +50,6 @@ impl CommandMethod {
             Self::SessionPage => "session.page",
             Self::SessionTranscript => "session.transcript",
             Self::SessionCancel => "session.cancel",
-            Self::SessionExpertGet => "session.expert.get",
             Self::SessionPresetGet => "session.preset.get",
             Self::SessionModelCatalog => "session.model.catalog",
             Self::SessionFeedbackList => "session.feedback.list",
@@ -154,10 +152,6 @@ mod tests {
         assert_eq!(
             super::CommandMethod::SessionQueueList.as_str(),
             "session.queue.list"
-        );
-        assert_eq!(
-            super::CommandMethod::SessionExpertGet.as_str(),
-            "session.expert.get"
         );
         assert_eq!(
             super::CommandMethod::SessionAttachmentFetch.as_str(),

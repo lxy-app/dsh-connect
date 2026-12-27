@@ -32,7 +32,6 @@ func (s *Server) mobileRoutes(mux chi.Router) {
 			routeDELETE(r, "/sessions/{sessionId}/messages/{messageId}/feedback", s.handleMobileFeedbackDelete)
 			routeGET(r, "/sessions/{sessionId}/model", s.handleMobileSessionModel)
 			routeGET(r, "/sessions/{sessionId}/preset", s.handleMobileSessionPreset)
-			routeGET(r, "/sessions/{sessionId}/expert", s.handleMobileSessionExpert)
 			routePOST(r, "/sessions/{sessionId}/expert/prompt", s.handleMobileSessionExpertPrompt)
 			routePOST(r, "/sessions/{sessionId}/model", s.handleMobileSessionModelSelect)
 			routePOST(r, "/sessions/{sessionId}/prompt", s.handleMobileSessionPrompt)

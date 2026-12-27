@@ -17,8 +17,6 @@ import { ProtocolError, protocolError } from './lib/request-cache.js';
 import type { InteractionRespondParams } from './lib/interaction-bridge.js';
 import { ConnectorRuntime } from './lib/runtime.js';
 import { normalizeServerUrl, normalizeSettings } from './lib/settings.js';
-import { ExpertRuntime } from './lib/experts/runtime.js';
-import { expertLocalRpc } from './lib/experts/local-rpc.js';
 import { listLocalAssets } from './lib/asset-inventory.js';
 import { ExpertCreationFiles, type ExpertAvatarInput } from './lib/expert-creation-files.js';
 import { prepareExpertAvatar } from './lib/expert-avatar-codec.js';
@@ -35,7 +33,7 @@ import { workspaceMainDirectory } from './lib/workspace-directory.js';
 export const name = 'dsh-connect-connector';
 export const inject = [
   'sessionController', 'sessionQuery', 'llm', 'workspaceRegistry', 'connection', 'webServer', 'workspaceFiles', 'attachments', 'fileUploads',
-  'modelController', 'commands', 'sessionProjections', 'storageDomain', 'sessions', 'agents', 'systemPrompt', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
+  'modelController', 'agents', 'tools', 'agentDefaultModel', 'skills', 'workingDirectory',
 ];
 
 const VERSION = '0.4.1';
@@ -178,7 +176,6 @@ export function apply(ctx: HostContext): void {
     process.env.DSH_CONNECT_STATE_FILE ?? join(homedir(), '.dsh-connect', 'connector.json'),
   );
   const logger = ctx.logger ?? console;
-  const expertRuntime = new ExpertRuntime(ctx, ctx.workspaceRegistry);
   const creationFiles = new ExpertCreationFiles(join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-connect', 'generated-experts'));
   const builtinAvatars = new BuiltinExpertAvatars(process.env.DSH_CONNECT_EXPERT_AVATAR_ROOT
     ?? fileURLToPath(new URL('../assets/expert-avatars/v1/', import.meta.url)));
@@ -274,7 +271,6 @@ export function apply(ctx: HostContext): void {
       serverUrl: normalizeServerUrl(serverUrl),
       connectorVersion: VERSION,
       logger,
-      experts: expertRuntime,
       expertPresentation,
       generatedExperts: generatedExpertService,
     });
@@ -414,7 +410,7 @@ export function apply(ctx: HostContext): void {
   try {
     recordHostStage('providing-service');
     ctx.provide('dshConnectConnector', api);
-    // New generated experts use a separate user-invocable Skill namespace; legacy ExpertRef stays untouched.
+    // Generated experts use a dedicated user-invocable Skill namespace.
     const skillService: unknown = ctx.get?.('skills');
     const registry = skillService as { registerProvider?: (factory: (control: GeneratedExpertSkillControl) => GeneratedExpertSkillProvider) => () => void;
       get?: (name: string, options: { scope?: object; cwd?: string; signal?: AbortSignal }) => Promise<{ provider: string } | undefined> } | undefined;
@@ -656,23 +652,6 @@ export function apply(ctx: HostContext): void {
             }
             return success(await listLocalAssets(ctx, (payload as { workspaceId: string }).workspaceId, _signal));
           }
-          case 'expert.draft.list':
-          case 'expert.session.get':
-          case 'expert.session.reconcile':
-            // Legacy Session facts and unresolved request IDs remain readable.
-            return expertLocalRpc(endpoint, payload, peer, _signal, expertRuntime);
-          case 'expert.draft.upsert':
-          case 'expert.personal.save':
-          case 'expert.draft.prepare':
-          case 'expert.submission.submit':
-          case 'expert.catalog.list':
-          case 'expert.catalog.install':
-          case 'expert.local.list':
-          case 'expert.session.prompt':
-          case 'expert.session.select':
-          case 'expert.session.wake':
-          case 'expert.session.reconcileMalformed':
-            return failure('method_not_supported', 'legacy_expert_retired: use the new local Expert management');
           default: return failure('gateway/bad-request', `Unknown Connector endpoint: ${endpoint}`);
         }
       } catch (error) {
@@ -700,7 +679,6 @@ export function apply(ctx: HostContext): void {
       disposed = true;
       stopRuntime();
       creationJobs?.dispose();
-      void expertRuntime.dispose();
     }, 'dsh-connect: stop connector');
   } catch (error) {
     recordHostStage('apply-failed', {

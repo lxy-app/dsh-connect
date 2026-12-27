@@ -26,55 +26,6 @@ func (s *Server) handleMobileDeviceExperts(w http.ResponseWriter, r *http.Reques
 	writeAPIError(w, protocol.NewError(protocol.CodeMethodNotSupported, "legacy expert directory is retired", false))
 }
 
-func (s *Server) handleMobileSessionExpert(w http.ResponseWriter, r *http.Request) {
-	sessionID := r.PathValue("sessionId")
-	deviceID := r.URL.Query().Get("deviceId")
-	workspaceID := r.URL.Query().Get("workspaceId")
-	if !validID(sessionID) || !validID(deviceID) || !validID(workspaceID) {
-		writeAPIError(w, protocol.NewError(protocol.CodeInvalidRequest, "valid sessionId, deviceId and workspaceId are required", false))
-		return
-	}
-	if _, commandError := s.authorizeMobileSession(r, deviceID, workspaceID, sessionID, "read"); commandError != nil {
-		writeAPIError(w, *commandError)
-		return
-	}
-	requestID, err := randomToken("req_")
-	if err != nil {
-		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "could not generate requestId", true))
-		return
-	}
-	result, commandError := s.router.Execute(r.Context(), protocol.MethodSessionExpertGet, deviceID, requestID,
-		protocol.SessionExpertGetParams{SessionID: sessionID, WorkspaceID: workspaceID}, s.config.CommandTimeout)
-	if commandError != nil {
-		writeAPIError(w, *normalizeExpertConnectorError(commandError))
-		return
-	}
-	var response protocol.MobileSessionExpertResponse
-	if commandError := decodeRawJSON(result, &response); commandError != nil {
-		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "desktop returned an invalid Session expert projection", false))
-		return
-	}
-	if response.SessionID != sessionID || response.WorkspaceID != workspaceID ||
-		(response.Status != "ready" && response.Status != "unknown") ||
-		(response.Current != nil && !validSessionExpertRef(*response.Current)) ||
-		(response.Pending != nil && !validSessionExpertRef(*response.Pending)) ||
-		!validExpertClearFlag(response.CurrentClear) || !validExpertClearFlag(response.PendingClear) ||
-		(response.Current != nil && response.CurrentClear != nil) || (response.Pending != nil && response.PendingClear != nil) ||
-		len(response.Error) > 512 {
-		writeAPIError(w, protocol.NewError(protocol.CodeInternalError, "desktop returned an inconsistent Session expert projection", false))
-		return
-	}
-	writeJSON(w, http.StatusOK, response)
-}
-
-func validExpertClearFlag(flag *bool) bool {
-	return flag == nil || *flag
-}
-
-func validSessionExpertRef(ref protocol.SessionExpertRef) bool {
-	return validExpertRef(protocol.ExpertRef{ExpertID: ref.ExpertID, Version: ref.Version, SHA256: ref.SHA256})
-}
-
 func (s *Server) handleMobileSessionExpertPrompt(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("sessionId")
 	var request protocol.MobileExpertPromptRequest

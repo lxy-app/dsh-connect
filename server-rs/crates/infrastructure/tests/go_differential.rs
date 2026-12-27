@@ -1603,40 +1603,6 @@ async fn go_rust_black_box_differential_and_go_rollback() {
         assert_eq!(ready.bytes().await.expect("refetched bytes"), PNG_BYTES);
     }
 
-    let expert_path = "/v1/mobile/sessions/ses-1/expert?deviceId=dev-diff&workspaceId=ws-1";
-    let go_expert = spawn_get(&http, &go.url, expert_path, &go_access);
-    let rust_expert = spawn_get(&http, &rust.url, expert_path, &rust_access);
-    let go_command = next_json(&mut go_connector).await;
-    let rust_command = next_json(&mut rust_connector).await;
-    assert_read_commands(&go_command, &rust_command, "session.expert.get");
-    assert_eq!(
-        go_command["params"],
-        json!({"sessionId": "ses-1", "workspaceId": "ws-1"})
-    );
-    let expert = json!({
-        "sessionId": "ses-1",
-        "workspaceId": "ws-1",
-        "status": "ready",
-        "currentClear": true
-    });
-    respond_result(&mut go_connector, &go_command, expert.clone()).await;
-    respond_result(&mut rust_connector, &rust_command, expert).await;
-    let go_expert = response_json(
-        go_expert
-            .await
-            .expect("Go legacy expert task")
-            .expect("Go legacy expert"),
-    )
-    .await;
-    let rust_expert = response_json(
-        rust_expert
-            .await
-            .expect("Rust legacy expert task")
-            .expect("Rust legacy expert"),
-    )
-    .await;
-    assert_eq!(go_expert, rust_expert, "legacy expert projections differ");
-
     let go_timeout = spawn_get(&http, &go.url, transcript_path, &go_access);
     let rust_timeout = spawn_get(&http, &rust.url, transcript_path, &rust_access);
     let go_command = next_json(&mut go_connector).await;

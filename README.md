@@ -41,7 +41,6 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 - **本机专家**：会话与新建会话可给单条消息选择桌面已保存的本机专家；手机只提交精确 `name`/revision，由 Connector 复核修订并生成指令，版本变化或不可用时保留草稿且不降级为普通助手。
 - **审批**：一次性审批与提问就地处理；新版 Server 按审批策略 TTL（默认 600 秒，扣除 1 秒传输裕量）确定手机应答窗口，窗口结束未作答时先撤回手机卡片再交回桌面（仅旧版无 TTL 的 Server 使用最长 6 秒的回退 grace 窗口）。
 - **语音**：按住说话转写，回复可朗读，支持系统语音、火山 Agent Plan，或可选的 DSH 原生语音。DSH 原生模式由桌面 Connector 调用 Host 的完整录音识别与回复朗读，手机分片上传录音并逐帧拉取音频；需桌面和用户策略同时授予 `speech`，费用使用桌面 Host 凭据。
-- **历史专家**：新版移动 UI 已移除旧选择/专用发送，并在普通发送前检查旧会话状态；当前 Connector 还会拒绝含旧专家事实的远端普通 prompt。旧版桌面 Connector、DSH 原生发送及插件缺席时不具备同等保证；如需继续普通对话，请新建会话。
 
 **桌面 Connector · 明确开放桌面边界。** 桌面决定可开放的工作区和动作；设备所有者权限与后端共享策略共同决定每个账号实际获得的范围。
 
@@ -365,7 +364,7 @@ dsh-connect/
 | [06-mobile-attachments-design.md](docs/06-mobile-attachments-design.md) | 移动端文件与图片展示：来源、契约、字节通道、安全与分阶段实施 |
 | [12-expert-module-technical-design.md](docs/12-expert-module-technical-design.md) | 旧专家方案历史设计，现已由本机 AI 创建方案替代 |
 | [17-ai-asset-management-armory-rfc.md](docs/17-ai-asset-management-armory-rfc.md) | 已暂停的 dsh-armory 资产库历史方案 |
-| [19-legacy-expert-retirement-plan.md](docs/19-legacy-expert-retirement-plan.md) | 旧 Expert 代码停写、历史兼容和未来数据清理门槛 |
+| [19-legacy-expert-retirement-plan.md](docs/19-legacy-expert-retirement-plan.md) | 旧 Expert 退役、历史审计与数据清理记录 |
 | [20-expert-ai-creation-mvp.md](docs/20-expert-ai-creation-mvp.md) | 当前本机 AI 创建与逐条专家调用范围、验证与风险 |
 | [11-ci-cd.md](docs/11-ci-cd.md) | GitHub Actions 质量门禁、组件发布、Website 部署与运维边界 |
 | [server/README.md](server/README.md) | Server 配置、PostgreSQL/SQLite + ent 迁移与管理 API |

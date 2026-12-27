@@ -19,7 +19,6 @@ import type {
 import type { Workspace as TargetWorkspace } from '@deepseek-ai/dsh-workspace';
 import type { PromptSection as TargetPromptSection } from '@deepseek-ai/dsh-system-prompt';
 import type {
-  ExpertHostSession,
   HostWorkspace,
   HostModelController,
   ModelCatalog,
@@ -39,11 +38,6 @@ type TargetPromptAssembleContext = Parameters<Exclude<TargetPromptSection['text'
 /** Compile-time guards against the exact DSH 0.4.0-alpha.1 development contracts. */
 export type WorkspaceRemainsReadable = Assert<TargetWorkspace extends HostWorkspace ? true : false>;
 export type RemovedWorkspacePathStaysRemoved = Assert<'path' extends keyof TargetWorkspace ? false : true>;
-export type PromptAssembleContextMatches = Assert<TargetPromptAssembleContext extends {
-  readonly session?: ExpertHostSession;
-  readonly scope?: object;
-  readonly signal?: AbortSignal;
-} ? true : false>;
 export type PromptAgentRemainsAvailable = Assert<'agent' extends keyof TargetPromptAssembleContext ? true : false>;
 export type SessionListMatches = Assert<TargetListRequest extends SessionListRequest ? true : false>;
 export type RemovedWorkspaceHintStaysRemoved = Assert<'workspaceIds' extends keyof TargetListRequest ? false : true>;

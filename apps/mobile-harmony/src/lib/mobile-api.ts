@@ -42,12 +42,10 @@ import type {
   MobileUser,
   MobileWorkspaceList,
   MobileWorkspaceSummary,
-  SessionExpert,
 } from '@shared/types/mobile';
 import { fromByteArray } from 'base64-js';
 
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
-import { readSessionExpert } from '@shared/lib/expert-wire';
 import { readMobileExpertDisplay } from '@shared/lib/expert-message';
 import { readGeneratedExpertList, readMobileExpertRejection } from '@shared/lib/generated-expert';
 import {
@@ -424,23 +422,6 @@ export async function getSessionPreset(
     { method: 'GET', accessToken },
   );
   return parseSessionPreset(payload, sessionId, input.workspaceId);
-}
-
-export async function getSessionExpert(
-  serverUrl: string,
-  accessToken: string,
-  sessionId: string,
-  input: { deviceId: string; workspaceId: string },
-): Promise<SessionExpert> {
-  const query = new URLSearchParams({ deviceId: input.deviceId, workspaceId: input.workspaceId });
-  const payload = await requestJSON(
-    serverUrl,
-    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/expert?${query.toString()}`,
-    { method: 'GET', accessToken },
-  );
-  const result = readSessionExpert(payload, { sessionId, workspaceId: input.workspaceId });
-  if (!result) throw invalidResponse();
-  return result;
 }
 
 export async function getMobileGeneratedExperts(

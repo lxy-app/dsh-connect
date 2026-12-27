@@ -39,7 +39,6 @@ pub use events::{
 };
 pub use expert::{
     MobileGeneratedExpert, MobileGeneratedExpertListResponse, MobileGeneratedExpertRef,
-    MobileSessionExpertResponse, SessionExpertGetParams, SessionExpertRef,
 };
 pub use go_json::to_go_json;
 pub use interaction::{

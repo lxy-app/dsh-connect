@@ -1,4 +1,6 @@
-# 旧 Expert 功能退役与数据清理记录（R1 源码阶段）
+# 旧 Expert 功能退役与数据清理记录
+
+> **2026-12-27 当前更新**：用户明确要求移除旧专家逻辑且不再兼容回退。旧 Session 状态投影、`session.expert.get`、移动端只读拦截、桌面 `ExpertRecovery`/`ExpertSessionWarning`、私有墓碑 Source 与 Connector 旧 Runtime 已删除；普通发送和新 Generated Expert 发送不再读取旧会话状态。旧专用发送的历史幂等回放、Admin 历史审计和数据库记录保留，未做物理清库。下文其余 R0–R4 内容仅作历史决策记录，其中“必须保留旧会话兼容/禁发保护”的要求已被本次明确决策取代。
 
 - 状态：**用户已明确只清理与新专家创建/逐条调用无关的旧 Expert 代码；R1 停写与旧 `/expert` 命令注销已在工作树源码落地，运行中的 Profile 尚未重载，旧数据未物理删除。** 旧本机草稿/快照及 Server 发布记录拟永久删除仍属之后的独立不可逆批次，**DSH Session Log 与 Server 审计保留**。当前新建的本机专家通过独立目录、`dshc-expert-<name>-<digest12>` Skill 与「＋ 专家」浮层逐条调用，不依赖旧 `EXPERT_COMMAND='expert'`。当前 DSH rc.5 缺少可验证的原生发送前强守卫：旧历史会话禁发依赖只读状态提示和移动端投影守卫，不得宣称浏览器原生发送绝对拦截；请新建普通会话继续。新创建入口见 [AI 创建 MVP](20-expert-ai-creation-mvp.md)。
 - 本轮 R0 范围由用户确认：**先盘点当前开发工作区与本机 DSH Profile，不访问远端 Server、其他桌面或生产数据。**本机 Profile 中 `@lxyapp/dsh-connect@0.2.0` 为已启用的本地链接包（`link:/Users/liwei/MyWorkspace/dsh-connect/connector/dsh-plugin`，通过只读 bundle 列表核验）。本轮不通过读取 DSH 内部文件或浏览器令牌获取数据：尚无获授权的 Host 业务读取入口能返回旧域表数量，因此实际草稿/快照及历史会话引用数仍**未知**，不能推断为零。

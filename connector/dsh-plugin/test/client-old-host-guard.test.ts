@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 
-test('Client registers private-command protection, frozen-request recovery and historical warning', async () => {
+test('Client registers generated-expert controls without legacy session compatibility UI', async () => {
   const source = await readFile(new URL('../../dist/client.js', import.meta.url), 'utf8');
   let definition: { factory(require: (id: string) => unknown): { apply(ctx: unknown): void } } | undefined;
   runInNewContext(source, { window: { __ModuleLoader__: { load: (value: typeof definition) => { definition = value; } } },
@@ -24,10 +24,9 @@ test('Client registers private-command protection, frozen-request recovery and h
     useRef: () => {}, useState: () => {} })).apply(context);
   assert.equal(privateSourceRegistered, true);
   assert.ok(registrations.includes('dsh-connect-generated-expert-picker'));
-  assert.ok(registrations.includes('dsh-connect-expert-recovery'));
+  assert.equal(registrations.includes('dsh-connect-expert-recovery'), false);
   assert.equal(registrations.includes('dsh-connect-expert-candidate-picker'), false);
-  assert.ok(registrations.includes('dsh-connect-expert-warning'));
-  // The historical warning is docked above the composer, never inside its 28px tool row.
+  assert.equal(registrations.includes('dsh-connect-expert-warning'), false);
   assert.equal(slots.get('conversation.input.left')?.id, 'dsh-connect-generated-expert-picker');
   assert.equal(slots.has('conversation.input.overlay'), false);
   assert.equal(slots.get('conversation.input.dock')?.id, 'dsh-connect-approval');

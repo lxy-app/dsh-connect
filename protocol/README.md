@@ -119,13 +119,13 @@ PUT 严格接收 `{requestId,rating,category?,note?,ifVersion}`，其中 `ifVers
 
 Host 的 `version-conflict` 映射为 `conflict`（HTTP 409，可不携带 current，客户端重读列表），`session-not-found/target-not-found` 映射为 `not_found`，`note-blank` 与非法输入映射为 `invalid_request`，`note-too-large` 映射为 `payload_too_large`。旧 Connector 或无 `messageFeedback` 的 Host 明确返回 `method_not_supported`（旧 Connector 的等价 `method_not_found` 由 Server 归一化）。审计只记录动作、会话和结果，不记录 note 正文。
 
-## 旧专家 v1 契约（退役兼容，不用于新专家）
+## 旧专家 v1 历史契约（仅拒绝与审计，不用于新专家）
 
-`expert.schema.json` 与旧 `ExpertRef/ExpertManifest` 等 DTO 暂保留用于既有提交/会话事实和客户端的只读兼容，**不等于已发布或当前支持新写入**。新本机 AI 创建专家定义位于 Connector 私有 `generated-experts` 目录，通过独立的 `dshc-expert-*` Skill 按消息调用，不使用旧 ExpertRef、旧组织审核表或此 v1 Mobile 路径。
+`expert.schema.json` 与旧 `ExpertRef/ExpertManifest` 等 DTO 仅保留用于既有提交和审计，**不等于已发布或当前支持新写入**。新本机 AI 创建专家定义位于 Connector 私有 `generated-experts` 目录，通过独立的 `dshc-expert-*` Skill 按消息调用，不使用旧 ExpertRef、旧组织审核表或此 v1 Mobile 路径。
 
-旧 Mobile `GET /v1/mobile/devices/{deviceId}/experts` 在原 `read` 授权后返回 `method_not_supported`；旧 `POST /v1/mobile/sessions/{id}/expert/prompt` 在原 `prompt` 授权后拒绝新请求。Router 先复查持久 requestId 的 method/device/params，再将历史 accepted/outcome_unknown 原样回放、异参拒绝、在途同 ID 等待；**未知结果不再交给 Connector 盲重发**。`GET /v1/mobile/sessions/{id}/expert` 仍按 `read` 返回旧 Session 的选中/未决/unknown 状态，移动端用它阻断旧专家会话被当普通助手发送。旧 Connector reverse `expert.submission.create` 与 `expert.catalog.list/get` 均停写并返回 `method_not_supported`，只保留 Admin 原 RBAC 下的历史提交列表/详情只读；旧本机 `/expert` 命令从 Host 注册表移除，浏览器墓碑 Source 对 `/expert` 和 `/dsc-expert-*` 留稿，Host 插件正常加载时的 pre-step 再拒绝漏入旧字面指令；**整套插件缺席/半加载的 DSH rc.5 不保证发送前硬拦截**。
+旧 Mobile `GET /v1/mobile/devices/{deviceId}/experts` 在原 `read` 授权后返回 `method_not_supported`；旧 `POST /v1/mobile/sessions/{id}/expert/prompt` 在原 `prompt` 授权后拒绝新请求。Router 先复查持久 requestId 的 method/device/params，再将历史 accepted/outcome_unknown 原样回放、异参拒绝、在途同 ID 等待；**未知结果不再交给 Connector 盲重发**。旧 `GET /v1/mobile/sessions/{id}/expert` 与 `session.expert.get` 已删除，移动端和桌面 Connector 不再核对旧 Session 状态。旧 Connector reverse `expert.submission.create` 与 `expert.catalog.list/get` 均停写并返回 `method_not_supported`，只保留 Admin 原 RBAC 下的历史提交列表/详情只读。
 
-旧 Server 表、审计和 Session Log 均未物理删除；永久清理须单独确认实例、备份、历史只读替代与数据范围。以上旧协议字段须在客户端升级期留存，不能单独删 schema 让老请求静默变普通 prompt。实施和边界见 [旧 Expert 退役计划](../docs/19-legacy-expert-retirement-plan.md)。
+旧 Server 表、审计和 Session Log 均未物理删除；永久清理须单独确认实例、备份、历史只读替代与数据范围。旧专用发送的退役拒绝与历史幂等回放继续保留，旧会话状态接口和角色运行时不再保留。实施和边界见 [旧 Expert 退役计划](../docs/19-legacy-expert-retirement-plan.md)。
 
 ## App follow 生命周期
 
@@ -163,7 +163,7 @@ POST /v1/mobile/sessions/{sessionId}/prompt   # 可选 expert:{name,revision}
 ```
 
 - 目录接口要求目标设备和工作区的 `read` 权限；Server 通过只读命令 `expert.generated.list` 转达，Connector 再次校验自己的 grant 后只返回 `name/displayName/description/profession/revision/command` 与不可用条数，不返回角色正文或桌面路径。Server 不缓存、不写入数据库；旧 `/v1/mobile/devices/{deviceId}/experts` 保持退役。
-- 发送专家消息要求 `prompt` 权限、`mode=queue`，并把 `expert` 放入 `session.generated-expert.prompt` command params 与请求哈希。手机和 Server 都不拼接 `/dshc-expert-*` 指令；Connector 在同一会话串行域内复核真实会话→工作区归属、旧专家会话保护、精确 revision 与 Skill 可解析性，再自行构造指令并走原有附件/prompt 准入。Host `agent/pre-step` 守卫仍是最终防线。
+- 发送专家消息要求 `prompt` 权限、`mode=queue`，并把 `expert` 放入 `session.generated-expert.prompt` command params 与请求哈希。手机和 Server 都不拼接 `/dshc-expert-*` 指令；Connector 在同一会话串行域内复核真实会话→工作区归属、精确 revision 与 Skill 可解析性，再自行构造指令并走原有附件/prompt 准入。Host `agent/pre-step` 守卫仍是最终防线。
 - 专家修订变化或不可用返回 `expert_changed`/`expert_unavailable`（409，不降级为普通助手）；旧 Connector 不支持新命令返回 `method_not_supported`。结果不确定的重试必须保留原 requestId 与完全相同的专家选择；确定未发送的预检失败可以由客户端改正后用新 requestId 重试。
 - `MobileTranscriptResponse.expertRejected` 是可选、临时的最新模型边界拒绝原因 `{reason,at}`，由 Connector 按会话内存状态提供，Server 校验后中继且不持久化；它不属于 Session Log。手机端可本地关闭提示，下一条成功专家消息或 Connector 重启后该状态消失。
 

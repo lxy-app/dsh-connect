@@ -57,8 +57,7 @@ channels:
         rejected without falling back to `session.prompt`. The retired Expert method names
         `expert.local.list` and `session.expert.prompt` are reserved for old
         clients and fail with method_not_supported, never with an ordinary
-        session.prompt fallback. `session.expert.get` remains read-only for
-        historic Session facts; a new expert is called through an independent
+        session.prompt fallback. A new expert is called through an independent
         local Skill, not these legacy methods. Legacy explicit clear required
         `expertSelection:null` plus `clearExpert:true`; that write is retired.
         Feedback remains in the DSH

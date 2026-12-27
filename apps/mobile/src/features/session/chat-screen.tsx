@@ -44,9 +44,7 @@ import { ChatIcon } from '@/components/chat-icon';
 import { AgentPresetBadge } from '@shared/components/agent-preset-badge';
 import { SessionHeader } from '@shared/components/session-header';
 import { useAgentPreset } from '@shared/hooks/use-agent-preset';
-import { useSessionExpert } from '@shared/hooks/use-session-expert';
 import { useGeneratedExperts } from '@shared/hooks/use-generated-experts';
-import { legacyExpertPromptBlocker } from '@shared/lib/legacy-expert-guard';
 import {
   expertRejectionMessage,
   generatedExpertBodyError,
@@ -85,7 +83,6 @@ import {
   getSessionQueue,
   updateSessionQueue,
   getSessionPreset,
-  getSessionExpert,
   getMobileGeneratedExperts,
   MobileApiError,
   promptMobileSession,
@@ -192,13 +189,6 @@ function ChatScreenContent() {
     [authorized],
   );
   const [presetState, refreshPreset] = useAgentPreset(sessionId, deviceId, workspaceId, fetchPreset);
-  const fetchExpert = useCallback(
-    (id: string, device: string, workspace: string) => authorized((serverUrl, token) =>
-      getSessionExpert(serverUrl, token, id, { deviceId: device, workspaceId: workspace }),
-    ),
-    [authorized],
-  );
-  const [expertState, refreshExpert] = useSessionExpert(sessionId, deviceId, workspaceId, fetchExpert);
   const expertTarget = deviceId && workspaceId ? `${deviceId}\u0000${workspaceId}` : null;
   const loadGeneratedExperts = useCallback(
     () => authorized((serverUrl, token) => getMobileGeneratedExperts(serverUrl, token, { deviceId, workspaceId })),
@@ -527,7 +517,6 @@ function ChatScreenContent() {
       if (mode === 'refresh') {
         setRefreshing(true);
         refreshPreset();
-        void refreshExpert();
         void refreshQueue().catch(() => undefined);
       }
       try {
@@ -566,7 +555,7 @@ function ChatScreenContent() {
         setRefreshing(false);
       }
     },
-    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshExpert, refreshQueue],
+    [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
   );
 
   useEffect(() => {
@@ -577,11 +566,8 @@ function ChatScreenContent() {
   }, [loadLatest]);
 
   const awaitingReply = sending || pendingReply !== null || transcript?.active === true;
-  const legacyExpertWarning = legacyExpertPromptBlocker(expertState.expert, expertState.loaded);
-  const expertSelectionBlocked = sending || awaitingReply || legacyExpertWarning !== null;
-  const expertSelectionDisabledReason = legacyExpertWarning
-    ? '当前会话含旧专家状态，不能同时选择专家'
-    : awaitingReply || sending ? '发送或执行中，完成后再选择专家' : null;
+  const expertSelectionBlocked = sending || awaitingReply;
+  const expertSelectionDisabledReason = awaitingReply || sending ? '发送或执行中，完成后再选择专家' : null;
   const expertRejection = transcript?.expertRejected && transcript.expertRejected.at > dismissedExpertRejectionAt
     ? transcript.expertRejected
     : null;
@@ -915,15 +901,6 @@ function ChatScreenContent() {
   const send = async () => {
     const text = draft.trim();
     const expert = selectedExpert;
-    // Refresh the Host projection on every send. An old current/pending selection,
-    // an unknown Host state, or an unreadable projection must never become an
-    // ordinary prompt simply because the retired selector is no longer visible.
-    const projection = await refreshExpert();
-    const blocker = legacyExpertPromptBlocker(projection, true);
-    if (blocker) {
-      Alert.alert('旧专家会话只读', blocker);
-      return;
-    }
     if (submittingPrompt.current || !canSubmitPrompt(text, attachments) || sending || uploadingAttachments || !canPrompt || modelPending) return;
     if (expert && awaitingReply) {
       Alert.alert('暂不能发送专家消息', '当前会话正在执行或等待响应，完成后再选择并发送专家。');
@@ -954,14 +931,6 @@ function ChatScreenContent() {
     }
     if (!readyToSend(stagedAttachments)) {
       submittingPrompt.current = false;
-      return;
-    }
-    // Upload may have taken time: recheck immediately before the prompt request.
-    const latestProjection = await refreshExpert();
-    const latestBlocker = legacyExpertPromptBlocker(latestProjection, true);
-    if (latestBlocker) {
-      submittingPrompt.current = false;
-      Alert.alert('旧专家会话只读', latestBlocker);
       return;
     }
     const stagedIds = attachmentIds(stagedAttachments);
@@ -1599,9 +1568,6 @@ function ChatScreenContent() {
             <View pointerEvents="box-none" style={styles.voiceStopExecutionAction}>
               {stopExecutionAction}
             </View>
-          ) : null}
-          {legacyExpertWarning ? (
-            <Text accessibilityRole="alert" style={[styles.attachmentFailure, { color: theme.warning }]}>{legacyExpertWarning}</Text>
           ) : null}
           {expertRejection ? (
             <View style={[styles.expertNotice, { backgroundColor: theme.warningSoft, borderColor: theme.warning }]}>

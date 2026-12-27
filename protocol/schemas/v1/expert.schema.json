@@ -176,15 +176,6 @@
       "properties": {"workspaceId": {"type": "string", "minLength": 1, "maxLength": 128}},
       "additionalProperties": false
     },
-    "SessionExpertGetParams": {
-      "type": "object",
-      "required": ["sessionId", "workspaceId"],
-      "properties": {
-        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
-        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128}
-      },
-      "additionalProperties": false
-    },
     "ExpertTextContentPart": {
       "type": "object",
       "required": ["type", "text"],
@@ -258,38 +249,6 @@
       "required": ["experts"],
       "properties": {"experts": {"type": "array", "items": {"$ref": "#/$defs/MobileExpertSummary"}}},
       "additionalProperties": false
-    },
-    "SessionExpertRef": {
-      "type": "object",
-      "required": ["expertId", "version", "sha256", "effectiveFromTurn", "selectionSeq"],
-      "properties": {
-        "expertId": {"type": "string", "minLength": 1, "maxLength": 128},
-        "version": {"type": "string", "minLength": 1, "maxLength": 128},
-        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-        "effectiveFromTurn": {"type": "integer", "minimum": 0},
-        "selectionSeq": {"type": "integer", "minimum": 0}
-      },
-      "additionalProperties": false
-    },
-    "MobileSessionExpertResponse": {
-      "type": "object",
-      "required": ["sessionId", "workspaceId", "status"],
-      "properties": {
-        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
-        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128},
-        "status": {"type": "string", "enum": ["ready", "unknown"]},
-        "current": {"$ref": "#/$defs/SessionExpertRef"},
-        "pending": {"$ref": "#/$defs/SessionExpertRef"},
-        "currentClear": {"const": true},
-        "pendingClear": {"const": true},
-        "error": {"type": "string", "minLength": 1, "maxLength": 512}
-      },
-      "allOf": [
-        {"not": {"required": ["current", "currentClear"]}},
-        {"not": {"required": ["pending", "pendingClear"]}}
-      ],
-      "additionalProperties": false,
-      "description": "Sequenced Host projection or explicit unknown. currentClear/pendingClear explicitly represent the ordinary assistant; current/currentClear and pending/pendingClear are mutually exclusive."
     },
     "MobileExpertPromptRequest": {
       "type": "object",

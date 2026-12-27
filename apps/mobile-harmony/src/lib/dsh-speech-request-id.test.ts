@@ -12,7 +12,6 @@ import { DshAsrUploadSession } from '@shared/lib/dsh-asr-upload';
 import * as generatedExpert from '@shared/lib/generated-expert';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
-import { legacyExpertPromptBlocker } from '@shared/lib/legacy-expert-guard';
 import { formatTime } from '@shared/lib/format';
 import { resolvePendingReply } from '@shared/lib/pending-reply';
 import { modelLabel } from '@shared/lib/session-model';
@@ -383,7 +382,6 @@ function chatScreenModules(
       useResponsiveLayout: () => ({ mode: 'compact', isExpanded: false, readingMaxWidth: 720, sheetMaxWidth: 560 }),
     },
     '@shared/hooks/use-agent-preset': { useAgentPreset: () => [{ preset: null, loaded: true }, async () => null] },
-    '@shared/hooks/use-session-expert': { useSessionExpert: () => [{ expert: null, loaded: true }, async () => null] },
     '@shared/hooks/use-generated-experts': {
       useGeneratedExperts: () => ({ data: [], loading: false, refreshing: false, error: null, refresh: async () => undefined }),
     },
@@ -437,7 +435,6 @@ function chatScreenModules(
     '@shared/lib/keyed-publish-queue': { KeyedPublishQueue },
     '@shared/lib/assistant-stream-state': assistantStreamState,
     '@shared/lib/interaction-feedback': { interactionBelongsToSession },
-    '@shared/lib/legacy-expert-guard': { legacyExpertPromptBlocker },
     '@shared/lib/generated-expert': generatedExpert,
     '@shared/lib/prompt-attachments': promptAttachments,
     '@shared/lib/turn-grouping': { groupTurns, runningTurnIndex, shouldShowTimeDivider },
