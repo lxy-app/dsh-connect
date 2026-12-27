@@ -16,7 +16,9 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use support::{assert_elapsed_between, raw_request, read_response, read_until_eof};
+use support::{
+    assert_connection_closed, assert_elapsed_between, raw_request, read_response, read_until_eof,
+};
 
 struct BinaryProcess {
     child: Child,
@@ -445,8 +447,8 @@ async fn signal_shutdown_exits(signum: i32) {
     );
 
     // Existing connections are closed as the process exits cleanly.
-    let _ = read_until_eof(&mut keepalive, Duration::from_secs(2)).await;
-    let _ = read_until_eof(&mut partial, Duration::from_secs(2)).await;
+    assert_connection_closed(&mut keepalive, Duration::from_secs(2)).await;
+    assert_connection_closed(&mut partial, Duration::from_secs(2)).await;
 
     process.force_kill().await;
 }
