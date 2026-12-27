@@ -155,6 +155,25 @@ pub async fn read_until_eof(stream: &mut TcpStream, wait: Duration) -> Vec<u8> {
     .expect("timed out waiting for server to close connection")
 }
 
+/// Asserts that the peer closes the socket. Process-exit tests accept a reset as
+/// well as EOF because Linux may report ECONNRESET when a process exits with an
+/// incomplete request still attached; either result proves the socket is closed.
+pub async fn assert_connection_closed(stream: &mut TcpStream, wait: Duration) {
+    timeout(wait, async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
+                Err(error) => panic!("read until connection close: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for server to close connection");
+}
+
 pub fn assert_elapsed_between(start: Instant, min: Duration, max: Duration, label: &str) {
     let elapsed = start.elapsed();
     assert!(
