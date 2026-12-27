@@ -12,6 +12,7 @@ pub use admin_operations::{
     AdminPendingRequest, AdminPromptTrendPoint, AdminSessionMetadata, AdminUserCounts,
 };
 mod admin_settings;
+pub mod admin_system_metrics;
 mod connector;
 mod events;
 mod expert;
@@ -28,6 +29,7 @@ mod transcript;
 
 pub use admin_interactions::{AdminInteractionDetail, AdminInteractionListResponse};
 pub use admin_settings::AdminRuntimeSettings;
+pub use admin_system_metrics::{AdminSystemMetrics, AdminSystemMetricsStatus};
 pub use attachment::{MobileAttachment, MobileAttachmentUploadResult, MobilePromptAttachment};
 pub use connector::{
     CommandFrame, ConnectorError, ConnectorErrorFrame, ConnectorHeader, ConnectorRequestFrame,

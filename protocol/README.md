@@ -3,7 +3,7 @@
 - `openapi.yaml`：Admin/App debug REST 与事件 WebSocket Upgrade 接口。
 - `asyncapi.yaml`：Connector 配对/命令/事件和 App 事件帧。
 - `schemas/v1/`：JSON Schema 2020-12 版本化 DTO 与 P0 错误码。
-- `schemas/v1/admin.schema.json`：Web Admin 登录、用户、设备、访问策略、运行会话、概览指标、审计与桌面配对生命周期 DTO；Admin 配对通过稳定 `pairingId` 跟踪，明文 code 仅在创建响应出现。
+- `schemas/v1/admin.schema.json`：Web Admin 登录、用户、设备、访问策略、运行会话、概览指标、审计、运行配置、当前进程资源指标（`AdminSystemMetrics`）与桌面配对生命周期 DTO；Admin 配对通过稳定 `pairingId` 跟踪，明文 code 仅在创建响应出现。
 - `schemas/v1/invitation.schema.json`：邀请创建/列表/吊销、邀请码校验、邮箱验证与账号激活 DTO。邀请只负责准入，激活固定创建 active `member`，不授予桌面设备或工作区权限。
 - `schemas/v1/mobile.schema.json`：手机用户登录、设备身份、有效用户权限、移动会话与令牌轮换 DTO。
 - `schemas/v1/personal.schema.json`：Web 自助配对、本人桌面/手机设备管理、display-safe 共享设备投影与按账号移动空间显示偏好 DTO。个人 `pair.challenge` 另带 Server 派生的 `ownerAccount`（显示名和邮箱），供桌面在授权前核对目标账号；旧 Admin/bootstrap 配对省略该字段。
@@ -16,6 +16,26 @@
 Server 是透明中继：会话、历史页和 follow 快照由 Connector 从 DSH Host API 获得，不能通过读取 DSH 文件生成。事件持久游标与实时流坐标不能混用；`assistant.stream` 不携带持久 `seq`。
 
 兼容 golden 的期望值以 Go 现行行为为基线，由 `server/internal/server/compat_golden_test.go` 和 Rust workspace 同时读取验证，不能在任一端单独改写。新增数值、raw JSON 或持久参数形状时，应先补充 fixture，再扩展实现；不能用未版本化的 JSON canonicalization 替代旧哈希算法。
+
+## Admin 当前进程资源指标（Rust Server 扩展）
+
+`GET /v1/admin/system-metrics` 是 **Rust Server 专属扩展**，Go Server 不实现该路由（Go 回退返回 `text/plain` 的路由级 404，客户端应以 `err instanceof ApiError && err.status === 404` 判定「当前后端不支持」并停止自动轮询）。`api_enabled=false` 的 health-only 模式不挂载该管理路由。该路径不改变 `/v1/admin/settings` 的 12 字段契约。
+
+- **鉴权与缓存**：权限与 `/v1/admin/settings` 相同（复用写级校验：Owner/Admin 与 bootstrap token 可读；无凭据、错误凭据、Mobile access token、Connector device token 均 401；Auditor/Member 403）。响应为裸 JSON 对象（无 `{data: ...}` 信封），200 与错误响应均带 `Cache-Control: no-store`。handler 只读取后台采样器的容量 1 `watch` 最新状态，不等待下次采样、不重新采样，也不探测 PostgreSQL。
+- **`AdminSystemMetrics` 字段**：9 个字段全部 `required`，`additionalProperties: false`：
+  - `status`：仅 `ok` 或 `warming_up`；不变量为 `status == "warming_up"` 当且仅当 `cpuUsagePercent == null`，且此时 `sampleWindowMs == null`。
+  - `sampledAt` / `processStartedAt`：`date-time`；`sampledAt` 是后台采样器写入快照的时刻，HTTP handler 原样返回，绝不改写为响应时间。
+  - `uptimeSeconds`：整数 `>=0`，同一采样时刻 `floor(sampledAt - processStartedAt)`。
+  - `cpuUsagePercent`：非空 `number` 在 `[0,100]`，`clamp(Process::cpu_usage() / logicalCpuCount, 0, 100)`；分母 `logicalCpuCount`（整数 `>=1`）必须等于同一个长生命周期 `sysinfo::System` 的 `cpus().len()`，不是 cgroup quota 也不是 `available_parallelism()`。非有限值或零分母视为本轮采样失败。
+  - `sampleWindowMs`：可空整数，非空时 `>=1`，由两次样本完成点的单调时钟（`Instant`）差值实测，不写死 5000。
+  - `memoryRssBytes`：整数 `>=0`，当前进程 RSS 物理内存字节数（非 VSZ，不含 Swap，不含 DB/Connector/preview-worker）。
+  - `threadCount`：可空整数，非空时 `>=0`；平台不支持线程采集（如 macOS 上 `sysinfo 0.34.2` 的 `Process::tasks()` 返回 `None`）时为 `null`，`threadCount == null` 不影响 `status`。
+- **采样与健康失败**：服务端每 5 秒采样一次（间隔大于 `sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`），`tokio::time::interval` 设置 `MissedTickBehavior::Skip` 防止休眠唤醒后 burst 补采样产生伪窗口；首次只建立 CPU 基线并发布 `warming_up`，其余真实指标正常返回。以下任一情况返回 `503` `ErrorResponse`：`error.code = "metrics_unavailable"`、`error.retryable = true`、固定通用 `message`（不含 OS 错误、路径或秘密）：
+  1. 最新一次采样失败（即使内存中仍保留上一次成功快照也不回放 `200 ok`）；
+  2. 采样任务已终止、panic 退出或正在关停；
+  3. 服务端按单调时钟计算最近成功快照年龄 `> 15` 秒。
+  采样日志只在失败状态迁移时写一条 WARN（白名单 `failure_kind`、`consecutive_failures`），持续失败不逐周期刷屏，恢复时写一条 INFO，正常采样不写 INFO。
+- **`goVersion` 兼容槽位**：`AdminRuntimeSettings.goVersion` 保留历史字段名不变。Go Server 返回 `runtime.Version()`（如 `go1.26.0`）；Rust Server 返回由 `crates/server/build.rs` 构建期注入并经 `AdminSettingsConfig.rust_version` 传入的规范化工具链版本（如 `rustc 1.100.1`）。Admin 前端以 `goVersion.startsWith('rustc ')` 决定显示「Rust 版本」或「Go 版本」。
 
 ## 邀请制账号准入 v1
 

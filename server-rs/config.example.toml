@@ -11,6 +11,12 @@ database_url = "postgres://dsh:dsh@127.0.0.1:5432/dsh_connect?sslmode=disable"
 listen_addr = "127.0.0.1:8787"
 server_url = "http://127.0.0.1:8787"
 
+# Log output format on synchronous stdout: "text" or "json" (lowercase only).
+# Omitting log_format defaults to "text" for backward compatibility; production
+# and Compose deployments explicitly select "json". Level/target filtering uses
+# RUST_LOG (default: "info,sqlx::query=warn"); non-empty invalid RUST_LOG fails startup.
+log_format = "json"
+
 # Optional comma-separated exact Origins for a separately hosted Admin SPA.
 # Empty keeps the Go-compatible loopback development defaults. All OPTIONS
 # requests are answered before routing; disallowed Origins receive no CORS headers.

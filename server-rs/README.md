@@ -80,7 +80,15 @@ curl --fail http://127.0.0.1:8787/healthz
 
 默认健康模式不会使用上述数据库 URL 建立连接。不要在 Go Server 已占用 8787 时以同一地址并行启动；可在 TOML 中同时调整 `listen_addr`、`server_url` 和下方 curl 端口。`make run-server-rs` 默认使用 `server-rs/config.toml`，也可通过 `DSH_CONNECT_RUST_CONFIG=/absolute/path/to/config.toml` 指定其他文件，该 Make 变量只用于生成 `--config` 参数。
 
-主入口会在每个 HTTP 请求完成后输出 `info` 级日志，包含 method、不含 query 的 path、HTTP status 和耗时；默认日志级别为 `info`，可用 `RUST_LOG` 调整。请求日志不记录 query、Header 或正文，避免 Access Token 和会话内容进入日志。
+主入口日志写入同步 stdout，不创建后台日志线程，也不写容器内文件。严格 TOML 可选字段 `log_format` 只接受小写 `"text"` 或 `"json"`：省略时缺省 `"text"` 以兼容现有部署（`binary.rs` 等仍按 `listen_addr=` 等文本 token 切词），`config.example.toml` 与生产/Compose 显式设置 `log_format = "json"`；非法值拒绝启动且不回显原值。回滚时改回 `log_format = "text"` 即可，字段白名单与秘密治理不随格式放宽。
+
+级别与过滤统一由 `RUST_LOG` 控制：未设置或为空字符串时使用缺省 `info,sqlx::query=warn`（普通日志 INFO，探活 access 日志 DEBUG，SQL 查询 statement 日志 WARN）；非空但非法（或非 UTF-8）时 fail-fast 拒绝启动，错误只给安全概括、不回显原始 `RUST_LOG`。不新增 `LOG_LEVEL`、TOML level 或 `RUST_LOG_FORMAT`。JSON 使用 `tracing-subscriber` 标准格式器：`flatten_event(true)`、`with_target(true)`、`with_current_span(true)`、`with_span_list(false)`、关闭 ANSI，并使用默认 `SystemTime` 输出 UTC RFC3339 时间（不启用 `time`/`local-time` feature）；JSON 顶层保留 `timestamp`、`level`、`target` 和事件字段，当前 span 放在 `span` 对象中。text 模式同样开启 `target`。
+
+HTTP access 事件采用 ADR 两段式层序：外层 `log_requests` 位于 `with_route_error_fallbacks` 外侧、`serve_mux_clean` 与 CORS 内侧，创建带 `http_request_id`、`method` 和初始空 `route` 的 `info_span!("http_request")` 并以 `.instrument(span)` 包裹下游；内层在 `.fallback` / `.method_not_allowed_fallback` 之后、`fallback_service(inner)` 之前只向当前 span `record("route", ...)`。事件白名单字段为 `event="http_request"`、`http_request_id`、`method`、`kind`（`http`/`ws_upgrade`）、`status`、`class`、`duration_ms`，以及 span 中的 `route`（Axum `MatchedPath` 模板，未匹配固定为 `"unmatched"`）和关联字段；同请求内部日志也会自动携带该 span 的 `http_request_id`/`route` 以串联排障。
+
+`http_request_id` 由 Server 用 `getrandom` 生成 16 字节随机值并编码为 32 位小写 hex；**不信任也不记录客户端 `X-Request-Id`**，不向响应新增 `X-Request-Id` 头。它不是持久命令 `requestId`，无幂等含义、不入库、不作为未来 Prometheus label。日志永不记录 query、Header（含 `Authorization`/`Cookie`/`X-Request-Id`）、请求/响应正文、会话正文、原始 WSS 帧、数据库 URL 或本地路径；`TRACE` 级别也不放宽此边界。探活 `/healthz`、`/readyz` access 事件为 DEBUG，其余完成请求为 INFO。
+
+明确保留的覆盖边界：CORS `OPTIONS` 204（最外层 CORS）以及路径规范化前的 `*` 400 / `307`（`serve_mux_clean`）在 access log 层之前短路，不产生 access 事件，也不记录 `307 Location`；慢头/431 在传输层连接阶段处理，保持连接 DEBUG；WS `101` 的 `duration_ms` 只覆盖握手而非整个 WS 会话；503 等业务失败由单条 access 事件按 `status`/`class` 表达，不叠加重复错误日志。主入口在 subscriber 初始化前发生的 TOML/参数错误只能走不含秘密的安全 stderr；subscriber 初始化后的启动/运行失败应以脱敏结构化 ERROR 加非零 `ExitCode` 结束，避免 `anyhow::Result` 向 stderr 额外打印非 JSON 的 `Error: ...` 链（由 `main.rs` 配套实现）。
 
 ## Docker 镜像
 
@@ -127,7 +135,7 @@ docker compose -f docker-compose.server-rs.yml --profile office-preview up -d
 
 启用 Compose profile 前，在根目录 `.env` 设置独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，并在挂载的 TOML 中设置相同的 `preview_worker_token` 与 `preview_worker_url = "http://preview-worker:8788"`。Worker 不发布宿主机端口，只与 Server 加入无外网的 `preview-internal` 网络。
 
-同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；Rust API 必须显式启用后才能登录。当前 Admin SPA 现役页面与激活/个人中心调用的管理 API（overview、users、devices、policies、sessions、approval-policy、interactions 只读投影、mobile-devices、invitations、audit、settings、`/v1/me/*` 与 `/v1/invitations/*`）均已在 `api_enabled=true` 模式挂接；旧 Expert 审核写接口与 Admin 代答 interaction 按退役/v1 边界不实现（Admin 页只读展示 pending，作答仅由 Mobile decision 完成）。`admin_origin` 提供 Go 兼容 CORS，路由级 404/405 为 Go plain text（业务 404 仍使用 v1 JSON），header/慢头/空闲连接防护由传输层执行；生产替换仍需完成 [TODO.md](TODO.md) 的真实环境验收。
+同一 Compose 还会启动独立 Admin Nginx 容器，默认地址为 `http://127.0.0.1:8080`，可用 `DSH_CONNECT_ADMIN_HTTP_PORT` 修改。Admin 托管 React 构建产物和 SPA 路由，并把同源 `/v1/`（含 WebSocket）代理到 `DSH_CONNECT_RUST_UPSTREAM`，默认 `http://server-rs:8787`。Admin 容器不读取后端 `.env`，不需要数据库或 Token；Rust API 必须显式启用后才能登录。当前 Admin SPA 现役页面与激活/个人中心调用的管理 API（overview、users、devices、policies、sessions、approval-policy、interactions 只读投影、mobile-devices、invitations、audit、settings、system-metrics、`/v1/me/*` 与 `/v1/invitations/*`）均已在 `api_enabled=true` 模式挂接；旧 Expert 审核写接口与 Admin 代答 interaction 按退役/v1 边界不实现（Admin 页只读展示 pending，作答仅由 Mobile decision 完成）。`admin_origin` 提供 Go 兼容 CORS，路由级 404/405 为 Go plain text（业务 404 仍使用 v1 JSON），header/慢头/空闲连接防护由传输层执行；生产替换仍需完成 [TODO.md](TODO.md) 的真实环境验收。
 
 显式启用 API 时挂载 `dsh-connect-rs-attachments:/data/attachments` 并配置外部 `server_url`；如需上传附件，确认 TOML 中 `attachments_mode = "readwrite"`。只有专用实例允许设置 `run_migrations=true`；不得让 Go/Rust 同时自动迁移同一数据库。无论是开发镜像还是 `release-server.yml` 发布的 Rust 镜像，镜像构建/发布本身都不构成生产切换、Go 替换或完整 v1 兼容承诺。
 
@@ -479,6 +487,7 @@ Admin 使用 bearer session，也接受配置后的 Bootstrap Bearer 并映射�
 - `POST /v1/admin/auth/logout` 撤销 session；`GET /v1/admin/auth/me` 返回无密码用户。auditor 可登录并只读访问管理页；active member 也可登录并仅获得个人资源身份，不获得全局 Admin 权限。个人配对码、桌面设备列表/改名/吊销、workspace 可见性和手机设备列表/吊销均已实现；所有写操作以持久 owner/user_id 为边界，复用撤权 gate 和订阅清理，手机吊销会清除全部 Access/Refresh 凭据。
 - `GET /v1/admin/interactions` 返回当前 pending approval/question 的只读投影，含审批原因与题目，不含决定、答案或文件系统路径。
 - `GET /v1/admin/settings` 仅 owner/admin 可读，返回 Server URL、token/session/command/attachment TTL、附件模式与大小限制，以及真实数据库探测。
+- `GET /v1/admin/system-metrics` 是 Rust 专属只读扩展，权限与 settings 相同；后台每 5 秒采样当前主进程，Admin 展示归一化 CPU、RSS 字节、运行时长与线程数（平台不支持时为 null）。handler 只读容量 1 的最新快照，不查数据库；首次 CPU 窗口为 `warming_up`，最新采样失败、任务终止或服务端快照超过 15 秒时返回 503 `metrics_unavailable`。Go 回退返回路由级 404，Admin 显示不支持并停止自动轮询。
 - `GET /v1/admin/overview?tz=<IANA>` 使用真实设备、用户、审计、pending 与会话聚合；prompt trend 按 PostgreSQL 幂等完成记录和 IANA/DST 日界统计 7 天，recentActivity 最多 8 条、sessions 最多 5 条，并返回实际 warnings，不再使用占位值。
 - `GET /v1/admin/users/{userId}/access-preview` 按 `(owner ∪ enabled policy) ∩ desktop grants ∩ visibility` 计算有效访问，隐藏/无 scopes 工作区不返回，在线状态来自真实 Hub。
 - 历史 Expert Release 提供只读列表与详情；退役 approve/reject/withdraw 和 Mobile Expert 目录/prompt 不注册路由。

@@ -18,6 +18,7 @@ mod idempotency_store;
 mod invitation;
 mod mobile_auth;
 mod pairing;
+pub mod process_metrics;
 mod prompt;
 mod revocation;
 
@@ -73,6 +74,10 @@ pub(crate) use pairing::validate_grants;
 pub use pairing::{
     NewPairingDevice, PairingChallenge, PairingCode, PairingCodeView, PairingComplete,
     PairingError, PairingService, PairingStore, Workspace,
+};
+pub use process_metrics::{
+    ProcessMetricsReading, ProcessMetricsSnapshot, ProcessMetricsSource,
+    SYSTEM_METRICS_MAX_SNAPSHOT_AGE,
 };
 pub use prompt::{
     GeneratedExpertRef, ModelSelection, PromptAccessError, PromptAuthorizer, PromptError,

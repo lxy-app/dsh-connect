@@ -161,6 +161,19 @@ export interface AdminSettings {
   generatedAt: string;
 }
 
+/** Read-only process resource snapshot from GET /v1/admin/system-metrics (Rust-only extension). */
+export interface AdminSystemMetrics {
+  status: 'ok' | 'warming_up';
+  sampledAt: string;
+  sampleWindowMs: number | null;
+  processStartedAt: string;
+  uptimeSeconds: number;
+  cpuUsagePercent: number | null;
+  logicalCpuCount: number;
+  memoryRssBytes: number;
+  threadCount: number | null;
+}
+
 export interface Overview {
   devices: Record<string, number>;
   users: Record<string, number>;
@@ -499,6 +512,10 @@ export const adminApi = {
 
   settings(signal?: AbortSignal): Promise<AdminSettings> {
     return request<AdminSettings>('/v1/admin/settings', { signal });
+  },
+
+  systemMetrics(signal?: AbortSignal): Promise<AdminSystemMetrics> {
+    return request<AdminSystemMetrics>('/v1/admin/system-metrics', { signal });
   },
 
   async users(signal?: AbortSignal): Promise<AdminUser[]> {

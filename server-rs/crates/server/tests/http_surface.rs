@@ -36,9 +36,11 @@ use tower::ServiceExt;
 use support::{raw_request, raw_request_with_head_flag};
 
 fn main_like_router(inner: Router, policy: CorsPolicy) -> Router {
-    // Mirrors main.rs layering: route fallbacks -> serve_mux_clean -> CORS (outermost).
+    // Mirrors main.rs layering: route fallbacks -> request logs -> serve_mux_clean -> CORS.
     http::with_cors(
-        http::with_route_error_fallbacks(inner).layer(middleware::from_fn(serve_mux_clean)),
+        http::with_route_error_fallbacks(inner)
+            .layer(middleware::from_fn(http::log_requests))
+            .layer(middleware::from_fn(serve_mux_clean)),
         policy,
     )
 }

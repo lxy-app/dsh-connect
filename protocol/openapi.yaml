@@ -442,6 +442,72 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/admin/system-metrics:
+    get:
+      tags: [admin]
+      operationId: getAdminSystemMetrics
+      summary: Read cached current-process resource metrics (Rust Server extension)
+      description: |
+        Rust Server extension only; Go Server does not implement this route.
+        Available to owner and admin roles as well as the bootstrap token. Returns
+        the latest cached snapshot for the current Server process without probing
+        PostgreSQL or waiting for the next sample. `status` is `warming_up` if and
+        only if `cpuUsagePercent` is null (and `sampleWindowMs` is then also null);
+        `threadCount` may be null on platforms without thread counting without
+        changing `status`. CPU percentage is normalized by the sampler's `sysinfo`
+        visible logical CPU count (not container CPU quota); RSS is in bytes and
+        `sampledAt` is the sampler timestamp, never rewritten per request. All
+        responses carry `Cache-Control: no-store`. A plain-text HTTP 404 from a Go
+        fallback backend means this extension is unsupported. Tokens, credentials,
+        database URLs, command lines, environment variables, and local paths are
+        never returned.
+      security:
+        - bootstrapBearer: []
+        - adminBearer: []
+      responses:
+        "200":
+          description: "Latest cached process metrics snapshot (`ok` or `warming_up`); bare JSON object with `Cache-Control: no-store`."
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/admin.schema.json#/$defs/AdminSystemMetrics}
+              examples:
+                ok:
+                  summary: Normalized CPU window available.
+                  value:
+                    status: ok
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    sampleWindowMs: 5003
+                    processStartedAt: "2026-12-21T00:16:42Z"
+                    uptimeSeconds: 533846
+                    cpuUsagePercent: 3.8
+                    logicalCpuCount: 8
+                    memoryRssBytes: 90602291
+                    threadCount: 16
+                warmingUp:
+                  summary: First CPU window not yet formed; other metrics are real values.
+                  value:
+                    status: warming_up
+                    sampledAt: "2026-12-27T04:34:08Z"
+                    sampleWindowMs: null
+                    processStartedAt: "2026-12-27T04:34:03Z"
+                    uptimeSeconds: 5
+                    cpuUsagePercent: null
+                    logicalCpuCount: 8
+                    memoryRssBytes: 90177536
+                    threadCount: 16
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503":
+          description: "Latest sample failed, sampler task terminated or is shutting down, or the last accepted snapshot is older than 15 seconds on the server monotonic clock. `Cache-Control: no-store` is set."
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/common.schema.json#/$defs/ErrorResponse}
+              example:
+                v: 1
+                error:
+                  code: metrics_unavailable
+                  message: process metrics are temporarily unavailable
+                  retryable: true
   /v1/admin/users:
     get:
       tags: [admin]

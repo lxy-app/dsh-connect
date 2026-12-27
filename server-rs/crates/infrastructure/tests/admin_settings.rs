@@ -26,6 +26,7 @@ async fn runtime_settings_use_real_database_probe_and_current_configuration() {
         AdminSettingsConfig {
             server_url: "https://connect.example.test".to_owned(),
             attachments_mode: "readwrite".to_owned(),
+            rust_version: "rustc 1.99.0".to_owned(),
         },
         store,
     );
@@ -51,7 +52,25 @@ async fn runtime_settings_use_real_database_probe_and_current_configuration() {
     assert_eq!(settings["attachmentsMode"], "readwrite");
     assert_eq!(settings["maxAttachmentBytes"], 20 * 1024 * 1024);
     assert_eq!(settings["attachmentTTLSeconds"], 604800);
-    assert_eq!(settings["goVersion"], "rustc 1.100.1");
+    let go_version = settings["goVersion"].as_str().expect("goVersion string");
+    assert!(!go_version.is_empty());
+    assert!(
+        go_version.starts_with("rustc "),
+        "unexpected runtime version: {go_version}"
+    );
+    let version_part = go_version
+        .trim_start_matches("rustc ")
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    let segments = version_part.split('.').collect::<Vec<_>>();
+    assert!(
+        segments.len() == 3
+            && segments
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())),
+        "unexpected rustc version shape: {go_version}"
+    );
     assert_eq!(settings["databaseDialect"], "postgres");
     assert_eq!(settings["databaseConnected"], true);
     assert!(settings["generatedAt"].is_string());

@@ -45,6 +45,9 @@ interface Scenario {
   personalDeviceLoads: number;
   sessionLoads: number;
   settingsLoads: number;
+  metricsLoads: number;
+  metricsStatus: number;
+  goVersion: string;
   policies: MockPolicy[];
   createdPolicies: Array<Omit<MockPolicy, 'policyId' | 'revision' | 'createdAt' | 'updatedAt'>>;
   approvalPolicy: MockApprovalPolicy;
@@ -69,6 +72,9 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
     personalDeviceLoads: 0,
     sessionLoads: 0,
     settingsLoads: 0,
+    metricsLoads: 0,
+    metricsStatus: 200,
+    goVersion: 'go1.26.0',
     policies: [],
     createdPolicies: [],
     approvalPolicy: {
@@ -163,12 +169,38 @@ async function mockAdminApi(page: Page, user: MockUser = owner): Promise<Scenari
         attachmentsMode: 'read',
         maxAttachmentBytes: 20971520,
         attachmentTTLSeconds: 604800,
-        goVersion: 'go1.26.0',
-        databaseDialect: 'postgresql',
+        goVersion: scenario.goVersion,
+        databaseDialect: 'postgres',
         databaseConnected: true,
         generatedAt: '2026-01-03T04:05:06Z',
         databaseUrl: 'postgres://secret-database-password@internal/db',
         bootstrapToken: 'secret-e2e-bootstrap-token',
+      });
+    }
+    if (path === '/v1/admin/system-metrics' && method === 'GET') {
+      scenario.metricsLoads += 1;
+      if (scenario.metricsStatus === 404) {
+        return route.fulfill({
+          status: 404,
+          contentType: 'text/plain',
+          body: '404 page not found\n',
+        });
+      }
+      if (scenario.metricsStatus !== 200) {
+        return json({
+          error: { code: 'metrics_unavailable', message: 'Process metrics unavailable', retryable: true },
+        }, scenario.metricsStatus);
+      }
+      return json({
+        status: 'ok',
+        sampledAt: '2026-12-27T04:34:08Z',
+        sampleWindowMs: 5003,
+        processStartedAt: '2026-12-21T00:16:42Z',
+        uptimeSeconds: 533846,
+        cpuUsagePercent: 3.8,
+        logicalCpuCount: 8,
+        memoryRssBytes: 90602291,
+        threadCount: 16,
       });
     }
     if (path === '/v1/admin/policies' && method === 'GET') return json({ policies: scenario.policies });
@@ -384,15 +416,78 @@ test('reads runtime settings without rendering unexpected secret fields', async 
   await page.goto('/settings');
   await expect(page.getByRole('heading', { name: '系统设置' })).toBeVisible();
   await expect(page.getByText('https://connect.example.com', { exact: true })).toBeVisible();
+  await expect(page.getByText('Go 版本', { exact: true })).toBeVisible();
   await expect(page.getByText('go1.26.0', { exact: true })).toBeVisible();
-  await expect(page.getByText('postgresql', { exact: true })).toBeVisible();
+  await expect(page.getByText('Rust 版本', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('postgres', { exact: true })).toBeVisible();
+  await expect(page.getByText('postgresql', { exact: true })).toHaveCount(0);
   await expect(page.getByText('已连接', { exact: true })).toBeVisible();
   await expect(page.getByText('APNs / FCM 推送', { exact: true })).toBeVisible();
   await expect(page.getByText('锁屏通知隐私', { exact: true })).toBeVisible();
   await expect(page.getByText('未接入', { exact: true })).toHaveCount(2);
   await expect(page.getByText(/secret-database-password/)).toHaveCount(0);
   await expect(page.getByText('secret-e2e-bootstrap-token', { exact: true })).toHaveCount(0);
+
+  await expect(page.getByText('Server 资源占用', { exact: true })).toBeVisible();
+  await expect(page.getByText('当前 Server 进程', { exact: true })).toBeVisible();
+  await expect(page.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(page.getByText('3.8%', { exact: true })).toBeVisible();
+  await expect(page.getByText('86.4 MiB', { exact: true })).toBeVisible();
+  await expect(page.getByText('6 天 4 小时', { exact: true })).toBeVisible();
+  await expect(page.getByText('16', { exact: true })).toBeVisible();
+  await expect(page.getByText(/演示数据/)).toHaveCount(0);
+
   expect(scenario.settingsLoads).toBeGreaterThanOrEqual(1);
+  expect(scenario.metricsLoads).toBeGreaterThanOrEqual(1);
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('labels rustc goVersion as Rust 版本 and renders process metrics', async ({ page }) => {
+  const scenario = await mockAdminApi(page);
+  scenario.goVersion = 'rustc 1.100.1';
+  await page.goto('/settings');
+
+  await expect(page.getByText('Rust 版本', { exact: true })).toBeVisible();
+  await expect(page.getByText('rustc 1.100.1', { exact: true })).toBeVisible();
+  await expect(page.getByText('Go 版本', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Server 资源占用', { exact: true })).toBeVisible();
+  await expect(page.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(page.getByText('3.8%', { exact: true })).toBeVisible();
+  expect(scenario.unexpectedRequests).toEqual([]);
+});
+
+test('treats plain-text 404 system-metrics as unsupported while keeping settings healthy and allowing manual re-probe', async ({ page }) => {
+  const scenario = await mockAdminApi(page);
+  scenario.metricsStatus = 404;
+  await page.goto('/settings');
+
+  await expect(page.getByText('当前后端不支持进程资源指标', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('当前 Server 未提供进程资源指标接口；可能为未启用 API 模式、较早版本或未开放该扩展的后端', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('当前 Server 进程', { exact: true })).toBeVisible();
+  await expect(page.getByText('https://connect.example.com', { exact: true })).toBeVisible();
+  await expect(page.getByText('已连接', { exact: true })).toBeVisible();
+  await expect(page.getByText('指标可用', { exact: true })).toHaveCount(0);
+
+  // Dev StrictMode may abort and replay the initial effect; once settled, 404 stops auto polling.
+  await expect.poll(() => scenario.metricsLoads).toBeGreaterThanOrEqual(1);
+  const settledLoads = scenario.metricsLoads;
+  await page.waitForTimeout(1_500);
+  expect(scenario.metricsLoads).toBe(settledLoads);
+
+  // Manual refresh re-probes the endpoint; repeated 404 keeps the neutral unsupported state.
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect.poll(() => scenario.metricsLoads).toBe(settledLoads + 1);
+  await expect(page.getByText('当前后端不支持进程资源指标', { exact: true })).toBeVisible();
+  await expect(page.getByText('https://connect.example.com', { exact: true })).toBeVisible();
+
+  // Once the backend provides metrics, manual re-probe restores live cards.
+  scenario.metricsStatus = 200;
+  await page.getByRole('button', { name: '重新检测' }).click();
+  await expect(page.getByText('指标可用', { exact: true })).toBeVisible();
+  await expect(page.getByText('3.8%', { exact: true })).toBeVisible();
+  await expect(page.getByText('当前后端不支持进程资源指标', { exact: true })).toHaveCount(0);
   expect(scenario.unexpectedRequests).toEqual([]);
 });
 

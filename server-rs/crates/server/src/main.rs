@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use clap::Parser;
 use dsh_connect_adapter::{
@@ -9,6 +9,7 @@ use dsh_connect_adapter::{
     admin_operations::{AdminOperationsParts, AdminOperationsService},
     admin_sessions::admin_session_router,
     admin_settings::{AdminSettingsConfig, AdminSettingsLimits, admin_settings_router_with_limits},
+    admin_system_metrics::admin_system_metrics_router,
     admin_users::admin_user_router,
     attachment_preview::{
         OfficePreviewError as AdapterPreviewError, OfficePreviewOutcome as AdapterPreviewOutcome,
@@ -58,6 +59,7 @@ use dsh_connect_infrastructure::{
         OfficePreview as CoreOfficePreview, PreviewConfig as CorePreviewConfig,
         PreviewError as CorePreviewError, PreviewService as CorePreviewService,
     },
+    process_metrics::{ProcessMetricsSamplerHandle, spawn_process_metrics_sampler},
     prompt::{PgPromptAuthorizer, PgPromptRevoker},
     telemetry::init_tracing,
 };
@@ -85,10 +87,29 @@ struct Arguments {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let config = AppConfig::from_file(&arguments.config)?;
-    init_tracing()?;
+    let config = match AppConfig::from_file(&arguments.config) {
+        Ok(config) => config,
+        Err(_) => {
+            eprintln!("could not load or validate Server configuration; check --config");
+            return ExitCode::FAILURE;
+        }
+    };
+    if init_tracing(config.log_format()).is_err() {
+        eprintln!("could not initialize Server tracing");
+        return ExitCode::FAILURE;
+    }
+    match run(config).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "DSH Connect Rust Server terminated with an internal error");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(config: AppConfig) -> anyhow::Result<()> {
     let listen_addr = config.listen_addr();
     let listener = TcpListener::bind(listen_addr).await?;
     let bound_addr = listener.local_addr()?;
@@ -190,6 +211,7 @@ async fn main() -> anyhow::Result<()> {
 
 struct ApiRuntime {
     database: PgDatabase,
+    process_metrics: ProcessMetricsSamplerHandle,
     hub: ConnectorHub,
     attachments: AttachmentService,
     preview: CorePreviewService,
@@ -201,6 +223,12 @@ struct ApiRuntime {
 }
 
 async fn shutdown_components(runtime: &ApiRuntime, deadline: Instant) {
+    run_bounded(
+        deadline,
+        "process metrics sampler",
+        runtime.process_metrics.shutdown(),
+    )
+    .await;
     run_bounded(deadline, "preview conversion", runtime.preview.shutdown()).await;
     run_bounded(deadline, "attachment fetch", runtime.attachments.shutdown()).await;
     run_bounded(deadline, "follow/event", runtime.follow.shutdown()).await;
@@ -242,6 +270,7 @@ async fn build_runtime(
             None,
         ));
     }
+    let process_metrics = spawn_process_metrics_sampler(shutdown.clone());
     let pool_config = PgPoolConfig::new(
         config.pg_max_connections(),
         Duration::from_millis(config.pg_acquire_timeout_ms()),
@@ -496,6 +525,7 @@ async fn build_runtime(
             AdminSettingsConfig {
                 server_url: config.server_url().to_owned(),
                 attachments_mode: config.attachments_mode().to_owned(),
+                rust_version: env!("DSH_CONNECT_BUILD_RUSTC").to_owned(),
             },
             AdminSettingsLimits {
                 mobile_access_token_ttl: mobile_auth_config.access_ttl,
@@ -503,6 +533,10 @@ async fn build_runtime(
                 attachment_ttl: attachments.attachment_ttl(),
             },
             Arc::new(PgAdminStore::new(database.clone())),
+        ))
+        .merge(admin_system_metrics_router(
+            admin.clone(),
+            process_metrics.reader(),
         ))
         .merge(admin_interaction_router(
             admin.clone(),
@@ -584,6 +618,7 @@ async fn build_runtime(
         router,
         Some(ApiRuntime {
             database,
+            process_metrics,
             hub,
             attachments,
             preview: preview_core,
