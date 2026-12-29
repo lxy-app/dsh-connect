@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DSH Connect · 专家中心三端原型</title>
+  <link rel="stylesheet" href="./assets/expert-hub/prototype.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">◕</span>
+      <div><strong>DSH Connect</strong><span>专家中心 · 高保真交互原型</span></div>
+    </div>
+    <nav class="view-tabs" aria-label="端侧视图">
+      <button type="button" data-view="desktop" class="active">桌面 DSH</button>
+      <button type="button" data-view="mobile">Mobile</button>
+      <button type="button" data-view="admin">Web Admin</button>
+    </nav>
+    <div class="top-actions">
+      <span class="demo-badge">演示数据 · 不连接真实服务</span>
+      <label class="scenario-label">场景
+        <select id="scenario" aria-label="切换演示场景">
+          <option value="normal">正常流程</option>
+          <option value="conflict">同名冲突</option>
+          <option value="offline">设备离线</option>
+          <option value="revision">远程修订变化</option>
+          <option value="revoked">安全撤回</option>
+          <option value="scan-error">公开扫描驳回</option>
+        </select>
+      </label>
+      <button type="button" class="icon-button" id="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
+      <button type="button" class="icon-button" id="reset-demo" aria-label="重置演示" title="重置演示">↻</button>
+    </div>
+  </header>
+  <div class="prototype-note">
+    <strong>评审边界</strong>：本原型只演示角色指令的发布、远程安装与召唤；不包含或安装 Skill/MCP。Mobile 仅缓存远程设备投影，不能安装或运行专家。旧版专家不在本原型兼容范围内。
+  </div>
+  <main id="app"></main>
+  <div id="modal-root" class="modal-root" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="./assets/expert-hub/prototype.js"></script>
+</body>
+</html>
