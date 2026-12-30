@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import type { RawData } from 'ws';
 import type {
+  AskUserQuestionAnswer,
   HostMessageFeedbackItem,
   HostMessageFeedbackService,
   HostQueueItem,
@@ -355,6 +356,68 @@ async function main(): Promise<void> {
     );
     assert.ok(!afterApproval.interactions.some((item) => item.interactionId === pendingApproval.interactionId),
       'a consumed interaction must not remain answerable');
+
+    // DSH 0.4 fixed/persistent permission approvals use the question waterfall.
+    // Their minimal action metadata must survive Server projection, and the
+    // exact selected label must round-trip without opening the native chain.
+    const fixedApproval = host.requestFixedApproval();
+    type PendingFixedApproval = PendingApproval & {
+      readonly questions?: readonly {
+        readonly id: string;
+        readonly intent?: unknown;
+        readonly approval?: { readonly approve: string; readonly reject: string;
+          readonly remember?: { readonly approve: string; readonly reject: string } };
+      }[];
+    };
+    let pendingFixed: PendingFixedApproval | undefined;
+    await waitFor(async () => {
+      const list = await mobileRequest<{ readonly interactions: readonly PendingFixedApproval[] }>(
+        '/v1/mobile/interactions', phone.accessToken,
+      );
+      pendingFixed = list.interactions.find((item) => item.kind === 'question'
+        && item.questions?.[0]?.approval !== undefined);
+      return pendingFixed !== undefined;
+    }, 'phone receives fixed approval metadata');
+    assert.ok(pendingFixed);
+    const fixedQuestion = pendingFixed.questions?.[0];
+    assert.equal(fixedQuestion?.intent, undefined, 'Host presentation intent must not cross the wire');
+    assert.deepEqual(fixedQuestion?.approval, {
+      approve: 'Allow for this session', reject: 'Deny',
+      remember: { approve: 'Always allow', reject: 'Always deny' },
+    });
+    await assert.rejects(mobileRequest(
+      `/v1/mobile/interactions/${pendingFixed.interactionId}/decision`, phone.accessToken,
+      { method: 'POST', body: {
+        requestId: `fixed-approval-custom-e2e-${Date.now()}-${process.pid}`,
+        answers: [{ id: 'cua-app-access', selected: ['Allow for this session'], custom: 'not allowed' }],
+      } },
+    ), /interaction_invalid/);
+    await mobileRequest(
+      `/v1/mobile/interactions/${pendingFixed.interactionId}/decision`, phone.accessToken,
+      { method: 'POST', body: {
+        requestId: `fixed-approval-e2e-${Date.now()}-${process.pid}`,
+        answers: [{ id: 'cua-app-access', selected: ['Always allow'] }],
+      } },
+    );
+    assert.deepEqual(await fixedApproval, { answers: [{ id: 'cua-app-access', selected: ['Always allow'] }] });
+    assert.equal(host.approvalDesktopCalls, 0, 'fixed phone decision must not open the native answerer');
+
+    const ownerFixedApproval = host.requestFixedApproval();
+    const currentRuntime = runtime;
+    assert.ok(currentRuntime !== null);
+    let ownerFixedPending: ReturnType<ConnectorRuntime['pendingForDesktop']>[number] | undefined;
+    await waitFor(async () => {
+      ownerFixedPending = currentRuntime.pendingForDesktop().find((item) => item.kind === 'question'
+        && item.questions?.[0]?.intent?.kind === 'approval');
+      return ownerFixedPending !== undefined;
+    }, 'Owner receives the fixed approval pending view');
+    assert.ok(ownerFixedPending);
+    assert.equal(currentRuntime.decideOnDesktop({
+      interactionId: ownerFixedPending.interactionId, kind: 'question',
+      answers: [{ id: 'cua-app-access', selected: ['Deny'] }],
+    }).accepted, true);
+    assert.deepEqual(await ownerFixedApproval, { answers: [{ id: 'cua-app-access', selected: ['Deny'] }] });
+    assert.equal(host.approvalDesktopCalls, 0, 'Owner fixed decision must not open the native answerer');
 
     // The same Host seam is also answerable from the desktop Owner panel while
     // the phone card exists. Desktop victory withdraws the Server copy, and a
@@ -1006,6 +1069,7 @@ async function main(): Promise<void> {
         'device token reconnect',
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
+        'fixed DSH approval: minimal action projection → free-text rejection → persistent phone and Owner label round-trips',
         'mobile workspaces/sessions/create/transcript/prompt',
         'mobile session.sync snapshot + empty delta + future-cursor repair + visibility fail-closed',
         'generated expert display projection preserves raw mobile transcript text',
@@ -1169,6 +1233,7 @@ interface HostFixture {
   feedbackDeleteCalls: number;
   setMessageFeedbackAvailable(available: boolean): void;
   requestApproval(): Promise<string>;
+  requestFixedApproval(): Promise<AskUserQuestionAnswer>;
   readonly uploads: { readonly kind: 'image' | 'file'; readonly name: string; readonly mime: string; readonly bytes: Uint8Array }[];
   readonly prompts: SessionPromptRequest[];
   readonly defaultModel: ModelSelection;
@@ -1267,6 +1332,28 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
         return Promise.resolve('rejected');
       };
       return listener(...([request, next] as never[])) as Promise<string>;
+    },
+    requestFixedApproval() {
+      const listener = interactionListeners.get('user-questions/request');
+      assert.ok(listener, 'Connector must register the Host question seam');
+      const request = {
+        agent: { id: existingSessionId },
+        questions: [{
+          id: 'cua-app-access', header: 'CUA 应用权限', question: 'Allow computer use to control Chrome?',
+          detail: 'Allow this session to control Chrome',
+          options: [{ label: 'Allow for this session' }, { label: 'Deny' }, { label: 'Always allow' }, { label: 'Always deny' }],
+          intent: {
+            kind: 'approval', approve: 'Allow for this session', reject: 'Deny',
+            remember: { approve: 'Always allow', reject: 'Always deny' },
+            subject: { name: 'Chrome', icon: 'https://example.test/icon.png' },
+          },
+        }],
+      };
+      const next = () => {
+        host.approvalDesktopCalls += 1;
+        return Promise.resolve({ answers: [] });
+      };
+      return listener(...([request, next] as never[])) as Promise<AskUserQuestionAnswer>;
     },
     uploads: [],
     prompts: [],

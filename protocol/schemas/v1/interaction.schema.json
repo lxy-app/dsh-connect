@@ -13,6 +13,27 @@
       },
       "additionalProperties": false
     },
+    "InteractionQuestionApprovalRemember": {
+      "type": "object",
+      "description": "Labels for the optional persistent allow/reject actions of a DSH 0.4 fixed permission approval.",
+      "required": ["approve", "reject"],
+      "properties": {
+        "approve": {"type": "string", "minLength": 1, "maxLength": 512},
+        "reject": {"type": "string", "minLength": 1, "maxLength": 512}
+      },
+      "additionalProperties": false
+    },
+    "InteractionQuestionApproval": {
+      "type": "object",
+      "description": "DSH 0.4 fixed permission approval marker and action labels. Never carries Host subject/display/icon or kind. Runtime ingest additionally requires data.kind='question', exactly one question, multiSelect not true, non-blank detail (maxLength 4096), mutually distinct non-blank labels of at most 512 characters, and options whose labels exactly equal the 2 action labels (or 4 when remember is present). Answered via kind='question' + answers with exactly one selected option label and no non-empty custom.",
+      "required": ["approve", "reject"],
+      "properties": {
+        "approve": {"type": "string", "minLength": 1, "maxLength": 512},
+        "reject": {"type": "string", "minLength": 1, "maxLength": 512},
+        "remember": {"$ref": "#/$defs/InteractionQuestionApprovalRemember"}
+      },
+      "additionalProperties": false
+    },
     "InteractionQuestion": {
       "type": "object",
       "required": ["id", "question"],
@@ -22,7 +43,22 @@
         "detail": {"type": "string", "maxLength": 4096},
         "header": {"type": "string", "maxLength": 512},
         "options": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/InteractionQuestionOption"}},
-        "multiSelect": {"type": "boolean"}
+        "multiSelect": {"type": "boolean"},
+        "approval": {"$ref": "#/$defs/InteractionQuestionApproval"}
+      },
+      "additionalProperties": false
+    },
+    "InteractionAudienceResponse": {
+      "type": "object",
+      "description": "Result payload of a Connector `interaction.audience` request. `fixedApproval` is optional in this schema so older Server responses ({watching, ttlMs?}) remain valid; new Servers always serialize `fixedApproval: true`. `fixedApproval` never changes `watching` or `ttlMs` semantics: Connector must still honor `watching`/`ttlMs` as before and hand fixed permission approvals (`questions[].approval`) straight to the desktop unless `fixedApproval === true`.",
+      "required": ["watching"],
+      "properties": {
+        "watching": {"type": "boolean"},
+        "ttlMs": {"type": "integer"},
+        "fixedApproval": {
+          "type": "boolean",
+          "description": "Capability flag: Server losslessly preserves InteractionQuestion.approval on ingest/list and enforces fixed-approval decision validation. Always true on new Servers; omitted on older Servers."
+        }
       },
       "additionalProperties": false
     },
@@ -58,7 +94,7 @@
     },
     "InteractionAnswer": {
       "type": "object",
-      "description": "One answered question. `custom` overrides a single-select choice and supplements multi-select choices.",
+      "description": "One answered question. `custom` overrides a single-select choice and supplements multi-select choices, except on questions carrying `approval` where exactly one offered `selected` label is required and non-empty `custom` is forbidden.",
       "required": ["id", "selected"],
       "properties": {
         "id": {"type": "string", "minLength": 1},

@@ -21,8 +21,23 @@ interface PendingDesktopInteraction {
   readonly questions?: readonly {
     readonly id: string; readonly question: string; readonly detail?: string; readonly header?: string;
     readonly multiSelect?: boolean; readonly options?: readonly { readonly label: string; readonly description?: string }[];
+    readonly intent?: {
+      readonly kind: 'approval'; readonly approve: string; readonly reject: string;
+      readonly remember?: { readonly approve: string; readonly reject: string };
+    };
   }[];
   readonly expiresAt: string;
+}
+
+type PendingQuestionDrafts = Record<string, { selected: string[]; custom: string }>;
+
+function fixedApprovalReady(item: PendingDesktopInteraction, drafts: PendingQuestionDrafts): boolean {
+  const questions = item.questions ?? [];
+  if (!questions.some((question) => question.intent?.kind === 'approval')) return true;
+  if (item.kind !== 'question' || questions.length !== 1 || questions[0]?.intent?.kind !== 'approval') return false;
+  const question = questions[0];
+  const draft = drafts[`${item.interactionId}:${question.id}`];
+  return draft?.selected.length === 1 && !draft.custom.trim();
 }
 
 interface LocalAssetInventory {
@@ -949,7 +964,7 @@ window.__ModuleLoader__.load({
       const lockedIds = useRef(new Set<string>());
       const uncertainIds = useRef(new Set<string>());
       const [snapshot, setSnapshot] = useState(snapshotRef.current);
-      const [draft, setDraft] = useState<Record<string, { selected: string[]; custom: string }>>({});
+      const [draft, setDraft] = useState<PendingQuestionDrafts>({});
       const [busy, setBusy] = useState<{ sessionId: string; id: string } | null>(null);
       const [uncertain, setUncertain] = useState<{ sessionId: string; ids: readonly string[] }>({ sessionId: '', ids: [] });
       const [feedback, setFeedback] = useState<{ sessionId: string; items: readonly { id: string; text: string; until: number }[] }>({ sessionId: '', items: [] });
@@ -1041,10 +1056,12 @@ window.__ModuleLoader__.load({
           || lockedIds.current.has(item.interactionId) || fetchError?.sessionId === sessionId
           || Date.parse(item.expiresAt) <= Date.now()
           || uncertainIds.current.has(item.interactionId)) return;
+        if (item.kind === 'question' && !takeover && !fixedApprovalReady(item, draft)) return;
         inflightDecision.current = item.interactionId;
         const answers = item.questions?.map((question) => {
           const answer = draft[`${item.interactionId}:${question.id}`];
-          return { id: question.id, selected: answer?.selected ?? [], ...(answer?.custom.trim() ? { custom: answer.custom.trim() } : {}) };
+          return { id: question.id, selected: answer?.selected ?? [],
+            ...(question.intent?.kind !== 'approval' && answer?.custom.trim() ? { custom: answer.custom.trim() } : {}) };
         });
         setBusy({ sessionId, id: item.interactionId });
         try {
@@ -1115,7 +1132,7 @@ window.__ModuleLoader__.load({
                       : [...answer.selected, option.label]
                     : [option.label]),
                 }), ` ${option.label}`, option.description && h('small', null, ` — ${option.description}`))),
-              h('input', { type: 'text', className: 'dsc-input', value: answer.custom, disabled: blocked,
+              question.intent?.kind !== 'approval' && h('input', { type: 'text', className: 'dsc-input', value: answer.custom, disabled: blocked,
                 maxLength: 4096, placeholder: t('questionCustom'), 'aria-label': `${question.question} — ${t('questionCustom')}`,
                 onChange: (event) => updateQuestion(key, answer.selected, event.target.value) }));
           }),
@@ -1124,7 +1141,7 @@ window.__ModuleLoader__.load({
               ? h(React.Fragment, null,
                 h(Button, { disabled: blocked, onClick: () => void submit(item, 'reject') }, busy?.id === item.interactionId ? t('deciding') : t('rejectOnce')),
                 h(Button, { primary: true, disabled: blocked, onClick: () => void submit(item, 'allow-once') }, busy?.id === item.interactionId ? t('deciding') : t('allowOnce')))
-              : h(Button, { primary: true, disabled: blocked, onClick: () => void submit(item) }, busy?.id === item.interactionId ? t('deciding') : t('sendAnswers')),
+              : h(Button, { primary: true, disabled: blocked || !fixedApprovalReady(item, draft), onClick: () => void submit(item) }, busy?.id === item.interactionId ? t('deciding') : t('sendAnswers')),
             h(Button, { disabled: blocked, onClick: () => void submit(item, undefined, true) }, busy?.id === item.interactionId ? t('takingOver') : t('takeover'))));
       }),
       currentFeedback.map((item) => h('div', { key: item.id, className: 'dsc-session-dock-result', role: 'status' }, item.text)))));
@@ -1678,7 +1695,7 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState<ConnectorStatus | null>(null);
       const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
       const [pendingInteractions, setPendingInteractions] = useState<readonly PendingDesktopInteraction[]>([]);
-      const [questionDraft, setQuestionDraft] = useState<Record<string, { selected: string[]; custom: string }>>({});
+      const [questionDraft, setQuestionDraft] = useState<PendingQuestionDrafts>({});
       const [serverUrl, setServerUrl] = useState('');
       const [pairingCode, setPairingCode] = useState('');
       const [deviceName, setDeviceName] = useState('DSH Desktop');
@@ -1840,9 +1857,11 @@ window.__ModuleLoader__.load({
       };
 
       const decide = (item: PendingDesktopInteraction, decision?: 'allow-once' | 'reject'): void => {
+        if (item.kind === 'question' && !fixedApprovalReady(item, questionDraft)) return;
         const answers = item.questions?.map((question) => {
           const draft = questionDraft[`${item.interactionId}:${question.id}`];
-          return { id: question.id, selected: draft?.selected ?? [], ...(draft?.custom.trim() ? { custom: draft.custom.trim() } : {}) };
+          return { id: question.id, selected: draft?.selected ?? [],
+            ...(question.intent?.kind !== 'approval' && draft?.custom.trim() ? { custom: draft.custom.trim() } : {}) };
         });
         void run('decide', async () => {
           await call(ctx, 'interaction.decide', {
@@ -1958,7 +1977,7 @@ window.__ModuleLoader__.load({
                             : [...draft.selected, option.label]
                           : [option.label]),
                       }), ` ${option.label}`, option.description && h('small', null, ` — ${option.description}`))),
-                    h('input', { type: 'text', className: 'dsc-input', value: draft.custom,
+                    question.intent?.kind !== 'approval' && h('input', { type: 'text', className: 'dsc-input', value: draft.custom,
                       placeholder: t('questionCustom'), disabled: blocked, maxLength: 4096,
                       onChange: (event) => updateQuestion(key, draft.selected, event.target.value) }));
                 }),
@@ -1967,7 +1986,7 @@ window.__ModuleLoader__.load({
                     ? h(React.Fragment, null,
                       h(Button, { disabled: blocked, onClick: () => decide(item, 'reject') }, t('rejectOnce')),
                       h(Button, { primary: true, disabled: blocked, onClick: () => decide(item, 'allow-once') }, busy === 'decide' ? t('deciding') : t('allowOnce')))
-                    : h(Button, { primary: true, disabled: blocked, onClick: () => decide(item) }, busy === 'decide' ? t('deciding') : t('sendAnswers')),
+                    : h(Button, { primary: true, disabled: blocked || !fixedApprovalReady(item, questionDraft), onClick: () => decide(item) }, busy === 'decide' ? t('deciding') : t('sendAnswers')),
                   h(Button, { disabled: blocked, onClick: () => takeOver(item.interactionId) }, busy === 'takeover' ? t('takingOver') : t('takeover'))));
             })),
           settingsCard,

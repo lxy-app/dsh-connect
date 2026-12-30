@@ -164,7 +164,7 @@ export class ConnectorRuntime extends EventEmitter {
   }
 
   /** Whether any authorized phone can receive this approval, and Server TTL. */
-  async interactionAudience(workspaceId: string): Promise<{ watching: boolean; ttlMs?: number }> {
+  async interactionAudience(workspaceId: string): Promise<{ watching: boolean; ttlMs?: number; fixedApproval?: boolean }> {
     if (!this.#transport.connected) return { watching: false };
     const result = await this.#callServer('interaction.audience', { workspaceId }, 2_000);
     if (!isRecord(result)) return { watching: false };
@@ -172,6 +172,7 @@ export class ConnectorRuntime extends EventEmitter {
     return {
       watching: result.watching === true,
       ...(typeof ttlMs === 'number' ? { ttlMs } : {}),
+      fixedApproval: result.fixedApproval === true,
     };
   }
 

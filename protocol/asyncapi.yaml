@@ -16,6 +16,13 @@ info:
     `interaction.audience.watching` denotes an authorized active mobile device,
     not foreground polling. Server answers with `result` or `error` using the
     same requestId. Server never reads DSH session files.
+    `interaction.audience` result conforms to
+    `interaction.schema.json#/$defs/InteractionAudienceResponse` and adds optional
+    capability flag `fixedApproval` (schema-optional so older Server responses
+    stay valid; new Servers always serialize `fixedApproval: true` indicating
+    lossless preservation of `InteractionQuestion.approval`). It does not change
+    `watching` or `ttlMs` semantics; Connectors must hand fixed approvals to the
+    desktop when `fixedApproval !== true`.
 defaultContentType: application/json
 servers:
   local:
@@ -48,7 +55,9 @@ channels:
         idempotent `session.queue.update` (remove/steer an existing item), durable idempotent `session.model.select`, prompt-scoped
         `session.feedback.list`, requestId-correlated `session.feedback.put/delete`
         (messageId, rating/category/note and opaque ifVersion), and one-shot
-        `interaction.respond` decisions. `expert.generated.list` (read) returns the
+        `interaction.respond` decisions. For `interaction.audience` results, Server
+        always includes `fixedApproval: true` (older Servers omit it); `watching`
+        and `ttlMs` keep their existing meaning. `expert.generated.list` (read) returns the
         desktop's display-safe local generated-expert directory. Durable idempotent
         `session.generated-expert.prompt` accepts the ordinary prompt fields plus
         `expert:{name,revision}` and requires `mode=queue`; the Connector re-checks
@@ -95,6 +104,14 @@ channels:
         Connector publishes `interaction.request` / `interaction.resolved` events
         for DSH approvals and user questions; the Server stores the pending prompt
         in memory (never in DSH files) and drops it when the Connector disconnects.
+        A question in `interaction.request` may carry optional bounded `approval`
+        `{approve, reject, remember?: {approve, reject}}` (additionalProperties false,
+        labels 1..512 characters) to mark a DSH 0.4 fixed permission approval on
+        `kind='question'`; it never carries Host `subject`/`display`/`icon`/`kind`.
+        Server ingest drops malformed projections fail-closed (requires exactly
+        one non-multiSelect question, non-blank detail, mutually distinct labels,
+        and options exactly matching the 2 or 4 action labels), and answers still
+        use `interaction.respond` with `kind='question'` and one-option `answers`.
       message:
         oneOf:
           - $ref: schemas/v1/pairing.schema.json#/$defs/PairStart

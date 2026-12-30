@@ -355,6 +355,8 @@ test('Session dock registers a list entry and filters one Host session before re
   assert.match(dock, /interaction\.decide/);
   assert.match(dock, /interaction\.takeover/);
   assert.match(dock, /question\.options\?\.map/);
+  assert.match(dock, /fixedApprovalReady/);
+  assert.match(dock, /question\.intent\?\.kind !== 'approval'/);
   assert.match(dock, /decision === 'allow-once' \? 'decisionAllowed' : 'decisionRejected'/);
   assert.match(dock, /item\.kind === 'question' \? 'questionAnswered'/);
   assert.match(dock, /Date\.parse\(item\.expiresAt\) <= Date\.now\(\)/);

@@ -357,6 +357,8 @@ paths:
         and question forms. Answers, session content and credentials are never
         returned. This is a read-only Admin projection; no Admin decision endpoint
         is provided, and only the existing mobile decision flow may answer one.
+        Questions carrying the optional `approval` object expose only its bounded
+        action labels, never Host subject/display/icon metadata.
       security:
         - bootstrapBearer: []
         - adminBearer: []
@@ -2775,6 +2777,16 @@ paths:
         currently waiting on. Requires an effective user-policy `approve` scope for the desktop
         and workspace. Expired and already-decided requests are never returned;
         settled requests simply disappear from the next poll.
+        A question whose `approval` is present is a DSH 0.4 fixed permission
+        approval projected on `kind="question"`: the Server only ingests it when
+        there is exactly one single-select question with non-blank `detail`,
+        mutually distinct non-blank action labels (each 1..512 characters, with
+        2 labels for `approve`/`reject` or 4 when `remember` is present), and
+        `options` labels exactly matching those action labels.
+        Connector only forwards such fixed-approval questions to Servers whose
+        `interaction.audience` result reports `fixedApproval: true` (capability
+        flag in `interaction.schema.json#/$defs/InteractionAudienceResponse`,
+        additive to `watching`/`ttlMs`); otherwise they stay on the desktop.
       security:
         - mobileBearer: []
       parameters:
@@ -2800,6 +2812,12 @@ paths:
         which resolves the matching DSH waterfall. Failed delivery releases
         the Server claim; a desktop decision can win in the meantime, in which
         case a late phone decision fails rather than executing again.
+        For a question carrying `approval`, the body still uses `kind="question"`
+        semantics (`answers`, not `decision`): `answers` must contain exactly one
+        entry matching the question `id`, with `selected` holding exactly one of
+        its offered option labels and `custom` omitted or empty. Malformed or
+        extra answers, multi-select choices and non-empty `custom` are rejected
+        fail-closed and the Connector re-validates before resolving DSH.
       security:
         - mobileBearer: []
       parameters:

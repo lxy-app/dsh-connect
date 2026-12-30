@@ -194,9 +194,18 @@
       "name": "interaction audience preserves numeric ttlMs",
       "value": {
         "watching": true,
-        "ttlMs": 600000
+        "ttlMs": 600000,
+        "fixedApproval": true
       },
-      "json": "{\"ttlMs\":600000,\"watching\":true}"
+      "json": "{\"fixedApproval\":true,\"ttlMs\":600000,\"watching\":true}"
+    },
+    {
+      "name": "interaction audience without ttl preserves fixedApproval capability",
+      "value": {
+        "watching": false,
+        "fixedApproval": true
+      },
+      "json": "{\"fixedApproval\":true,\"watching\":false}"
     }
   ]
 }

@@ -5,6 +5,13 @@ import { ActionButton } from '@/components/action-button';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { interactionFeedbackText, interactionPendingText, remainingInteractionSeconds, type InteractionFeedback } from '@shared/lib/interaction-feedback';
+import {
+  fixedApprovalAnswer,
+  interactionApprovalInvalid,
+  interactionHasFixedApproval,
+  interactionQuestionSelectionReady,
+  isFixedApprovalQuestion,
+} from '@shared/lib/session-interaction-presentation';
 import type { MobileInteraction, MobileInteractionAnswer } from '@shared/types/mobile';
 
 type InteractionCardProps = {
@@ -37,6 +44,9 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
   const [custom, setCustom] = useState<Record<string, string>>({});
   const questions = interaction.questions ?? [];
   const isApproval = interaction.kind === 'approval';
+  const hasFixedApproval = interactionHasFixedApproval(interaction);
+  const approvalInvalid = interactionApprovalInvalid(interaction);
+  const selectionReady = interactionQuestionSelectionReady(interaction, selected);
 
   const toggleOption = (questionId: string, label: string, multi: boolean) => {
     setSelected((current) => {
@@ -52,16 +62,23 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
   };
 
   const submitQuestion = () => {
-    onDecision({
-      answers: questions.map((question) => {
+    if (unavailable || !selectionReady) return;
+    const answers: MobileInteractionAnswer[] = [];
+    for (const question of questions) {
+      if (question.approval !== undefined) {
+        const answer = fixedApprovalAnswer(question, selected[question.id]);
+        if (!answer) return;
+        answers.push(answer);
+      } else {
         const text = custom[question.id]?.trim() ?? '';
-        return {
+        answers.push({
           id: question.id,
           selected: selected[question.id] ?? [],
           ...(text ? { custom: text } : {}),
-        };
-      }),
-    });
+        });
+      }
+    }
+    onDecision({ answers });
   };
 
   return (
@@ -69,7 +86,7 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
       <View style={styles.head}>
         <View style={[styles.badge, { backgroundColor: theme.accentSoft }]}>
           <Text style={[styles.badgeText, { color: theme.accent }]}>
-            {isApproval ? '工具审批' : '需要回答'}
+            {isApproval ? '工具审批' : hasFixedApproval ? '权限审批' : '需要回答'}
           </Text>
         </View>
         <Text numberOfLines={1} style={[styles.meta, { color: theme.textSecondary }]}>
@@ -106,6 +123,9 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
         <View style={styles.questions}>
           {questions.map((question) => {
             const chosen = selected[question.id] ?? [];
+            const fixedApproval = question.approval !== undefined;
+            const optionDisabled = unavailable
+              || (fixedApproval && (approvalInvalid || !isFixedApprovalQuestion(question)));
             return (
               <View key={question.id} style={styles.question}>
                 {question.header ? (
@@ -126,10 +146,10 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
                       return (
                         <Pressable
                           accessibilityRole="radio"
-                          accessibilityState={{ checked: active }}
+                          accessibilityState={{ checked: active, disabled: optionDisabled }}
                           key={option.label}
-                          disabled={unavailable}
-                          onPress={() => toggleOption(question.id, option.label, question.multiSelect === true)}
+                          disabled={optionDisabled}
+                          onPress={() => toggleOption(question.id, option.label, !fixedApproval && question.multiSelect === true)}
                           style={[
                             styles.option,
                             {
@@ -151,24 +171,34 @@ export function InteractionCard({ interaction, busy, feedback, onDecision }: Int
                     })}
                   </View>
                 ) : null}
-                <TextInput
-                  accessibilityLabel={`补充回答：${question.question}`}
-                  editable={!unavailable}
-                  multiline
-                  maxLength={4_096}
-                  placeholder="输入你的答案（可选）"
-                  placeholderTextColor={theme.textSecondary}
-                  value={custom[question.id] ?? ''}
-                  onChangeText={(text) => setCustom((current) => ({ ...current, [question.id]: text }))}
-                  style={[
-                    styles.input,
-                    { color: theme.text, borderColor: theme.border, backgroundColor: theme.background },
-                  ]}
-                />
+                {!fixedApproval ? (
+                  <TextInput
+                    accessibilityLabel={`补充回答：${question.question}`}
+                    editable={!unavailable}
+                    multiline
+                    maxLength={4_096}
+                    placeholder="输入你的答案（可选）"
+                    placeholderTextColor={theme.textSecondary}
+                    value={custom[question.id] ?? ''}
+                    onChangeText={(text) => setCustom((current) => ({ ...current, [question.id]: text }))}
+                    style={[
+                      styles.input,
+                      { color: theme.text, borderColor: theme.border, backgroundColor: theme.background },
+                    ]}
+                  />
+                ) : null}
               </View>
             );
           })}
-          <ActionButton label="提交回答" loading={busy} disabled={unavailable} onPress={submitQuestion} />
+          {approvalInvalid ? (
+            <Text style={[styles.reason, { color: theme.warning }]}>审批选项异常，当前无法提交，请在桌面处理。</Text>
+          ) : null}
+          <ActionButton
+            label={hasFixedApproval ? '提交决定' : '提交回答'}
+            loading={busy}
+            disabled={unavailable || !selectionReady}
+            onPress={submitQuestion}
+          />
         </View>
       )}
     </View>

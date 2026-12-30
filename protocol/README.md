@@ -7,7 +7,7 @@
 - `schemas/v1/invitation.schema.json`：邀请创建/列表/吊销、邀请码校验、邮箱验证与账号激活 DTO。邀请只负责准入，激活固定创建 active `member`，不授予桌面设备或工作区权限。
 - `schemas/v1/mobile.schema.json`：手机用户登录、设备身份、有效用户权限、移动会话与令牌轮换 DTO。
 - `schemas/v1/personal.schema.json`：Web 自助配对、本人桌面/手机设备管理、display-safe 共享设备投影与按账号移动空间显示偏好 DTO。个人 `pair.challenge` 另带 Server 派生的 `ownerAccount`（显示名和邮箱），供桌面在授权前核对目标账号；旧 Admin/bootstrap 配对省略该字段。
-- `schemas/v1/interaction.schema.json`：远程审批/提问事件、一次性决定与手机投影 DTO。
+- `schemas/v1/interaction.schema.json`：远程审批/提问事件、一次性决定与手机投影 DTO；`InteractionQuestion.approval` 为可选 DSH 0.4 固定权限审批标记与动作标签。
 - `schemas/v1/speech.schema.json`：DSH 原生 ASR/TTS 手机 REST DTO 与 Connector command params；音频只作为临时 unary 结果，不进入 Session 事件。
 - `fixtures/v1/server_compat.json`：兼容 golden，固定持久 requestHash、Mobile wire requestId、结果 requestId 反映射与 durable params 的 JSON 编码。
 
@@ -94,11 +94,15 @@ App REST         GET  /v1/mobile/interactions
 App REST         POST /v1/mobile/interactions/{interactionId}/decision
 ```
 
-- 转发前 Connector 通过 `interaction.audience`（桌面 Connector 的 request 信封）确认该工作区是否存在具备有效 `approve` 授权的活跃手机设备；v1 响应保持 `{watching:boolean, ttlMs?:number}`，其中 `watching` 表示授权可投递，**不要求手机最近几秒处于前台或轮询**。`ttlMs` 是 Server 当前审批有效期上限，Connector 预留 1 秒传输裕量；旧 Server 仍以最近轮询判定 `watching`，且未返回 `ttlMs` 时退回不超过 6 秒的旧窗口。无有效手机授权时直接走桌面原生链，不下发手机副本。
+- 转发前 Connector 通过 `interaction.audience`（桌面 Connector 的 request 信封）确认该工作区是否存在具备有效 `approve` 授权的活跃手机设备；v1 响应为 `InteractionAudienceResponse`（`interaction.schema.json#/$defs/InteractionAudienceResponse`）：`{watching:boolean, ttlMs?:number, fixedApproval?:boolean}`，其中 `watching` 表示授权可投递，**不要求手机最近几秒处于前台或轮询**。`ttlMs` 是 Server 当前审批有效期上限，Connector 预留 1 秒传输裕量；旧 Server 仍以最近轮询判定 `watching`，且未返回 `ttlMs` 时退回不超过 6 秒的旧窗口。无有效手机授权时直接走桌面原生链，不下发手机副本。`fixedApproval` 为 additive 能力标记（schema 中可选以兼容旧 Server 响应；新 Server 在所有分支固定序列化 `fixedApproval: true`），表示 Server 能无损保留 `InteractionQuestion.approval` 并执行固定审批 decision 校验；它**不改变 `watching`/`ttlMs` 语义**，Connector 在 `fixedApproval !== true`（旧 Server 省略或非 `true`）时把固定权限审批立即交回桌面原生链，防止旧 Server 丢弃 `approval` 字段后降级成通用提问。
 - `interaction.request` 仍使用标准 `event` 信封与真实 `sessionId`；Server 只存内存待处理表，不落 DSH 文件，Connector 断连或 Server 重启即清空。
 - 用户所有者/策略访问与桌面设备授权都必须含 `approve`，且该账号未隐藏此空间；`interaction.audience` 同样经过 ownership+visibility，Server 在决定时再次校验用户、设备、工作区与 scope。
 - 手机决定先由 Server 原子预留 `interactionId`，再转发到 Connector；桌面 Owner 本地决定直接抵达 Connector。两端使用 Connector 同一个 pending 原子结束：先到且合法的决定生效，另一端随后提交会被拒绝；Server 发往 Connector 失败时释放预留，不得伪造成功。两端列表可能短暂显示过时卡片，但过时点击不可能使工具调用执行第二次。
 - 审批只接受 `allow-once`/`reject`；提问答案必须匹配题目 id、选项集合与单选/多选约束。
+- **DSH 0.4 固定权限审批投影（协议仍为 v1）**：Host `user-questions/request` 的 `intent.kind === 'approval'` 由 Connector 无损投影为 `kind: "question"` 请求中唯一题目的可选 `approval` 字段，形状严格为 `{ approve: string, reject: string, remember?: { approve: string, reject: string } }`（`additionalProperties: false`，不携带 Host `intent.kind`、`subject`、`display`、`icon`）。`approval` 的 presence 即表示固定权限审批，不改变 `kind='question'` + `answers` 的应答编码。
+- 标签与字段上限：`approve`/`reject`/`remember.approve`/`remember.reject` 均为 `1..=512` 字符非空字符串；`detail` 沿用 `maxLength: 4096`。跨字段不变量由运行时强制（标准 JSON Schema 不表达跨字段集合约束）：`data.kind === "question"` 且 `questions.length === 1`；`multiSelect !== true`；`detail` 非空白且不超过 4096 字符；四个（或两个）动作标签全部非空白、无 `\0`、不超过 512 字符且**互不重复**；`options` 数量严格等于动作标签数（无 `remember` 为 2 个，有 `remember` 为 4 个），且每个动作标签都在 `options` 中出现（即 `options` 的 label 集合与动作标签集合精确相等，无额外或重复选项，顺序不限）。与 DSH 0.4 `validateAsk` 对齐，任一不满足即视为畸形投影，Connector 不交手机，Server ingest 也失败关闭直接丢弃（不进入内存 pending，也不出现在列表）。
+- 投递能力前置：Connector 只在 `interaction.audience` 返回 `fixedApproval === true` 时把带 `approval` 的固定权限审批发到手机；Server 的 `title` 长度校验按 Unicode 码点计数（与 JSON Schema `maxLength: 512` 一致），多字节 UTF-8 标题不会因字节数误判超长。
+  - 固定权限审批的决定：`POST /v1/mobile/interactions/{interactionId}/decision` 仍提交 `{requestId, answers:[{id, selected:[label]}]}`（不使用 `decision` 字段，也不把固定审批伪装成 `kind:'approval'`）。Server `validate_decision` 要求恰好 1 条匹配题目 `id` 的答案、`selected` 恰好包含 1 个该题 `options` 已提供的 label，且 `custom` 省略或为空串；空选择、多选、未知选项、非空 `custom` 自由文本或多余/重复答案均以 `interaction_invalid` 失败关闭并释放预留。通用 `approval` 对象不存在的普通 `question` 行为完全不变；Connector 在返回 Host 前仍会复核同一约束。
 - 现行 Server 的审批 TTL（默认 600 秒、可设 30–86400 秒）决定共享卡的有效期，Connector 留出 1 秒传输裕量；`interaction.request.expiresAt` 为 Connector 的实际截止与移交时刻，Admin 缩短 TTL 会立即收紧 Server 侧已有卡片，提高 TTL 不延长已有卡片。`DSH_CONNECT_INTERACTION_GRACE_MS` 仅用于旧 Server 未提供 TTL 的兼容路径，不再限制现行 Server 的共享卡。截止未答、Connector 断线或桌面所有者主动转交原生卡时，Connector 先删除共享 pending 并下发 `interaction.resolved(desktop)`，然后调用原桌面审批链；断线下发可能失败，但 Server 断开该设备后会移除手机副本。
 - 超时、撤回或协议错误失败关闭，不伪造批准。
 

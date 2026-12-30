@@ -35,6 +35,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use crate::source_ip::ClientIp;
 
 const MAX_INTERACTIONS: usize = 1024;
+const MAX_APPROVAL_LABEL_CHARS: usize = 512;
+const MAX_APPROVAL_DETAIL_CHARS: usize = 4096;
 
 #[derive(Clone)]
 pub struct InteractionService {
@@ -180,6 +182,7 @@ impl InteractionService {
             return Ok(InteractionAudienceResponse {
                 watching: false,
                 ttl_ms: None,
+                fixed_approval: true,
             });
         }
         let desktop_allowed = self
@@ -198,6 +201,7 @@ impl InteractionService {
             return Ok(InteractionAudienceResponse {
                 watching: false,
                 ttl_ms: None,
+                fixed_approval: true,
             });
         }
         let mobile_devices = self.inner.mobile.list_devices().await.map_err(|_| {
@@ -237,6 +241,7 @@ impl InteractionService {
         Ok(InteractionAudienceResponse {
             watching,
             ttl_ms: Some(self.inner.ttl_seconds.load(Ordering::SeqCst) * 1000),
+            fixed_approval: true,
         })
     }
 
@@ -856,6 +861,18 @@ fn validate_decision(
                     false,
                 ));
             }
+            if data.questions.len() != 1
+                && data
+                    .questions
+                    .iter()
+                    .any(|question| question.approval.is_some())
+            {
+                return Err(interaction_error(
+                    "interaction_invalid",
+                    "fixed approval requires exactly one question",
+                    false,
+                ));
+            }
             let mut seen = std::collections::HashSet::new();
             for answer in &request.answers {
                 let Some(question) = data
@@ -873,6 +890,15 @@ fn validate_decision(
                     return Err(interaction_error(
                         "interaction_invalid",
                         "each question may be answered once",
+                        false,
+                    ));
+                }
+                if question.approval.is_some()
+                    && (answer.selected.len() != 1 || !answer.custom.is_empty())
+                {
+                    return Err(interaction_error(
+                        "interaction_invalid",
+                        "fixed approval requires exactly one selected option and no custom text",
                         false,
                     ));
                 }
@@ -930,7 +956,7 @@ fn valid_interaction(data: &InteractionRequestData, device_id: &str, session_id:
         || SessionId::new(data.session_id.clone()).is_err()
         || WorkspaceId::new(data.workspace_id.clone()).is_err()
         || data.title.is_empty()
-        || data.title.len() > 512
+        || data.title.chars().count() > 512
         || !matches!(data.kind.as_str(), "approval" | "question")
         || (data.kind == "question" && data.questions.is_empty())
         || (!data.device_id.is_empty() && data.device_id != device_id)
@@ -939,6 +965,54 @@ fn valid_interaction(data: &InteractionRequestData, device_id: &str, session_id:
     }
     (data.created_at.is_empty() || parse_time(&data.created_at).is_some())
         && (data.expires_at.is_empty() || parse_time(&data.expires_at).is_some())
+        && valid_approval_projection(data)
+}
+
+fn valid_approval_projection(data: &InteractionRequestData) -> bool {
+    if !data
+        .questions
+        .iter()
+        .any(|question| question.approval.is_some())
+    {
+        return true;
+    }
+    if data.kind != "question" || data.questions.len() != 1 {
+        return false;
+    }
+    let question = &data.questions[0];
+    let Some(approval) = &question.approval else {
+        return false;
+    };
+    if question.multi_select
+        || question.detail.trim().is_empty()
+        || question.detail.chars().count() > MAX_APPROVAL_DETAIL_CHARS
+    {
+        return false;
+    }
+    let mut labels = vec![approval.approve.as_str(), approval.reject.as_str()];
+    if let Some(remember) = &approval.remember {
+        labels.push(remember.approve.as_str());
+        labels.push(remember.reject.as_str());
+    }
+    if !labels.iter().all(|label| valid_approval_label(label)) {
+        return false;
+    }
+    let distinct: HashSet<&str> = labels.iter().copied().collect();
+    if distinct.len() != labels.len() || question.options.len() != labels.len() {
+        return false;
+    }
+    labels.iter().all(|label| {
+        question
+            .options
+            .iter()
+            .any(|option| option.label.as_str() == *label)
+    })
+}
+
+fn valid_approval_label(label: &str) -> bool {
+    !label.trim().is_empty()
+        && label.chars().count() <= MAX_APPROVAL_LABEL_CHARS
+        && !label.contains('\0')
 }
 
 fn format_time(value: OffsetDateTime) -> String {
@@ -1095,13 +1169,44 @@ fn json_response(status: StatusCode, value: &impl serde::Serialize) -> Response 
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
-    use dsh_connect_domain::{DeviceId, MobileDeviceId, RequestId};
-    use dsh_connect_protocol::InteractionRequestData;
+    use async_trait::async_trait;
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use dsh_connect_app::{
+        AdminDevice, CommandActor, CommandEnvelope, CommandFailure, CommandTransport, Completion,
+        DeviceIdentity, DeviceStore, DeviceStoreError, DurableCommandService, EventAuthorizer,
+        IdempotencyKey, IdempotencyRecord, IdempotencyStore, IdempotencyStoreError, MobileActor,
+        MobileAuthService, MobileAuthStore, MobileCredential, MobileDevice, MobileLoginUser,
+        MobilePlatform, MobileStoreError, MobileUser, PromptAccessError, PromptRevocationGate,
+        RefreshRotation, Submission,
+    };
+    use dsh_connect_domain::{
+        DeviceId, MobileDeviceId, RequestId, Role, Scope, UserId, WorkspaceId,
+    };
+    use dsh_connect_protocol::{
+        EventFrame, InteractionAnswer, InteractionRequestData, MobileInteractionDecisionRequest,
+    };
+    use serde_json::{Value, json};
     use time::OffsetDateTime;
+    use tower::ServiceExt;
 
-    use super::{InteractionFilter, Pending, complete_decided};
+    use super::{
+        InteractionFilter, InteractionService, Pending, complete_decided, interaction_error,
+        validate_decision,
+    };
+
+    const DEVICE_ID: &str = "dev-interactions";
+    const SESSION_ID: &str = "ses-interactions";
+    const WORKSPACE_ID: &str = "ws-interactions";
 
     #[test]
     fn interaction_filters_follow_go_query_semantics() {
@@ -1191,6 +1296,966 @@ mod tests {
             reserved_by: Some(MobileDeviceId::new("mob-1").expect("mobile")),
             request_id: Some(RequestId::new("req-1").expect("request")),
             reservations: 1,
+        }
+    }
+
+    #[test]
+    fn fixed_approval_validate_decision_accepts_single_offered_option() {
+        for data in [
+            fixed_approval_data("int-2", approval_question()),
+            fixed_approval_data("int-4", remember_approval_question()),
+        ] {
+            for label in data.questions[0]
+                .options
+                .iter()
+                .map(|option| option.label.as_str())
+            {
+                let request = decision_request(vec![InteractionAnswer {
+                    id: "q1".to_owned(),
+                    selected: vec![label.to_owned()],
+                    custom: String::new(),
+                }]);
+                assert!(
+                    validate_decision(&data, &request).is_ok(),
+                    "offered label {label} should be accepted"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_approval_validate_decision_rejects_invalid_choices() {
+        let data = fixed_approval_data("int-reject", remember_approval_question());
+        let invalid_answers = [
+            vec![],
+            vec![answer("", "")],
+            vec![answer("", "allow it please")],
+            vec![answer("Allow", "allow it please")],
+            vec![answer_multi(&["Allow", "Deny"])],
+            vec![answer("Not an offered option", "")],
+            vec![InteractionAnswer {
+                id: "other-question".to_owned(),
+                selected: vec!["Allow".to_owned()],
+                custom: String::new(),
+            }],
+            vec![
+                InteractionAnswer {
+                    id: "q1".to_owned(),
+                    selected: vec!["Allow".to_owned()],
+                    custom: String::new(),
+                },
+                InteractionAnswer {
+                    id: "q1".to_owned(),
+                    selected: vec!["Deny".to_owned()],
+                    custom: String::new(),
+                },
+            ],
+        ];
+        for answers in invalid_answers {
+            let error = validate_decision(&data, &decision_request(answers))
+                .expect_err("invalid fixed approval answer must be rejected");
+            assert_eq!(error.code, "interaction_invalid");
+        }
+
+        let mut two_questions = data.clone();
+        let mut second = two_questions.questions[0].clone();
+        second.id = "q2".to_owned();
+        two_questions.questions.push(second);
+        let error = validate_decision(&two_questions, &decision_request(vec![answer("Allow", "")]))
+            .expect_err("fixed approval with multiple questions must fail closed");
+        assert_eq!(error.code, "interaction_invalid");
+    }
+
+    #[test]
+    fn generic_question_and_approval_decisions_keep_existing_behavior() {
+        let generic_multi = fixed_approval_data("int-generic", generic_question());
+        let custom_only = decision_request(vec![answer_for("q-generic", "", "free-form answer")]);
+        assert!(validate_decision(&generic_multi, &custom_only).is_ok());
+        let multi_choice = decision_request(vec![InteractionAnswer {
+            id: "q-generic".to_owned(),
+            selected: vec!["A".to_owned(), "B".to_owned()],
+            custom: String::new(),
+        }]);
+        assert!(validate_decision(&generic_multi, &multi_choice).is_ok());
+
+        let mut legacy_approval = fixed_approval_data("int-legacy", generic_question());
+        legacy_approval.kind = "approval".to_owned();
+        legacy_approval.questions.clear();
+        let allow = MobileInteractionDecisionRequest {
+            request_id: "req-legacy".to_owned(),
+            decision: "allow-once".to_owned(),
+            answers: Vec::new(),
+            timeout_ms: None,
+        };
+        assert!(validate_decision(&legacy_approval, &allow).is_ok());
+    }
+
+    #[tokio::test]
+    async fn fixed_approval_ingests_lists_and_decides_without_pg() {
+        let harness = Harness::new();
+        harness.ingest_data(fixed_approval_data("int-fixed-2", approval_question()));
+        harness.ingest_data(fixed_approval_data(
+            "int-fixed-4",
+            remember_approval_question(),
+        ));
+        harness.ingest_data(fixed_approval_data("int-generic", generic_question()));
+        assert_eq!(harness.service.pending_count(), 3);
+
+        let (status, listed) = harness.get("/v1/mobile/interactions").await;
+        assert_eq!(status, StatusCode::OK, "list failed: {listed}");
+        let items = listed["interactions"].as_array().expect("interactions");
+        assert_eq!(items.len(), 3);
+        let by_id = |id: &str| {
+            items
+                .iter()
+                .find(|item| item["interactionId"] == id)
+                .unwrap_or_else(|| panic!("missing interaction {id}"))
+        };
+        assert_eq!(by_id("int-fixed-2")["kind"], "question");
+        assert_eq!(
+            by_id("int-fixed-2")["questions"][0]["approval"],
+            json!({"approve": "Allow", "reject": "Deny"})
+        );
+        assert_eq!(
+            by_id("int-fixed-4")["questions"][0]["approval"]["remember"],
+            json!({"approve": "Always allow", "reject": "Always deny"})
+        );
+        assert!(
+            by_id("int-generic")["questions"][0]
+                .get("approval")
+                .is_none()
+        );
+
+        let (status, body) = harness
+            .post_decision(
+                "int-fixed-2",
+                json!({
+                    "requestId": "req-fixed-2",
+                    "answers": [{"id": "q1", "selected": ["Deny"]}]
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "decision failed: {body}");
+        assert_eq!(
+            body,
+            json!({"accepted": true, "interactionId": "int-fixed-2"})
+        );
+
+        let sent = harness.transport.commands();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0],
+            json!({
+                "interactionId": "int-fixed-2",
+                "kind": "question",
+                "workspaceId": WORKSPACE_ID,
+                "answers": [{"id": "q1", "selected": ["Deny"]}]
+            })
+        );
+
+        let (status, body) = harness
+            .post_decision(
+                "int-fixed-4",
+                json!({
+                    "requestId": "req-fixed-4",
+                    "answers": [{"id": "q1", "selected": ["Always allow"]}]
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "remember decision failed: {body}");
+        assert_eq!(harness.transport.commands().len(), 2);
+
+        harness.ingest_data(fixed_approval_data("int-fixed-reject", approval_question()));
+        let rejected_bodies = [
+            json!({"answers": []}),
+            json!({"answers": [{"id": "q1", "selected": []}]}),
+            json!({"answers": [{"id": "q1", "selected": [], "custom": "just do it"}]}),
+            json!({"answers": [{"id": "q1", "selected": ["Allow", "Deny"]}]}),
+            json!({"answers": [{"id": "q1", "selected": ["Allow"], "custom": "and more"}]}),
+            json!({"answers": [{"id": "q1", "selected": ["Unknown label"]}]}),
+            json!({"answers": [{"id": "wrong-id", "selected": ["Allow"]}]}),
+            json!({"answers": [
+                {"id": "q1", "selected": ["Allow"]},
+                {"id": "q1", "selected": ["Deny"]}
+            ]}),
+        ];
+        for (index, body) in rejected_bodies.into_iter().enumerate() {
+            let mut request = body.as_object().expect("object").clone();
+            request.insert(
+                "requestId".to_owned(),
+                Value::String(format!("req-invalid-{index}")),
+            );
+            let (status, body) = harness
+                .post_decision("int-fixed-reject", Value::Object(request))
+                .await;
+            assert!(!status.is_success(), "unexpected success: {body}");
+            assert_eq!(body["error"]["code"], "interaction_invalid");
+            assert_eq!(
+                harness.transport.commands().len(),
+                2,
+                "rejected decision {index} must not reach Connector"
+            );
+            assert_eq!(harness.service.pending_count(), 2);
+        }
+
+        let (status, body) = harness
+            .post_decision(
+                "int-fixed-reject",
+                json!({
+                    "requestId": "req-answer-unknown-field",
+                    "answers": [{"id": "q1", "selected": ["Allow"], "unexpected": true}]
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+        assert_eq!(body["error"]["code"], "invalid_request");
+        assert_eq!(harness.transport.commands().len(), 2);
+
+        // Failed attempts release their reservation, so a later valid choice still succeeds.
+        let (status, body) = harness
+            .post_decision(
+                "int-fixed-reject",
+                json!({
+                    "requestId": "req-fixed-after-rejections",
+                    "answers": [{"id": "q1", "selected": ["Allow"], "custom": ""}]
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "valid retry failed: {body}");
+        assert_eq!(harness.transport.commands().len(), 3);
+        assert_eq!(
+            harness.transport.commands()[2]["answers"],
+            json!([{"id": "q1", "selected": ["Allow"]}])
+        );
+
+        // Generic question custom text and multi-select remain untouched.
+        let (status, body) = harness
+            .post_decision(
+                "int-generic",
+                json!({
+                    "requestId": "req-generic",
+                    "answers": [{"id": "q-generic", "selected": ["A", "B"], "custom": "note"}]
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "generic decision failed: {body}");
+        harness.service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn malformed_approval_metadata_is_dropped_on_ingest() {
+        let mut cases: Vec<Value> = Vec::new();
+
+        let mut two_approvals = base_data_value("x", approval_question());
+        two_approvals["questions"] = json!([approval_question(), approval_question()]);
+        cases.push(two_approvals);
+
+        let mut mixed_questions = base_data_value("x", approval_question());
+        mixed_questions["questions"] = json!([generic_question(), approval_question()]);
+        cases.push(mixed_questions);
+
+        type QuestionMutation = Box<dyn Fn(&mut Value)>;
+        let mutations: Vec<QuestionMutation> = vec![
+            Box::new(|q| q["multiSelect"] = json!(true)),
+            Box::new(|q| {
+                q.as_object_mut().expect("question").remove("detail");
+            }),
+            Box::new(|q| q["detail"] = json!("")),
+            Box::new(|q| q["detail"] = json!("   \n  ")),
+            Box::new(|q| q["detail"] = json!("x".repeat(4097))),
+            Box::new(|q| q["approval"]["approve"] = json!("")),
+            Box::new(|q| q["approval"]["reject"] = json!("  ")),
+            Box::new(|q| q["approval"]["approve"] = json!("x".repeat(513))),
+            Box::new(|q| q["approval"]["reject"] = json!("bad\0label")),
+            Box::new(|q| q["approval"]["reject"] = json!("Allow")),
+            Box::new(|q| {
+                q["approval"]["remember"] = json!({"approve": "Allow", "reject": "Always deny"});
+            }),
+            Box::new(|q| {
+                q["approval"]["remember"] = json!({"approve": "Same", "reject": "Same"});
+            }),
+            Box::new(|q| q["options"] = json!([{"label": "Allow"}])),
+            Box::new(|q| {
+                q["options"] = json!([{"label": "Allow"}, {"label": "Deny"}, {"label": "Extra"}]);
+            }),
+            Box::new(|q| {
+                q["options"] = json!([
+                    {"label": "Allow"},
+                    {"label": "Deny"},
+                    {"label": "Extra 1"},
+                    {"label": "Extra 2"}
+                ]);
+            }),
+            Box::new(|q| q["options"] = json!([{"label": "Allow"}, {"label": "Different"}])),
+            Box::new(|q| q["options"] = json!([{"label": "Allow"}, {"label": "Allow"}])),
+            Box::new(|q| q["approval"]["subject"] = json!({"name": "Host subject"})),
+            Box::new(|q| q["approval"]["display"] = json!({"question": {"en": "Allow?"}})),
+            Box::new(|q| q["approval"]["icon"] = json!("https://example.test/icon.png")),
+            Box::new(|q| q["approval"]["kind"] = json!("approval")),
+            Box::new(|q| q["approval"]["remember"] = json!({"approve": "Always allow"})),
+            Box::new(|q| {
+                q["approval"]["remember"] = json!({"approve": "A", "reject": "R", "extra": 1});
+            }),
+            Box::new(|q| q["approval"] = json!({"approve": "Allow"})),
+            Box::new(|q| {
+                q["intent"] = json!({"kind": "approval", "approve": "Allow", "reject": "Deny"});
+            }),
+        ];
+        for mutate in mutations {
+            let mut question = approval_question();
+            mutate(&mut question);
+            cases.push(base_data_value("mutated", question));
+        }
+
+        let mut remember_short_options = remember_approval_question();
+        remember_short_options["options"] = json!([{"label": "Allow"}, {"label": "Deny"}]);
+        cases.push(base_data_value("remember-short", remember_short_options));
+
+        let harness = Harness::new();
+        for (index, mut data) in cases.into_iter().enumerate() {
+            data["interactionId"] = json!(format!("int-malformed-{index}"));
+            harness.ingest_value(&data);
+        }
+        let mut wrong_kind = fixed_approval_data("int-wrong-kind", approval_question());
+        wrong_kind.kind = "approval".to_owned();
+        harness.ingest_data(wrong_kind);
+
+        assert_eq!(
+            harness.service.pending_count(),
+            0,
+            "malformed approval projections must never enter pending store: {:?}",
+            harness
+                .service
+                .admin_list()
+                .into_iter()
+                .map(|item| item.interaction_id)
+                .collect::<Vec<_>>()
+        );
+        assert!(harness.service.admin_list().is_empty());
+
+        // Option order is presentation-only; exact label set in different order is valid.
+        let mut reordered = approval_question();
+        reordered["options"] = json!([{"label": "Deny"}, {"label": "Allow"}]);
+        harness.ingest_value(&base_data_value("int-reordered", reordered));
+        assert_eq!(harness.service.pending_count(), 1);
+        harness.service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn interaction_title_limit_counts_unicode_code_points() {
+        let harness = Harness::new();
+        let title_200 = "标".repeat(200);
+        assert!(
+            title_200.len() > 512,
+            "200 CJK chars exceed 512 UTF-8 bytes"
+        );
+
+        let mut data_200 = fixed_approval_data("int-title-200", approval_question());
+        data_200.title = title_200.clone();
+        harness.ingest_data(data_200);
+
+        let mut data_512 = fixed_approval_data("int-title-512", approval_question());
+        data_512.title = "标".repeat(512);
+        harness.ingest_data(data_512);
+
+        let mut data_513 = fixed_approval_data("int-title-513", approval_question());
+        data_513.title = "标".repeat(513);
+        harness.ingest_data(data_513);
+
+        assert_eq!(harness.service.pending_count(), 2);
+        let listed = harness.service.admin_list();
+        let ingested_200 = listed
+            .iter()
+            .find(|item| item.interaction_id == "int-title-200")
+            .expect("200-code-point CJK title ingested");
+        assert_eq!(ingested_200.title, title_200);
+        assert!(
+            listed
+                .iter()
+                .all(|item| item.interaction_id != "int-title-513"),
+            "513-code-point title must still be rejected"
+        );
+
+        let (status, body) = harness
+            .get("/v1/mobile/interactions?deviceId=dev-interactions")
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let items = body["interactions"].as_array().expect("interactions");
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().any(|item| item["title"] == title_200.as_str()));
+        harness.service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn audience_reports_fixed_approval_capability_without_changing_watching_or_ttl() {
+        let cases = [
+            (
+                false,
+                true,
+                true,
+                json!({"watching": true, "ttlMs": 600000, "fixedApproval": true}),
+            ),
+            (
+                false,
+                true,
+                false,
+                json!({"watching": false, "ttlMs": 600000, "fixedApproval": true}),
+            ),
+            (
+                false,
+                false,
+                true,
+                json!({"watching": false, "fixedApproval": true}),
+            ),
+            (
+                true,
+                true,
+                true,
+                json!({"watching": false, "fixedApproval": true}),
+            ),
+        ];
+
+        for (disabled, allow_bootstrap, allow_mobile, expected) in cases {
+            let service = InteractionService::new(
+                DurableCommandService::new(
+                    Arc::new(MemoryIdempotencyStore {
+                        records: Mutex::new(HashMap::new()),
+                    }),
+                    Arc::new(RecordingTransport::default()),
+                ),
+                Arc::new(ToggleAuthorizer {
+                    allow_bootstrap,
+                    allow_mobile,
+                }),
+                Arc::new(StubDeviceStore),
+                Arc::new(StubMobileAuthStore {
+                    actor: mobile_actor(),
+                }),
+                PromptRevocationGate::new(),
+            );
+            if disabled {
+                service.set_policy(false, 600).await;
+            }
+            let response = service
+                .audience(
+                    &DeviceId::new(DEVICE_ID).expect("device id"),
+                    &WorkspaceId::new(WORKSPACE_ID).expect("workspace id"),
+                )
+                .await
+                .expect("audience result");
+            assert_eq!(
+                serde_json::to_value(&response).expect("audience json"),
+                expected
+            );
+            service.shutdown().await;
+        }
+    }
+
+    fn mobile_actor() -> MobileActor {
+        let now = OffsetDateTime::now_utc();
+        let user_id = UserId::new("user-interactions").expect("user id");
+        MobileActor {
+            device: MobileDevice {
+                id: MobileDeviceId::new("mob-interactions").expect("mobile id"),
+                user_id: user_id.clone(),
+                device_name: "Phone".to_owned(),
+                platform: MobilePlatform::Ios,
+                app_version: "1.0.0".to_owned(),
+                status: "active".to_owned(),
+                created_at: now,
+                updated_at: now,
+                last_seen_at: None,
+                revoked_at: None,
+            },
+            user: MobileUser {
+                id: user_id,
+                email: "interactions@example.test".to_owned(),
+                display_name: "User".to_owned(),
+                role: Role::Member,
+            },
+        }
+    }
+
+    struct ToggleAuthorizer {
+        allow_bootstrap: bool,
+        allow_mobile: bool,
+    }
+
+    #[async_trait]
+    impl EventAuthorizer for ToggleAuthorizer {
+        async fn allow_read(
+            &self,
+            _: &CommandActor,
+            _: &DeviceId,
+            _: &WorkspaceId,
+        ) -> Result<bool, PromptAccessError> {
+            Ok(false)
+        }
+
+        async fn effective_scopes(
+            &self,
+            _: &CommandActor,
+            _: &DeviceId,
+            _: &WorkspaceId,
+        ) -> Result<Vec<Scope>, PromptAccessError> {
+            Ok(Vec::new())
+        }
+
+        async fn allow_approve(
+            &self,
+            actor: &CommandActor,
+            _: &DeviceId,
+            _: &WorkspaceId,
+        ) -> Result<bool, PromptAccessError> {
+            Ok(match actor {
+                CommandActor::Bootstrap => self.allow_bootstrap,
+                CommandActor::Mobile(_) => self.allow_mobile,
+            })
+        }
+    }
+
+    fn answer(selected: &str, custom: &str) -> InteractionAnswer {
+        answer_for("q1", selected, custom)
+    }
+
+    fn answer_for(id: &str, selected: &str, custom: &str) -> InteractionAnswer {
+        InteractionAnswer {
+            id: id.to_owned(),
+            selected: if selected.is_empty() {
+                Vec::new()
+            } else {
+                vec![selected.to_owned()]
+            },
+            custom: custom.to_owned(),
+        }
+    }
+
+    fn answer_multi(selected: &[&str]) -> InteractionAnswer {
+        InteractionAnswer {
+            id: "q1".to_owned(),
+            selected: selected.iter().map(|item| (*item).to_owned()).collect(),
+            custom: String::new(),
+        }
+    }
+
+    fn decision_request(answers: Vec<InteractionAnswer>) -> MobileInteractionDecisionRequest {
+        MobileInteractionDecisionRequest {
+            request_id: "req-test".to_owned(),
+            decision: String::new(),
+            answers,
+            timeout_ms: None,
+        }
+    }
+
+    fn approval_question() -> Value {
+        json!({
+            "id": "q1",
+            "question": "Allow this permission?",
+            "detail": "Scope detail required by DSH",
+            "options": [{"label": "Allow"}, {"label": "Deny"}],
+            "approval": {"approve": "Allow", "reject": "Deny"}
+        })
+    }
+
+    fn remember_approval_question() -> Value {
+        json!({
+            "id": "q1",
+            "question": "Allow this permission?",
+            "detail": "Scope detail required by DSH",
+            "options": [
+                {"label": "Always deny"},
+                {"label": "Deny"},
+                {"label": "Allow"},
+                {"label": "Always allow"}
+            ],
+            "approval": {
+                "approve": "Allow",
+                "reject": "Deny",
+                "remember": {"approve": "Always allow", "reject": "Always deny"}
+            }
+        })
+    }
+
+    fn generic_question() -> Value {
+        json!({
+            "id": "q-generic",
+            "question": "Pick options or type",
+            "options": [{"label": "A"}, {"label": "B"}],
+            "multiSelect": true
+        })
+    }
+
+    fn base_data_value(interaction_id: &str, question: Value) -> Value {
+        let now = OffsetDateTime::now_utc();
+        json!({
+            "interactionId": interaction_id,
+            "kind": "question",
+            "sessionId": SESSION_ID,
+            "workspaceId": WORKSPACE_ID,
+            "title": "Permission",
+            "questions": [question],
+            "createdAt": super::format_time(now),
+            "expiresAt": super::format_time(now + time::Duration::minutes(5)),
+        })
+    }
+
+    fn fixed_approval_data(interaction_id: &str, question: Value) -> InteractionRequestData {
+        serde_json::from_value(base_data_value(interaction_id, question)).expect("request data")
+    }
+
+    struct MemoryIdempotencyStore {
+        records: Mutex<HashMap<IdempotencyKey, IdempotencyRecord>>,
+    }
+
+    #[async_trait]
+    impl IdempotencyStore for MemoryIdempotencyStore {
+        async fn find(
+            &self,
+            key: &IdempotencyKey,
+        ) -> Result<Option<IdempotencyRecord>, IdempotencyStoreError> {
+            Ok(self.records.lock().expect("records").get(key).cloned())
+        }
+
+        async fn complete(
+            &self,
+            record: &IdempotencyRecord,
+        ) -> Result<Completion, IdempotencyStoreError> {
+            let mut records = self.records.lock().expect("records");
+            if records.contains_key(&record.key) {
+                return Ok(Completion::AlreadyExists);
+            }
+            records.insert(record.key.clone(), record.clone());
+            Ok(Completion::Completed)
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingTransport {
+        sent: Mutex<Vec<Value>>,
+    }
+
+    impl RecordingTransport {
+        fn commands(&self) -> Vec<Value> {
+            self.sent.lock().expect("sent").clone()
+        }
+    }
+
+    #[async_trait]
+    impl CommandTransport for RecordingTransport {
+        async fn execute(&self, command: CommandEnvelope) -> Result<Vec<u8>, CommandFailure> {
+            let Some(fence) = &command.submission_fence else {
+                return Err(CommandFailure {
+                    error: interaction_error("internal_error", "missing submission fence", false),
+                    submission: Submission::NotSubmitted,
+                });
+            };
+            let permit = fence.acquire().await.map_err(|error| CommandFailure {
+                error,
+                submission: Submission::NotSubmitted,
+            })?;
+            let params: Value =
+                serde_json::from_slice(&command.params).expect("command params must be JSON");
+            let interaction_id = params["interactionId"]
+                .as_str()
+                .expect("interactionId")
+                .to_owned();
+            self.sent.lock().expect("sent").push(params);
+            drop(permit);
+            Ok(serde_json::to_vec(&json!({
+                "accepted": true,
+                "interactionId": interaction_id,
+            }))
+            .expect("result json"))
+        }
+    }
+
+    struct AllowApproveAuthorizer;
+
+    #[async_trait]
+    impl EventAuthorizer for AllowApproveAuthorizer {
+        async fn allow_read(
+            &self,
+            _: &CommandActor,
+            _: &DeviceId,
+            _: &WorkspaceId,
+        ) -> Result<bool, PromptAccessError> {
+            Ok(true)
+        }
+
+        async fn effective_scopes(
+            &self,
+            _: &CommandActor,
+            _: &DeviceId,
+            _: &WorkspaceId,
+        ) -> Result<Vec<Scope>, PromptAccessError> {
+            Ok(vec![Scope::Approve])
+        }
+
+        async fn allow_approve(
+            &self,
+            _: &CommandActor,
+            _: &DeviceId,
+            _: &WorkspaceId,
+        ) -> Result<bool, PromptAccessError> {
+            Ok(true)
+        }
+    }
+
+    struct StubDeviceStore;
+
+    #[async_trait]
+    impl DeviceStore for StubDeviceStore {
+        async fn authenticate(
+            &self,
+            _: &str,
+            _: OffsetDateTime,
+        ) -> Result<Option<DeviceIdentity>, DeviceStoreError> {
+            Ok(None)
+        }
+
+        async fn revalidate(
+            &self,
+            _: &DeviceId,
+            _: &str,
+        ) -> Result<Option<DeviceIdentity>, DeviceStoreError> {
+            Ok(None)
+        }
+
+        async fn mark_offline(
+            &self,
+            _: &DeviceId,
+            _: OffsetDateTime,
+        ) -> Result<(), DeviceStoreError> {
+            Ok(())
+        }
+
+        async fn revoke(&self, _: &DeviceId, _: OffsetDateTime) -> Result<bool, DeviceStoreError> {
+            Ok(false)
+        }
+
+        async fn revoke_for_owner(
+            &self,
+            _: &DeviceId,
+            _: &UserId,
+            _: OffsetDateTime,
+        ) -> Result<bool, DeviceStoreError> {
+            Ok(false)
+        }
+
+        async fn list(&self) -> Result<Vec<AdminDevice>, DeviceStoreError> {
+            Ok(Vec::new())
+        }
+
+        async fn rename(
+            &self,
+            _: &DeviceId,
+            _: &str,
+            _: OffsetDateTime,
+        ) -> Result<Option<AdminDevice>, DeviceStoreError> {
+            Ok(None)
+        }
+
+        async fn rename_for_owner(
+            &self,
+            _: &DeviceId,
+            _: &UserId,
+            _: &str,
+            _: OffsetDateTime,
+        ) -> Result<Option<AdminDevice>, DeviceStoreError> {
+            Ok(None)
+        }
+
+        async fn delete(&self, _: &DeviceId) -> Result<bool, DeviceStoreError> {
+            Ok(false)
+        }
+
+        async fn workspace_names(
+            &self,
+            _: &DeviceId,
+            _: &WorkspaceId,
+        ) -> Result<Option<(String, String)>, DeviceStoreError> {
+            Ok(Some(("Desktop".to_owned(), "Workspace".to_owned())))
+        }
+    }
+
+    struct StubMobileAuthStore {
+        actor: MobileActor,
+    }
+
+    #[async_trait]
+    impl MobileAuthStore for StubMobileAuthStore {
+        async fn user_for_login(
+            &self,
+            _: &str,
+        ) -> Result<Option<MobileLoginUser>, MobileStoreError> {
+            Ok(None)
+        }
+
+        async fn register_device(
+            &self,
+            _: &MobileDevice,
+            _: &MobileCredential,
+        ) -> Result<Option<MobileActor>, MobileStoreError> {
+            Ok(None)
+        }
+
+        async fn list_devices(&self) -> Result<Vec<MobileDevice>, MobileStoreError> {
+            Ok(vec![self.actor.device.clone()])
+        }
+
+        async fn list_devices_for_user(
+            &self,
+            _: &UserId,
+        ) -> Result<Vec<MobileDevice>, MobileStoreError> {
+            Ok(vec![self.actor.device.clone()])
+        }
+
+        async fn authenticate_access(
+            &self,
+            _: &str,
+            _: OffsetDateTime,
+        ) -> Result<Option<MobileActor>, MobileStoreError> {
+            Ok(Some(self.actor.clone()))
+        }
+
+        async fn rotate_refresh(
+            &self,
+            _: &str,
+            _: &MobileCredential,
+            _: Duration,
+            _: OffsetDateTime,
+        ) -> Result<Option<RefreshRotation>, MobileStoreError> {
+            Ok(None)
+        }
+
+        async fn revoke_device(
+            &self,
+            _: &MobileDeviceId,
+            _: OffsetDateTime,
+        ) -> Result<bool, MobileStoreError> {
+            Ok(false)
+        }
+
+        async fn revoke_device_for_user(
+            &self,
+            _: &UserId,
+            _: &MobileDeviceId,
+            _: OffsetDateTime,
+        ) -> Result<bool, MobileStoreError> {
+            Ok(false)
+        }
+    }
+
+    struct Harness {
+        service: InteractionService,
+        router: Router,
+        transport: Arc<RecordingTransport>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let now = OffsetDateTime::now_utc();
+            let user_id = UserId::new("user-interactions").expect("user id");
+            let actor = MobileActor {
+                device: MobileDevice {
+                    id: MobileDeviceId::new("mob-interactions").expect("mobile id"),
+                    user_id: user_id.clone(),
+                    device_name: "Phone".to_owned(),
+                    platform: MobilePlatform::Ios,
+                    app_version: "1.0.0".to_owned(),
+                    status: "active".to_owned(),
+                    created_at: now,
+                    updated_at: now,
+                    last_seen_at: None,
+                    revoked_at: None,
+                },
+                user: MobileUser {
+                    id: user_id,
+                    email: "interactions@example.test".to_owned(),
+                    display_name: "User".to_owned(),
+                    role: Role::Member,
+                },
+            };
+            let mobile_store = Arc::new(StubMobileAuthStore { actor });
+            let transport = Arc::new(RecordingTransport::default());
+            let commands = DurableCommandService::new(
+                Arc::new(MemoryIdempotencyStore {
+                    records: Mutex::new(HashMap::new()),
+                }),
+                transport.clone(),
+            );
+            let service = InteractionService::new(
+                commands,
+                Arc::new(AllowApproveAuthorizer),
+                Arc::new(StubDeviceStore),
+                mobile_store.clone(),
+                PromptRevocationGate::new(),
+            );
+            let router = service.router(MobileAuthService::new(mobile_store));
+            Self {
+                service,
+                router,
+                transport,
+            }
+        }
+
+        fn ingest_value(&self, data: &Value) {
+            let now = OffsetDateTime::now_utc();
+            let rfc = time::format_description::well_known::Rfc3339;
+            self.service.ingest(&EventFrame {
+                v: 1,
+                kind_envelope: "event".to_owned(),
+                event_id: format!(
+                    "evt-{}",
+                    data["interactionId"].as_str().unwrap_or("unknown")
+                ),
+                device_id: DEVICE_ID.to_owned(),
+                session_id: SESSION_ID.to_owned(),
+                seq: None,
+                kind: "interaction.request".to_owned(),
+                occurred_at: now.format(&rfc).expect("time"),
+                data: serde_json::value::RawValue::from_string(data.to_string()).expect("raw data"),
+            });
+        }
+
+        fn ingest_data(&self, data: InteractionRequestData) {
+            self.ingest_value(&serde_json::to_value(data).expect("serialize data"));
+        }
+
+        async fn get(&self, uri: &str) -> (StatusCode, Value) {
+            let request = Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("Authorization", "Bearer test-token")
+                .body(Body::empty())
+                .expect("request");
+            self.send(request).await
+        }
+
+        async fn post_decision(&self, interaction_id: &str, body: Value) -> (StatusCode, Value) {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/v1/mobile/interactions/{interaction_id}/decision"))
+                .header("Authorization", "Bearer test-token")
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            self.send(request).await
+        }
+
+        async fn send(&self, request: Request<Body>) -> (StatusCode, Value) {
+            let response = self
+                .router
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("router response");
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .expect("response body");
+            let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            (status, value)
         }
     }
 }

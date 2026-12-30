@@ -39,7 +39,9 @@ export interface InteractionBridgeOptions {
   readonly emit: (event: TransportEnvelope) => void;
   /** Server reports whether any authorized active phone can receive the request. */
   /** Optional policy TTL is authoritative; graceMs is a legacy fallback only. */
-  readonly audience?: (workspaceId: string) => Promise<boolean | { readonly watching: boolean; readonly ttlMs?: number }>;
+  readonly audience?: (workspaceId: string) => Promise<boolean | {
+    readonly watching: boolean; readonly ttlMs?: number; readonly fixedApproval?: boolean;
+  }>;
   readonly logger?: Logger;
   readonly graceMs?: number;
 }
@@ -88,7 +90,9 @@ export class InteractionBridge {
   readonly #policy: WorkspacePolicy;
   readonly #deviceId: string;
   readonly #emit: (event: TransportEnvelope) => void;
-  readonly #audience: ((workspaceId: string) => Promise<boolean | { readonly watching: boolean; readonly ttlMs?: number }>) | undefined;
+  readonly #audience: ((workspaceId: string) => Promise<boolean | {
+    readonly watching: boolean; readonly ttlMs?: number; readonly fixedApproval?: boolean;
+  }>) | undefined;
   readonly #logger: Logger;
   readonly #graceMs: number;
   readonly #pending = new Map<string, PendingRelay>();
@@ -249,6 +253,13 @@ export class InteractionBridge {
       }
       return next() as Promise<AskUserQuestionAnswer>;
     }
+    if (questions.some((question) => question.intent?.kind === 'approval') && request.wait !== undefined) {
+      this.#skip('question', 'unsafe-question-shape', {
+        sessionId: target.sessionId,
+        workspaceId: target.workspaceId,
+      });
+      return next() as Promise<AskUserQuestionAnswer>;
+    }
     return this.#relay(
       'question',
       {
@@ -286,6 +297,15 @@ export class InteractionBridge {
       });
       return next();
     }
+    if (view.questions?.some((question) => question.intent?.kind === 'approval')
+      && audience.fixedApproval !== true) {
+      this.#skip(kind, 'unsupported-fixed-approval-server', {
+        sessionId: view.sessionId,
+        workspaceId: view.workspaceId,
+        toolName: view.toolName,
+      });
+      return next();
+    }
 
     const interactionId = `int_${randomUUID()}`;
     // Current Server policy TTL determines the pending window (less transit
@@ -300,6 +320,24 @@ export class InteractionBridge {
       pending.resolve = resolve;
       pending.reject = reject;
     });
+    const questions = view.questions?.map((question) => ({
+      id: question.id,
+      question: question.question,
+      ...(question.detail ? { detail: question.detail } : {}),
+      ...(question.header !== undefined ? { header: question.header } : {}),
+      ...(question.options?.length ? { options: question.options } : {}),
+      ...(question.multiSelect === true ? { multiSelect: true } : {}),
+      ...(question.intent?.kind === 'approval' ? {
+        approval: {
+          approve: question.intent.approve,
+          reject: question.intent.reject,
+          ...(question.intent.remember ? { remember: {
+            approve: question.intent.remember.approve,
+            reject: question.intent.remember.reject,
+          } } : {}),
+        },
+      } : {}),
+    }));
     const requestEvent: TransportEnvelope = {
       v: 1,
       type: 'event',
@@ -318,7 +356,7 @@ export class InteractionBridge {
         ...(view.toolName ? { toolName: view.toolName } : {}),
         ...(view.reason ? { reason: view.reason } : {}),
         ...(view.callId ? { callId: view.callId } : {}),
-        ...(view.questions ? { questions: view.questions } : {}),
+        ...(questions ? { questions } : {}),
         createdAt: new Date(pending.createdAt).toISOString(),
         expiresAt: new Date(pending.expiresAt).toISOString(),
       },
@@ -452,16 +490,22 @@ export class InteractionBridge {
     }
   }
 
-  async #watching(workspaceId: string): Promise<{ watching: boolean; ttlMs?: number; legacy?: boolean }> {
+  async #watching(workspaceId: string): Promise<{
+    watching: boolean; ttlMs?: number; legacy?: boolean; fixedApproval?: boolean;
+  }> {
     if (!this.#audience) return { watching: false };
     try {
       const response = await this.#audience(workspaceId);
       if (typeof response === 'boolean') return { watching: response };
-      if (response.ttlMs === undefined) return { watching: response.watching, legacy: true };
+      if (response.ttlMs === undefined) {
+        return { watching: response.watching, legacy: true, fixedApproval: response.fixedApproval === true };
+      }
       if (!Number.isSafeInteger(response.ttlMs) || response.ttlMs < 1_200 || response.ttlMs > 86_400_000) {
         return { watching: false };
       }
-      return { watching: response.watching, ttlMs: response.ttlMs };
+      return {
+        watching: response.watching, ttlMs: response.ttlMs, fixedApproval: response.fixedApproval === true,
+      };
     } catch (error) {
       this.#logger.warn?.('DSH Connect: interaction audience query failed', error);
       return { watching: false };
@@ -545,7 +589,7 @@ export class InteractionBridge {
       if (typeof item !== 'object' || item === null || Array.isArray(item)) return undefined;
       // ids and option labels are echoed back to DSH in answers, so newlines,
       // padding, or truncation must never alter them.
-      if (bounded(item.id, 256) !== item.id || seenIds.has(item.id)) return undefined;
+      if (typeof item.id !== 'string' || bounded(item.id, 256) !== item.id || seenIds.has(item.id)) return undefined;
       seenIds.add(item.id);
       if (bounded(item.question, MAX_DETAIL) === undefined || item.question.length > MAX_DETAIL) {
         return undefined;
@@ -563,7 +607,8 @@ export class InteractionBridge {
       const seenLabels = new Set<string>();
       for (const option of rawOptions) {
         if (typeof option !== 'object' || option === null || Array.isArray(option)) return undefined;
-        if (bounded(option.label, MAX_LABEL) !== option.label || seenLabels.has(option.label)) {
+        if (typeof option.label !== 'string' || bounded(option.label, MAX_LABEL) !== option.label
+          || seenLabels.has(option.label)) {
           return undefined;
         }
         seenLabels.add(option.label);
@@ -579,13 +624,28 @@ export class InteractionBridge {
 
       const intent = item.intent;
       if (intent !== undefined) {
-        // Mobile v1 renders a generic option list with free-text input. Only a
-        // plan review whose complete markdown detail fits untruncated and names
-        // an offered approve label is safe there; approval intents carry fixed
-        // and persistent permission actions and stay on the desktop.
-        if (typeof intent !== 'object' || intent.kind !== 'plan-review'
-          || item.multiSelect === true || !item.detail || item.detail.trim() === ''
-          || !options.some((option) => option.label === intent.approve)) {
+        if (typeof intent !== 'object' || intent === null || !item.detail || item.detail.trim() === '') return undefined;
+        if (intent.kind === 'plan-review') {
+          if (item.multiSelect === true || !options.some((option) => option.label === intent.approve)) {
+            return undefined;
+          }
+        } else if (intent.kind === 'approval') {
+          // Mirror DSH's fixed-approval contract. The intent stays in the
+          // Owner-local pending view; only the minimal action labels cross the
+          // wire as `approval`, never subject/display/icon Host metadata.
+          if (questions.length !== 1 || item.multiSelect === true) return undefined;
+          if (intent.remember !== undefined
+            && (typeof intent.remember !== 'object' || intent.remember === null)) return undefined;
+          const labels = [intent.approve, intent.reject];
+          if (intent.remember) labels.push(intent.remember.approve, intent.remember.reject);
+          if (labels.some((label) => typeof label !== 'string' || label.includes('\0')
+            || bounded(label, MAX_LABEL) !== label)
+            || new Set(labels).size !== labels.length
+            || options.length !== labels.length
+            || labels.some((label) => !options.some((option) => option.label === label))) {
+            return undefined;
+          }
+        } else {
           return undefined;
         }
       }
@@ -597,6 +657,7 @@ export class InteractionBridge {
         ...(item.header !== undefined ? { header: item.header } : {}),
         ...(options.length > 0 ? { options } : {}),
         ...(item.multiSelect === true ? { multiSelect: true } : {}),
+        ...(intent?.kind === 'approval' ? { intent } : {}),
       });
     }
     return result;
@@ -612,10 +673,21 @@ export class InteractionBridge {
     const byId = new Map(pending.questions.map((question) => [question.id, question]));
     const seen = new Set<string>();
     const result = answers.map((answer: { readonly id: string; readonly selected: readonly string[]; readonly custom?: string }) => {
+      if (typeof answer !== 'object' || answer === null || Array.isArray(answer)
+        || Object.keys(answer).some((key) => !['id', 'selected', 'custom'].includes(key))
+        || typeof answer.id !== 'string' || !Array.isArray(answer.selected)
+        || !answer.selected.every((label) => typeof label === 'string')
+        || (answer.custom !== undefined && typeof answer.custom !== 'string')) {
+        throw protocolError('interaction_invalid', 'Each answer must contain an id, a string selected array and optional string custom');
+      }
       const question = byId.get(answer.id);
       if (!question) throw protocolError('interaction_invalid', 'Answer does not match a pending question');
       if (seen.has(answer.id)) throw protocolError('interaction_invalid', 'Each question may be answered once');
       seen.add(answer.id);
+      if (question.intent?.kind === 'approval'
+        && (answer.custom !== undefined || answer.selected.length !== 1)) {
+        throw protocolError('interaction_invalid', 'Fixed approvals require exactly one option and no custom answer');
+      }
       const labels = new Set((question.options ?? []).map((option) => option.label));
       const selected = [...new Set(answer.selected)];
       if (selected.length > 16) throw protocolError('interaction_invalid', 'Too many selected options');
