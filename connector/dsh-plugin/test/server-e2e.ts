@@ -357,6 +357,26 @@ async function main(): Promise<void> {
     assert.ok(!afterApproval.interactions.some((item) => item.interactionId === pendingApproval.interactionId),
       'a consumed interaction must not remain answerable');
 
+    const subagentApproval = host.requestSubagentApproval();
+    let subagentPending: PendingApproval | undefined;
+    await waitFor(async () => {
+      const list = await mobileRequest<{ readonly interactions: readonly PendingApproval[] }>(
+        '/v1/mobile/interactions', phone.accessToken,
+      );
+      subagentPending = list.interactions.find((item) => item.kind === 'approval'
+        && item.sessionId === 'e2e-subagent-session');
+      return subagentPending !== undefined;
+    }, 'phone receives a subagent approval through its root workspace');
+    assert.ok(subagentPending);
+    await mobileRequest(
+      `/v1/mobile/interactions/${subagentPending.interactionId}/decision`, phone.accessToken,
+      { method: 'POST', body: {
+        requestId: `subagent-approval-e2e-${Date.now()}-${process.pid}`, decision: 'allow-once',
+      } },
+    );
+    assert.equal(await subagentApproval, 'allowed-once');
+    assert.equal(host.approvalDesktopCalls, 0, 'subagent phone decision must not open the native answerer');
+
     // DSH 0.4 fixed/persistent permission approvals use the question waterfall.
     // Their minimal action metadata must survive Server projection, and the
     // exact selected label must round-trip without opening the native chain.
@@ -1069,6 +1089,7 @@ async function main(): Promise<void> {
         'device token reconnect',
         'mobile email/password login + user-policy/desktop-grant intersection',
         'shared approval: authorized phone without presence poll → Server TTL → one-shot Host outcome',
+        'subagent approval: complete root lineage → granted workspace → phone decision without native handoff',
         'fixed DSH approval: minimal action projection → free-text rejection → persistent phone and Owner label round-trips',
         'mobile workspaces/sessions/create/transcript/prompt',
         'mobile session.sync snapshot + empty delta + future-cursor repair + visibility fail-closed',
@@ -1233,6 +1254,7 @@ interface HostFixture {
   feedbackDeleteCalls: number;
   setMessageFeedbackAvailable(available: boolean): void;
   requestApproval(): Promise<string>;
+  requestSubagentApproval(): Promise<string>;
   requestFixedApproval(): Promise<AskUserQuestionAnswer>;
   readonly uploads: { readonly kind: 'image' | 'file'; readonly name: string; readonly mime: string; readonly bytes: Uint8Array }[];
   readonly prompts: SessionPromptRequest[];
@@ -1333,6 +1355,17 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
       };
       return listener(...([request, next] as never[])) as Promise<string>;
     },
+    requestSubagentApproval() {
+      const listener = interactionListeners.get('approval/request');
+      assert.ok(listener, 'Connector must register the Host approval seam');
+      const request = { agent: { id: 'e2e-subagent-session' }, toolName: 'bash',
+        reason: 'subagent package approval' };
+      const next = () => {
+        host.approvalDesktopCalls += 1;
+        return Promise.resolve('rejected');
+      };
+      return listener(...([request, next] as never[])) as Promise<string>;
+    },
     requestFixedApproval() {
       const listener = interactionListeners.get('user-questions/request');
       assert.ok(listener, 'Connector must register the Host question seam');
@@ -1405,6 +1438,15 @@ function createHost(workspaceRoot: string, attachmentPath: string, attachmentByt
         },
       },
       workspaceRegistry: fixtureWorkspaceRegistry(workspaces),
+      sessionQuery: {
+        async traceSession(_sessionId) {
+          return {
+            complete: true,
+            ancestors: [{ header: { id: existingSessionId } }],
+            root: { header: { id: existingSessionId } },
+          };
+        },
+      },
       workspaceFiles: {
         async scopeOf(sessionId) {
           assert.equal(sessionId, existingSessionId);

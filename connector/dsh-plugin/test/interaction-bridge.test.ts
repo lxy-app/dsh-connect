@@ -59,14 +59,31 @@ class FakeTransport implements MessageTransport {
 
 function build(
   scopes: readonly string[] = ['read', 'approve'],
-  options: { watching?: boolean; graceMs?: number; ttlMs?: number; fixedApproval?: boolean; audienceThrows?: boolean; logs?: string[] } = {},
+  options: { watching?: boolean; graceMs?: number; ttlMs?: number; fixedApproval?: boolean; audienceThrows?: boolean; logs?: string[];
+    lineage?: { complete: boolean; rootSessionId?: string; ancestorSessionIds?: readonly string[]; throws?: boolean } } = {},
 ) {
   const cordis = fakeCordis();
   const transport = new FakeTransport();
-  const state = { audienceCalls: 0, watching: options.watching ?? true };
+  const state = { audienceCalls: 0, watching: options.watching ?? true, lineageCalls: [] as string[], lineageSignals: [] as unknown[] };
   const logs = options.logs ?? [];
   const bridge = new InteractionBridge({
-    ctx: cordis.ctx,
+    ctx: options.lineage ? {
+      ...cordis.ctx,
+      sessionQuery: {
+        traceSession: async (sessionId, signal) => {
+          state.lineageCalls.push(sessionId);
+          state.lineageSignals.push(signal);
+          if (options.lineage?.throws) throw new Error('lineage unavailable');
+          const complete = options.lineage?.complete ?? false;
+          const rootSessionId = options.lineage?.rootSessionId;
+          return {
+            complete,
+            ancestors: (options.lineage?.ancestorSessionIds ?? []).map((id) => ({ header: { id } })),
+            ...(rootSessionId ? { root: { header: { id: rootSessionId } } } : {}),
+          };
+        },
+      },
+    } : cordis.ctx,
     workspaceRegistry: registry,
     policy: policy(scopes),
     deviceId: 'dev-1',
@@ -377,6 +394,125 @@ test('a session outside every workspace reports the declined relay', async () =>
   assert.equal(logs.length, 1);
   assert.match(logs[0] ?? '', /reason=session-not-in-workspace/);
   assert.match(logs[0] ?? '', /session=sess-elsewhere/);
+});
+
+test('a subagent approval resolves its complete root Session into the granted workspace', async () => {
+  const { bridge, cordis, transport, state } = build(['read', 'approve'], {
+    lineage: { complete: true, rootSessionId: 'sess-1' },
+  });
+  let desktopCalls = 0;
+  const result = cordis.fire('approval/request', {
+    agent: { id: 'sess-subagent' }, toolName: 'bash', reason: 'package the app',
+  }, () => {
+    desktopCalls += 1;
+    return Promise.resolve('rejected');
+  }) as Promise<string>;
+  await tick();
+  const request = transport.sent.find((message) => message.kind === 'interaction.request');
+  assert.ok(request?.data);
+  assert.equal(request.data.sessionId, 'sess-subagent');
+  assert.equal(request.data.workspaceId, 'ws-1');
+  assert.deepEqual(state.lineageCalls, ['sess-subagent']);
+  assert.equal(desktopCalls, 0);
+  bridge.respond({ interactionId: String(request.data.interactionId), kind: 'approval', decision: 'allow-once' });
+  assert.equal(await result, 'allowed-once');
+  assert.equal(desktopCalls, 0);
+});
+
+test('incomplete or failing subagent lineage stays on the desktop', async () => {
+  for (const lineage of [
+    { complete: false, rootSessionId: 'sess-1' },
+    { complete: true },
+    { complete: true, rootSessionId: 'sess-unrelated' },
+    { complete: true, rootSessionId: 'sess-1', throws: true },
+  ]) {
+    const { cordis, transport } = build(['read', 'approve'], { lineage });
+    const result = await cordis.fire('approval/request', {
+      agent: { id: 'sess-subagent' }, toolName: 'bash',
+    }, () => Promise.resolve('rejected'));
+    assert.equal(result, 'rejected');
+    assert.equal(transport.sent.some((message) => message.kind === 'interaction.request'), false);
+  }
+});
+
+test('direct Sessions and missing approve scope never start a lineage corpus query', async () => {
+  const { cordis, state } = build(['read', 'prompt'], {
+    lineage: { complete: true, rootSessionId: 'sess-1' },
+  });
+  const result = await cordis.fire('approval/request', approvalRequest(), () => Promise.resolve('rejected'));
+  assert.equal(result, 'rejected');
+  assert.deepEqual(state.lineageCalls, []);
+  assert.equal(state.audienceCalls, 0);
+});
+
+test('a cancelled subagent request passes its signal and never emits a phone card', async () => {
+  const { cordis, transport, state } = build(['read', 'approve'], {
+    lineage: { complete: true, rootSessionId: 'sess-1' },
+  });
+  const controller = new AbortController();
+  controller.abort();
+  let desktopCalls = 0;
+  const result = await cordis.fire('approval/request', {
+    ...approvalRequest(controller.signal), agent: { id: 'sess-subagent' },
+  }, () => {
+    desktopCalls += 1;
+    return Promise.resolve('rejected');
+  });
+  assert.equal(result, 'cancelled');
+  assert.equal(desktopCalls, 0);
+  assert.deepEqual(state.lineageCalls, ['sess-subagent']);
+  assert.equal(state.lineageSignals[0], controller.signal);
+  assert.equal(transport.sent.some((message) => message.kind === 'interaction.request'), false);
+});
+
+test('a subagent user question uses the same complete lineage gate', async () => {
+  const { bridge, cordis, transport } = build(['read', 'approve'], {
+    lineage: { complete: true, rootSessionId: 'sess-1' },
+  });
+  const result = cordis.fire('user-questions/request', {
+    agent: { id: 'sess-subagent' },
+    questions: [{ id: 'q-sub', question: 'Continue packaging?', options: [{ label: 'Yes' }, { label: 'No' }] }],
+  }, () => new Promise(() => undefined)) as Promise<{ answers: { id: string; selected: string[] }[] }>;
+  await tick();
+  const request = transport.sent.find((message) => message.kind === 'interaction.request');
+  assert.equal(request?.data?.sessionId, 'sess-subagent');
+  assert.equal(request?.data?.workspaceId, 'ws-1');
+  bridge.respond({
+    interactionId: String(request?.data?.interactionId), kind: 'question',
+    answers: [{ id: 'q-sub', selected: ['Yes'] }],
+  });
+  assert.deepEqual(await result, { answers: [{ id: 'q-sub', selected: ['Yes'] }] });
+});
+
+test('the nearest accounted ancestor wins before the root workspace and is still rejected when ungranted', async () => {
+  const cordis = fakeCordis();
+  const transport = new FakeTransport();
+  const bridge = new InteractionBridge({
+    ctx: {
+      ...cordis.ctx,
+      sessionQuery: {
+        traceSession: async () => ({
+          complete: true,
+          ancestors: [{ header: { id: 'sess-parent' } }, { header: { id: 'sess-root' } }],
+          root: { header: { id: 'sess-root' } },
+        }),
+      },
+    },
+    workspaceRegistry: fixtureWorkspaceRegistry([
+      fixtureWorkspace({ id: 'ws-1', path: '/work/a', title: 'Granted root', sessionIds: ['sess-root'] }),
+      fixtureWorkspace({ id: 'ws-2', path: '/work/b', title: 'Ungranted parent', sessionIds: ['sess-parent'] }),
+    ]),
+    policy: policy(['read', 'approve']),
+    deviceId: 'dev-1',
+    emit: (event) => transport.send(event),
+    audience: async () => ({ watching: true, ttlMs: 600_000, fixedApproval: true }),
+  });
+  bridge.attach();
+  const result = await cordis.fire('approval/request', {
+    agent: { id: 'sess-subagent' }, toolName: 'bash',
+  }, () => Promise.resolve('rejected'));
+  assert.equal(result, 'rejected');
+  assert.equal(transport.sent.some((message) => message.kind === 'interaction.request'), false);
 });
 
 test('a workspace the desktop has not granted reports the declined relay', async () => {

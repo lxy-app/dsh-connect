@@ -32,7 +32,7 @@ export interface InteractionRespondParams {
 }
 
 export interface InteractionBridgeOptions {
-  readonly ctx: Pick<HostContext, 'on'>;
+  readonly ctx: Pick<HostContext, 'on' | 'sessionQuery'>;
   readonly workspaceRegistry: WorkspaceRegistry;
   readonly policy: WorkspacePolicy;
   readonly deviceId: string;
@@ -85,7 +85,7 @@ function sessionOf(agent: InteractionAgent | undefined): string | undefined {
  * Legacy Servers retain their old audience semantics and fallback window.
  */
 export class InteractionBridge {
-  readonly #ctx: Pick<HostContext, 'on'>;
+  readonly #ctx: Pick<HostContext, 'on' | 'sessionQuery'>;
   readonly #workspaceRegistry: WorkspaceRegistry;
   readonly #policy: WorkspacePolicy;
   readonly #deviceId: string;
@@ -220,8 +220,11 @@ export class InteractionBridge {
 
   async #relayApproval(request: ApprovalRequest, next: () => Promise<unknown>): Promise<ApprovalOutcome> {
     const toolName = bounded(request.toolName, MAX_LABEL);
-    const target = this.#relayTarget('approval', sessionOf(request.agent), toolName);
-    if (!target) return next() as Promise<ApprovalOutcome>;
+    const target = await this.#relayTarget('approval', sessionOf(request.agent), toolName, request.signal);
+    if (!target) {
+      if (request.signal?.aborted) return 'cancelled';
+      return next() as Promise<ApprovalOutcome>;
+    }
     return this.#relay(
       'approval',
       {
@@ -241,8 +244,13 @@ export class InteractionBridge {
   }
 
   async #relayQuestion(request: AskUserQuestionRequest, next: () => Promise<unknown>): Promise<AskUserQuestionAnswer> {
-    const target = this.#relayTarget('question', sessionOf(request.agent), undefined);
-    if (!target) return next() as Promise<AskUserQuestionAnswer>;
+    const target = await this.#relayTarget('question', sessionOf(request.agent), undefined, request.signal);
+    if (!target) {
+      if (request.signal?.aborted) {
+        throw protocolError('interaction_cancelled', 'The request was withdrawn before the user answered');
+      }
+      return next() as Promise<AskUserQuestionAnswer>;
+    }
     const questions = this.#questionsOf(request.questions);
     if (!questions || questions.length === 0) {
       if (Array.isArray(request.questions) && request.questions.length > 0) {
@@ -288,6 +296,10 @@ export class InteractionBridge {
     next: () => Promise<unknown>,
     signal: AbortSignal | undefined,
   ): Promise<unknown> {
+    if (signal?.aborted) {
+      if (kind === 'approval') return 'cancelled';
+      throw protocolError('interaction_cancelled', 'The request was withdrawn before the user answered');
+    }
     const audience = await this.#watching(view.workspaceId);
     if (!audience.watching) {
       this.#skip(kind, 'no-authorized-phone', {
@@ -520,22 +532,26 @@ export class InteractionBridge {
    * indistinguishable from "remote approvals are broken". Operators get one
    * `info` line per declined request naming the exact gate.
    */
-  #relayTarget(
+  async #relayTarget(
     kind: RelayKind,
     sessionId: string | undefined,
     toolName: string | undefined,
-  ): { readonly sessionId: string; readonly workspaceId: string } | undefined {
+    signal: AbortSignal | undefined,
+  ): Promise<{ readonly sessionId: string; readonly workspaceId: string } | undefined> {
     if (!sessionId) {
       this.#skip(kind, 'missing-session', { toolName });
       return undefined;
     }
-    const workspaceId = this.#workspaceOf(sessionId);
-    if (!workspaceId) {
-      this.#skip(kind, 'session-not-in-workspace', { sessionId, toolName });
+    const directWorkspaceId = this.#directWorkspaceOf(sessionId);
+    if (!this.#policy.hasScope('approve')) {
+      this.#skip(kind, 'desktop-scope-missing', {
+        sessionId, ...(directWorkspaceId ? { workspaceId: directWorkspaceId } : {}), toolName,
+      });
       return undefined;
     }
-    if (!this.#policy.hasScope('approve')) {
-      this.#skip(kind, 'desktop-scope-missing', { sessionId, workspaceId, toolName });
+    const workspaceId = directWorkspaceId ?? await this.#workspaceOf(sessionId, signal);
+    if (!workspaceId) {
+      this.#skip(kind, 'session-not-in-workspace', { sessionId, toolName });
       return undefined;
     }
     if (!this.#policy.allowsWorkspace(workspaceId)) {
@@ -560,9 +576,28 @@ export class InteractionBridge {
     this.#logger.info?.(`DSH Connect: interaction kept on the desktop (${fields.join(' ')})`);
   }
 
-  #workspaceOf(sessionId: string): string | undefined {
+  #directWorkspaceOf(sessionId: string): string | undefined {
     for (const workspace of this.#workspaceRegistry.list()) {
       if (workspace.sessionIds.includes(sessionId)) return workspace.id;
+    }
+    return undefined;
+  }
+
+  async #workspaceOf(sessionId: string, signal: AbortSignal | undefined): Promise<string | undefined> {
+    const query = this.#ctx.sessionQuery;
+    if (!query) return undefined;
+    try {
+      const lineage = await query.traceSession(sessionId, signal);
+      if (!lineage.complete || !lineage.root) return undefined;
+      // Match DSH's own forkWorkspace rule: the nearest accounted ancestor
+      // owns the request. Root-only matching can skip an explicit parent move.
+      for (const ancestor of lineage.ancestors) {
+        const workspaceId = this.#directWorkspaceOf(ancestor.header.id);
+        if (workspaceId) return workspaceId;
+      }
+      return this.#directWorkspaceOf(lineage.root.header.id);
+    } catch {
+      // Missing, partial or cyclic lineage never proves a granted workspace.
     }
     return undefined;
   }
