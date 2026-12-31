@@ -47,9 +47,9 @@ pub use expert::{
 pub use go_json::to_go_json;
 pub use interaction::{
     InteractionAnswer, InteractionAudienceParams, InteractionAudienceResponse, InteractionQuestion,
-    InteractionQuestionOption, InteractionRequestData, InteractionResolvedData,
-    InteractionRespondParams, MobileInteraction, MobileInteractionDecisionRequest,
-    MobileInteractionListResponse,
+    InteractionQuestionApproval, InteractionQuestionApprovalRemember, InteractionQuestionOption,
+    InteractionRequestData, InteractionResolvedData, InteractionRespondParams, MobileInteraction,
+    MobileInteractionDecisionRequest, MobileInteractionListResponse,
 };
 pub use invitation::{
     AdminCreateInvitationRequest, AdminCreateInvitationResponse, AdminInvitation,

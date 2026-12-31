@@ -104,6 +104,12 @@ export interface InteractionQuestionOption {
   description?: string;
 }
 
+export interface InteractionQuestionApproval {
+  approve: string;
+  reject: string;
+  remember?: { approve: string; reject: string };
+}
+
 export interface InteractionQuestion {
   id: string;
   question: string;
@@ -111,6 +117,7 @@ export interface InteractionQuestion {
   header?: string;
   options?: InteractionQuestionOption[];
   multiSelect?: boolean;
+  approval?: InteractionQuestionApproval;
 }
 
 /** Full pending context is read-only in Admin; decisions stay on mobile/desktop. */

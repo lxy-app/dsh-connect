@@ -19,6 +19,10 @@
       "react-native": [
         "./node_modules/react-native/types_generated/index.d.ts"
       ],
+      "base64-js": [
+        "./node_modules/base64-js",
+        "./node_modules/@types/base64-js"
+      ],
       "@/assets/*": [
         "./assets/*"
       ]

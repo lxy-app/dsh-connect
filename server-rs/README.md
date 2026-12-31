@@ -494,18 +494,19 @@ Mobile transcript 的消息级 `expert` 使用有类型 DTO：command/text/role/
 显式 Rust API 模式现支持桌面 `interaction.request/resolved` 事件、Mobile pending 列表和一次性 decision：
 
 - 最多 1024 个进程内 pending；reserved 项不可被重传改写或淘汰，24 小时过期上限，Connector 断连清空该设备 pending。
-- `interaction.audience` 使用与 decision 相同的有效权限公式：远程审批策略和桌面 approve grant 必须有效，再检查是否存在 active 手机设备，其 active 用户在 owner/enabled policy、当前桌面 grants 和 visibility 下具有 approve。判定不依赖手机轮询或 `last_seen_at`，成功求值返回当前策略 `ttlMs`。
+- `interaction.audience` 使用与 decision 相同的有效权限公式：远程审批策略和桌面 approve grant 必须有效，再检查是否存在 active 手机设备，其 active 用户在 owner/enabled policy、当前桌面 grants 和 visibility 下具有 approve。判定不依赖手机轮询或 `last_seen_at`，成功求值返回当前策略 `ttlMs`。响应在所有分支固定序列化 `fixedApproval: true`（schema 中可选以兼容旧 Server），表示本 Server 无损保留 `InteractionQuestion.approval`；这是 additive 能力标记，不改变 `watching`/`ttlMs` 语义，Connector 在 `fixedApproval !== true` 时把固定审批交回桌面。
 - Mobile pending 列表支持独立或组合 `deviceId`、`sessionId` query 过滤；非空非法 ID 返回 `invalid_request` 400，空值、重复参数取首值与禁用策略短路规则见 `crates/adapter/src/interactions.rs` 与集成测试。
 - Mobile 仅能看到当前 approve scope 允许的项；decision 前重新校验 allow-once/reject 或逐题答案，未知选项、重复答案和单选多答失败关闭。
+- DSH 0.4 固定权限审批以 `kind="question"` 题目上的可选 `approval`（`{approve, reject, remember?: {approve, reject}}`）投影到手机，协议 v1 与 `answers` 应答方式不变，不携带 Host `intent.kind`/`subject`/`display`/`icon`（`InteractionQuestion`、`InteractionQuestionApproval`、`InteractionQuestionApprovalRemember` 与 `InteractionAnswer` 均拒绝未知字段，`approval`/`remember` 缺省序列化时省略）。Server ingest 失败关闭：要求 `kind="question"` 且单题、非 `multiSelect`、非空白 `detail`（≤4096 字符），`title` 按 Unicode 码点计数不超过 512（与 JSON Schema `maxLength` 一致，多字节字符不按 UTF-8 字节误判），动作标签非空白、无 `\0`、≤512 字符且互不重复，`options` 数量与 label 集合精确等于 2 个（无 `remember`）或 4 个（有 `remember`）动作标签（与 DSH 0.4 `validateAsk` 一致），任一不满足直接丢弃不入 pending。`validate_decision` 对携带 `approval` 的题目要求恰好 1 条匹配题目 `id` 的答案、`selected` 恰好 1 个已提供选项 label 且 `custom` 为空（省略或空串），空选择、多选、非空 `custom` 均拒绝并释放预留；Connector 仍会最终复核。未携带 `approval` 的通用 `question` 与 `kind="approval"` 行为不变。
 - `interaction.respond` 使用持久幂等记录和 requestId，提交 fence 持读锁到 socket 写结束并重新校验 approve scope；并发不同 requestId 只有一个决定可进入桌面。
 - decision 由 TaskTracker 后台执行，HTTP 断开不会遗留 reservation；成功项进入 decided 终态，只允许同手机同 requestId 做持久回放，不会再次下发。
 - Connector resolved、过期、断连和 Server 关停都使 pending 失效；decision 失败可按原手机 reservation 恢复，已决定项不会重新开放给另一端。
 
 现存可执行证据：
 
-- `crates/infrastructure/tests/mobile_interactions.rs`（真实 PG18 + Mobile HTTP + 认证 Connector WS）覆盖 pending 列表独立/组合过滤、非法 ID 400、空值/重复参数首值与禁用策略短路；`crates/adapter/src/interactions.rs` 单元测试覆盖过滤解析拒绝与 decided 容量有界清理。
+- `crates/infrastructure/tests/mobile_interactions.rs`（真实 PG18 + Mobile HTTP + 认证 Connector WS）覆盖 pending 列表独立/组合过滤、非法 ID 400、空值/重复参数首值与禁用策略短路；`crates/adapter/src/interactions.rs` 单元测试覆盖过滤解析拒绝、decided 容量有界清理、`interaction.audience` 各分支 `fixedApproval: true` 与 `watching`/`ttlMs` 不变、多字节标题按码点计数（200 中文字符可 ingest、513 码点拒绝），以及无需 PG 的固定权限审批 `validate_decision` 规则与内存 store/transport + HTTP router 的 ingest/list/decide、畸形元数据丢弃和非法选择拒绝；`crates/protocol/src/interaction.rs` 单测覆盖 `approval` 序列化兼容、嵌套未知字段拒绝与 `InteractionAudienceResponse` golden。
 - `crates/infrastructure/tests/connector_control.rs`（真实 PG/WS 控制通道）覆盖 `interaction.audience` 的 `watching`/`ttlMs` 求值（含无轮询活跃手机判定、禁用用户、缺 approve scope 等分支）与 `pair.updateGrants` 更新；`crates/infrastructure/tests/domain_audit.rs` 覆盖 interaction decision 成功与失败的审计形状及答案/秘密排除。
-- `make test-e2e`（`connector/dsh-plugin/test/server-e2e.ts`）跨组件 E2E 覆盖共享跨端审批卡、无轮询可投递、`/v1/mobile/interactions` pending 查询、`/decision` 提交后 pending 消失等闭环。注意：并发竞争 decision 的专项独立 PG HTTP 用例当前未在 `crates/infrastructure/tests/` 单列，引用并发测试结果时须以实际存在的测试文件或实际运行输出为准。
+- `make test-e2e`（`connector/dsh-plugin/test/server-e2e.ts`）跨组件 E2E 覆盖共享跨端审批卡、无轮询可投递、`/v1/mobile/interactions` pending 查询、`/decision` 提交后 pending 消失，以及固定权限审批的最小动作投影、自由文本拒绝和持久动作标签精确回传等闭环。注意：并发竞争 decision 的专项独立 PG HTTP 用例当前未在 `crates/infrastructure/tests/` 单列，引用并发测试结果时须以实际存在的测试文件或实际运行输出为准。
 
 尚未实现实时交互推送。
 

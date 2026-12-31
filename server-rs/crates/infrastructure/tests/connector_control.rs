@@ -95,7 +95,7 @@ async fn connector_control_updates_grants_and_computes_real_audience() {
     assert_eq!(response["requestId"], "req-audience-active");
     assert_eq!(
         response["result"],
-        json!({"watching": true, "ttlMs": 600000})
+        json!({"watching": true, "ttlMs": 600000, "fixedApproval": true})
     );
 
     sqlx::query(
@@ -115,7 +115,7 @@ async fn connector_control_updates_grants_and_computes_real_audience() {
     .await;
     assert_eq!(
         hidden["result"],
-        json!({"watching": false, "ttlMs": 600000})
+        json!({"watching": false, "ttlMs": 600000, "fixedApproval": true})
     );
     sqlx::query("DELETE FROM mobile_workspace_preferences WHERE user_id = 'usr-owner'")
         .execute(database.pool())
@@ -198,7 +198,10 @@ async fn connector_control_updates_grants_and_computes_real_audience() {
         json!({"workspaceId": "ws-1"}),
     )
     .await;
-    assert_eq!(shared["result"], json!({"watching": true, "ttlMs": 600000}));
+    assert_eq!(
+        shared["result"],
+        json!({"watching": true, "ttlMs": 600000, "fixedApproval": true})
+    );
 
     sqlx::query("UPDATE users SET status = 'disabled' WHERE id = 'usr-shared'")
         .execute(database.pool())
@@ -213,7 +216,7 @@ async fn connector_control_updates_grants_and_computes_real_audience() {
     .await;
     assert_eq!(
         disabled["result"],
-        json!({"watching": false, "ttlMs": 600000})
+        json!({"watching": false, "ttlMs": 600000, "fixedApproval": true})
     );
 
     sqlx::query("UPDATE users SET status = 'active' WHERE id = 'usr-shared'")
@@ -235,7 +238,10 @@ async fn connector_control_updates_grants_and_computes_real_audience() {
         json!({"workspaceId": "ws-1"}),
     )
     .await;
-    assert_eq!(no_approve["result"], json!({"watching": false}));
+    assert_eq!(
+        no_approve["result"],
+        json!({"watching": false, "fixedApproval": true})
+    );
 
     let revocation_guard = gate.lock_revocation().await;
     connector

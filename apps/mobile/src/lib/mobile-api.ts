@@ -49,6 +49,7 @@ import { fromByteArray } from 'base64-js';
 import { readSessionQueue, type QueueAction } from '@shared/lib/session-queue';
 import { readMobileExpertDisplay } from '@shared/lib/expert-message';
 import { readGeneratedExpertList, readMobileExpertRejection } from '@shared/lib/generated-expert';
+import { isApprovalDetail, isFixedApprovalQuestion, readInteractionApproval } from '@shared/lib/interaction-approval';
 import {
   normalizeMessageFeedbackNote,
   readMobileMessageFeedback,
@@ -1061,6 +1062,9 @@ function parseWorkspaceList(value: unknown): MobileWorkspaceList {
 function parseInteraction(value: unknown): MobileInteraction {
   if (!isRecord(value)) throw invalidResponse();
   const questions = Array.isArray(value.questions) ? value.questions.map(parseInteractionQuestion) : [];
+  if (questions.some((question) => question.approval !== undefined) && questions.length !== 1) {
+    throw invalidResponse();
+  }
   return {
     interactionId: requiredString(value.interactionId),
     kind: requiredString(value.kind),
@@ -1081,6 +1085,9 @@ function parseInteraction(value: unknown): MobileInteraction {
 
 function parseInteractionQuestion(value: unknown): MobileInteractionQuestion {
   if (!isRecord(value)) throw invalidResponse();
+  if (value.approval !== undefined) {
+    return parseFixedApprovalQuestion(value);
+  }
   const options = Array.isArray(value.options)
     ? value.options.flatMap((option): { label: string; description?: string }[] => {
       if (!isRecord(option) || typeof option.label !== 'string' || option.label.length === 0) return [];
@@ -1098,6 +1105,36 @@ function parseInteractionQuestion(value: unknown): MobileInteractionQuestion {
     ...(options.length > 0 ? { options } : {}),
     ...(value.multiSelect === true ? { multiSelect: true } : {}),
   };
+}
+
+/** Fixed approvals fail closed rather than dropping bad options or metadata into free text. */
+function parseFixedApprovalQuestion(value: Record<string, unknown>): MobileInteractionQuestion {
+  const approval = readInteractionApproval(value.approval);
+  const detail = value.detail;
+  if (!approval || !Array.isArray(value.options) || !isApprovalDetail(detail)) throw invalidResponse();
+  if (value.multiSelect !== undefined && value.multiSelect !== false) throw invalidResponse();
+  const options = value.options.map((option): { label: string; description?: string } => {
+    if (!isRecord(option) || typeof option.label !== 'string' || option.label.length === 0) {
+      throw invalidResponse();
+    }
+    if (option.description !== undefined && typeof option.description !== 'string') {
+      throw invalidResponse();
+    }
+    return {
+      label: option.label,
+      ...(typeof option.description === 'string' ? { description: option.description } : {}),
+    };
+  });
+  const question: MobileInteractionQuestion = {
+    id: requiredString(value.id),
+    question: requiredString(value.question),
+    detail,
+    ...(typeof value.header === 'string' ? { header: value.header } : {}),
+    options,
+    approval,
+  };
+  if (!isFixedApprovalQuestion(question)) throw invalidResponse();
+  return question;
 }
 
 function parseSessionList(value: unknown): MobileSessionList {

@@ -434,6 +434,19 @@ export type MobileInteractionOption = {
   description?: string;
 };
 
+/**
+ * DSH 0.4 fixed permission action labels carried on a question-kind interaction.
+ * Answers still use `MobileInteractionAnswer` with one exact option label and no `custom`.
+ */
+export type MobileInteractionApproval = {
+  approve: string;
+  reject: string;
+  remember?: {
+    approve: string;
+    reject: string;
+  };
+};
+
 export type MobileInteractionQuestion = {
   id: string;
   question: string;
@@ -441,6 +454,7 @@ export type MobileInteractionQuestion = {
   header?: string;
   options?: MobileInteractionOption[];
   multiSelect?: boolean;
+  approval?: MobileInteractionApproval;
 };
 
 /** A pending DSH approval or user question forwarded by the desktop Connector. */

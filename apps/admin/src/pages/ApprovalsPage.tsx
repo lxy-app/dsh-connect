@@ -296,7 +296,7 @@ export function ApprovalsPage() {
                         <Text code>{question.id}</Text>
                         <Text strong style={{ whiteSpace: 'pre-wrap' }}>{question.question}</Text>
                         {question.detail ? <Text type="secondary" style={{ whiteSpace: 'pre-wrap' }}>{question.detail}</Text> : null}
-                        <Text type="secondary">{question.multiSelect ? '可多选' : '单选'}（此处只读）</Text>
+                        <Text type="secondary">{question.approval ? '固定权限审批，必须选择一个明确动作' : question.multiSelect ? '可多选' : '单选'}（此处只读）</Text>
                         {question.options?.length ? (
                           <ol style={{ margin: 0, paddingInlineStart: 22 }}>
                             {question.options.map((option) => (

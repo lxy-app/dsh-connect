@@ -12,9 +12,12 @@ pub struct InteractionAudienceResponse {
     pub watching: bool,
     #[serde(rename = "ttlMs", skip_serializing_if = "Option::is_none")]
     pub ttl_ms: Option<i64>,
+    #[serde(rename = "fixedApproval")]
+    pub fixed_approval: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InteractionQuestionOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -22,6 +25,23 @@ pub struct InteractionQuestionOption {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractionQuestionApprovalRemember {
+    pub approve: String,
+    pub reject: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InteractionQuestionApproval {
+    pub approve: String,
+    pub reject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember: Option<InteractionQuestionApprovalRemember>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InteractionQuestion {
     pub id: String,
     pub question: String,
@@ -33,6 +53,8 @@ pub struct InteractionQuestion {
     pub options: Vec<InteractionQuestionOption>,
     #[serde(rename = "multiSelect", default, skip_serializing_if = "is_false")]
     pub multi_select: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<InteractionQuestionApproval>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -76,6 +98,7 @@ pub struct InteractionResolvedData {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct InteractionAnswer {
     pub id: String,
     #[serde(default)]
@@ -151,7 +174,12 @@ fn is_false(value: &bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{InteractionAnswer, InteractionRespondParams};
+    use serde_json::json;
+
+    use super::{
+        InteractionAnswer, InteractionAudienceResponse, InteractionQuestion,
+        InteractionQuestionApproval, InteractionQuestionApprovalRemember, InteractionRespondParams,
+    };
 
     #[test]
     fn approval_params_match_go_golden() {
@@ -174,5 +202,151 @@ mod tests {
         })
         .expect("params");
         assert_eq!(params, case["paramsJson"]);
+    }
+
+    #[test]
+    fn audience_response_always_serializes_fixed_approval_matching_golden() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../protocol/fixtures/v1/server_compat.json"
+        ))
+        .expect("fixture");
+        let cases = fixture["goJson"].as_array().expect("goJson cases");
+
+        for (case_name, response) in [
+            (
+                "interaction audience preserves numeric ttlMs",
+                InteractionAudienceResponse {
+                    watching: true,
+                    ttl_ms: Some(600000),
+                    fixed_approval: true,
+                },
+            ),
+            (
+                "interaction audience without ttl preserves fixedApproval capability",
+                InteractionAudienceResponse {
+                    watching: false,
+                    ttl_ms: None,
+                    fixed_approval: true,
+                },
+            ),
+        ] {
+            let case = cases
+                .iter()
+                .find(|case| case["name"] == case_name)
+                .expect("audience golden case");
+            let value = serde_json::to_value(&response).expect("audience value");
+            assert_eq!(value, case["value"], "{case_name} value");
+            assert_eq!(value["fixedApproval"], true);
+            assert_eq!(
+                value.get("ttlMs").is_some(),
+                response.ttl_ms.is_some(),
+                "ttlMs omission must follow ttl_ms only"
+            );
+            assert_eq!(
+                crate::to_go_json(&value).expect("canonical JSON"),
+                case["json"],
+                "{case_name} canonical json"
+            );
+        }
+    }
+
+    #[test]
+    fn question_without_approval_keeps_existing_serialization() {
+        let question: InteractionQuestion = serde_json::from_value(json!({
+            "id": "q1",
+            "question": "Pick one"
+        }))
+        .expect("generic question");
+        assert!(question.approval.is_none());
+        assert_eq!(
+            serde_json::to_value(&question).expect("serialize"),
+            json!({"id": "q1", "question": "Pick one"})
+        );
+    }
+
+    #[test]
+    fn question_approval_roundtrips_with_optional_remember() {
+        for input in [
+            json!({
+                "id": "q1",
+                "question": "Allow tool?",
+                "detail": "Needs file access",
+                "options": [{"label": "Allow"}, {"label": "Deny"}],
+                "approval": {"approve": "Allow", "reject": "Deny"}
+            }),
+            json!({
+                "id": "q1",
+                "question": "Allow tool?",
+                "detail": "Needs file access",
+                "options": [
+                    {"label": "Always allow"},
+                    {"label": "Allow"},
+                    {"label": "Deny"},
+                    {"label": "Always deny"}
+                ],
+                "approval": {
+                    "approve": "Allow",
+                    "reject": "Deny",
+                    "remember": {"approve": "Always allow", "reject": "Always deny"}
+                }
+            }),
+        ] {
+            let question: InteractionQuestion =
+                serde_json::from_value(input.clone()).expect("approval question");
+            let encoded = serde_json::to_value(&question).expect("serialize");
+            assert_eq!(encoded, input);
+            let approval: &InteractionQuestionApproval =
+                question.approval.as_ref().expect("approval metadata");
+            assert_eq!(approval.approve, "Allow");
+            assert_eq!(approval.reject, "Deny");
+            if let Some(remember) = &approval.remember {
+                let expected: InteractionQuestionApprovalRemember =
+                    serde_json::from_value(input["approval"]["remember"].clone())
+                        .expect("remember");
+                assert_eq!(remember.approve, expected.approve);
+                assert_eq!(remember.reject, expected.reject);
+            } else {
+                assert!(input["approval"].get("remember").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn nested_question_and_approval_inputs_reject_unknown_fields() {
+        let base = json!({
+            "id": "q1",
+            "question": "Allow tool?",
+            "detail": "Needs file access",
+            "options": [{"label": "Allow"}, {"label": "Deny"}],
+            "approval": {"approve": "Allow", "reject": "Deny"}
+        });
+
+        for field in ["kind", "subject", "display", "icon", "unexpected"] {
+            let mut value = base.clone();
+            value["approval"][field] = json!("x");
+            assert!(
+                serde_json::from_value::<InteractionQuestion>(value).is_err(),
+                "approval must reject field {field}"
+            );
+        }
+
+        let mut remember_extra = base.clone();
+        remember_extra["approval"]["remember"] =
+            json!({"approve": "A", "reject": "R", "extra": true});
+        assert!(serde_json::from_value::<InteractionQuestion>(remember_extra).is_err());
+
+        let mut question_extra = base;
+        question_extra["intent"] = json!({"kind": "approval"});
+        assert!(serde_json::from_value::<InteractionQuestion>(question_extra).is_err());
+    }
+
+    #[test]
+    fn interaction_answer_rejects_unknown_fields() {
+        assert!(
+            serde_json::from_value::<InteractionAnswer>(
+                json!({"id": "q1", "selected": ["Allow"], "extra": 1})
+            )
+            .is_err()
+        );
     }
 }

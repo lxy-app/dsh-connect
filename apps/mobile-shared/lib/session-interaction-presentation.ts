@@ -1,6 +1,15 @@
 import type { MobileInteraction } from '../types/mobile';
+import { fixedApprovalSelectionValid, isFixedApprovalQuestion } from './interaction-approval';
 import { formatInteractionDuration, remainingInteractionSeconds } from './interaction-feedback';
 import type { InteractionFeedback } from './interaction-feedback';
+
+export {
+  fixedApprovalActionLabels,
+  fixedApprovalAnswer,
+  fixedApprovalSelectionValid,
+  isFixedApprovalQuestion,
+  readInteractionApproval,
+} from './interaction-approval';
 
 export type SupportedInteractionKind = 'approval' | 'question' | 'unsupported';
 
@@ -20,6 +29,37 @@ export function interactionQuestionIncomplete(interaction: MobileInteraction): b
     && (!Array.isArray(interaction.questions) || interaction.questions.length === 0);
 }
 
+/** True when a question-kind interaction carries any fixed-approval metadata, valid or not. */
+export function interactionHasFixedApproval(interaction: MobileInteraction): boolean {
+  return interaction.kind === 'question'
+    && Array.isArray(interaction.questions)
+    && interaction.questions.some((question) => question?.approval !== undefined);
+}
+
+/**
+ * Fixed approvals must be one standalone question with exact 2 or 4 matching
+ * options. Malformed approval metadata never degrades to a free-text answer.
+ */
+export function interactionApprovalInvalid(interaction: MobileInteraction): boolean {
+  if (!interactionHasFixedApproval(interaction) || !Array.isArray(interaction.questions)) return false;
+  return interaction.questions.length !== 1 || !isFixedApprovalQuestion(interaction.questions[0]!);
+}
+
+/**
+ * Selection readiness for question answers. Ordinary questions keep their
+ * free-text/skip behavior; fixed approvals require exactly one valid label.
+ */
+export function interactionQuestionSelectionReady(
+  interaction: MobileInteraction,
+  selected: Readonly<Record<string, readonly string[] | undefined>>,
+): boolean {
+  if (interaction.kind !== 'question' || interactionApprovalInvalid(interaction)) {
+    return interaction.kind !== 'question';
+  }
+  return (interaction.questions ?? []).every((question) => question.approval === undefined
+    || fixedApprovalSelectionValid(question, selected[question.id]));
+}
+
 export function interactionCanSubmit(
   interaction: MobileInteraction,
   feedback: InteractionFeedback | undefined,
@@ -28,6 +68,7 @@ export function interactionCanSubmit(
 ): boolean {
   return supportedInteractionKind(interaction.kind) !== 'unsupported'
     && !interactionQuestionIncomplete(interaction)
+    && !interactionApprovalInvalid(interaction)
     && feedback === undefined
     && busyId !== interaction.interactionId
     && Number.isFinite(Date.parse(interaction.expiresAt))

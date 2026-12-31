@@ -273,9 +273,9 @@ App 发送 requestId
 
 ## 11. 远程审批与提问
 
-实现范围覆盖 DSH 的两个一次性交互 seam：`approval/request`（工具审批）和 `user-questions/request`（`ask_user_question` 选择题/自定义输入）。
+实现范围覆盖 DSH 的两个交互 seam：`approval/request`（一次性工具审批）和 `user-questions/request`（`ask_user_question`、计划审阅及 DSH 0.4 固定/持久权限审批）。固定权限审批以 `InteractionQuestion.approval` 携带调用方明确提供的 `approve/reject/remember` 动作标签，仍通过一次性 `answers` 决议消费；只有 `interaction.audience.fixedApproval=true` 的 Server 才能接收，旧 Server 未声明该能力时立即回桌面，避免字段丢失后的自由问答降级。
 
-1. Connector 以 `prepend` 注册 answerer，在本进程内先看到请求；通过 `interaction.audience` 判断是否存在有 `approve` 权限的活跃手机设备，并读取 Server 当前审批 TTL。有授权则建立一条由 Connector 仲裁的跨端共享请求（不启动 DSH 原生桌面链），无授权则直接交给桌面原生链。
+1. Connector 以 `prepend` 注册 answerer，在本进程内先看到请求；通过 `interaction.audience` 判断是否存在有 `approve` 权限的活跃手机设备，并读取 Server 当前审批 TTL。直接 Session 不在工作区时，子 Agent 通过 `sessionQuery.traceSession` 按 DSH `forkWorkspace` 规则选择完整祖先链中最近的已记账 Session（通常为根 Session）判定归属，无法证明完整根归属时失败关闭；查询继承审批取消信号。有授权则建立一条由 Connector 仲裁的跨端共享请求（不启动 DSH 原生桌面链），无授权则直接交给桌面原生链。
 2. 创建唯一 `interactionId`，只发送裁剪后的工具名、原因、选项与上下文，不发送 Host 对象、工具参数或 DSH 内部类型。
 3. App 前台以 2 秒轮询读取待处理列表（`/v1/mobile/interactions`），展示设备、工作区、工具/问题、选项与有效期；轮询只是刷新页面，不再作为审批投递门槛。桌面 Connector 面板与 DSH 当前会话页面的 `conversation.input.dock` 插槽同时读取同一 pending；会话页依 Slot 提供的真实 `sessionId` 严格筛选，并允许本机 Owner 作答。
 4. 用户在 App 或桌面面板选择 `allow-once`/`reject`，或提交各题选项/自定义文本；手机先由 Server 原子预留，再发送 `interaction.respond` 命令；桌面本机 RPC 直接抵达 Connector。同一 Connector pending 只允许一项决定返回 DSH waterfall，迟到决定必须失败。
@@ -283,7 +283,7 @@ App 发送 requestId
 
 安全约束：
 
-- 只允许一次性批准，不默认提供永久允许。
+- 普通工具审批只允许一次性批准，不默认提供永久允许。固定权限审批只能回传 Host 明确提供的某个动作，可能包含其定义的持久允许/拒绝；移动端不得输入自定义答案，Connector 不允许空选择、多选、未知标签或 `custom`。
 - 桌面原生审批链仍可用：没有有效手机授权时立即进入；共享卡到期、Connector 断线或桌面所有者主动选择转交原生卡时，先撤回跨端卡再启动。
 - 手机对应会话页按 `(deviceId, workspaceId, sessionId)` 联合过滤，桌面 DSH 对应会话页按当前 DSH Slot 的真实 `sessionId` 过滤；两处与桌面 Connector 总览面板展示同一条共享卡。会话页切换必须同步清掉上一会话的卡。决定经 Connector 同一个 pending 状态同步争夺，只有一个结果生效；列表同步有延迟时，过时按钮提交必须失败。原生桌面卡与共享卡不能同时可答。
 - 超时、离线、重复响应或协议错误失败关闭；不伪造批准。

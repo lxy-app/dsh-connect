@@ -12,9 +12,13 @@ import {
 
 import { interactionFeedbackText, type InteractionFeedback } from '../lib/interaction-feedback';
 import {
+  fixedApprovalAnswer,
+  interactionApprovalInvalid,
   interactionBrief,
   interactionCanSubmit,
+  interactionHasFixedApproval,
   interactionQuestionIncomplete,
+  interactionQuestionSelectionReady,
   interactionTimeLabel,
   prioritizedInteractions,
   supportedInteractionKind,
@@ -102,6 +106,8 @@ export function SessionInteractionLayer({
   const selectedFeedback = selected ? feedback[selected.interactionId] : undefined;
   const selectedKind = selected ? supportedInteractionKind(selected.kind) : 'unsupported';
   const incompleteQuestion = selected ? interactionQuestionIncomplete(selected) : false;
+  const hasFixedApproval = selected ? interactionHasFixedApproval(selected) : false;
+  const approvalInvalid = selected ? interactionApprovalInvalid(selected) : false;
   const globalBusy = busyId !== null || submitting?.sessionKey === sessionKey || submitLock.current?.sessionKey === sessionKey;
   const selectionLocked = selected ? lockedIds.current.has(selected.interactionId) : false;
   const canSubmit = selected !== undefined && interactionCanSubmit(selected, selectedFeedback, busyId, now)
@@ -109,6 +115,9 @@ export function SessionInteractionLayer({
   const selectionError = selected && localError?.sessionKey === sessionKey && localError.id === selected.interactionId
     ? localError.message : undefined;
   const answerDrafts = drafts.sessionKey === sessionKey && selected ? drafts.items[selected.interactionId] : undefined;
+  const selectionReady = selected !== undefined && interactionQuestionSelectionReady(selected,
+    Object.fromEntries(Object.entries(answerDrafts ?? {}).map(([id, draft]) => [id, draft.selected])));
+  const canSubmitAnswers = canSubmit && selectionReady;
 
   const updateAnswer = (interactionId: string, questionId: string, next: QuestionDraft): void => {
     setDrafts((current) => {
@@ -146,16 +155,23 @@ export function SessionInteractionLayer({
   };
 
   const submitAnswers = (): void => {
-    if (!selected || selectedKind !== 'question' || !canSubmit) return;
-    const answers: MobileInteractionAnswer[] = (selected.questions ?? []).map((question) => {
-      const answer = answerDrafts?.[question.id];
-      const custom = answer?.custom.trim();
-      return {
-        id: question.id,
-        selected: custom && !question.multiSelect ? [] : answer?.selected ?? [],
-        ...(custom ? { custom } : {}),
-      };
-    });
+    if (!selected || selectedKind !== 'question' || !canSubmitAnswers) return;
+    const answers: MobileInteractionAnswer[] = [];
+    for (const question of selected.questions ?? []) {
+      if (question.approval !== undefined) {
+        const fixed = fixedApprovalAnswer(question, answerDrafts?.[question.id]?.selected);
+        if (!fixed) return;
+        answers.push(fixed);
+      } else {
+        const answer = answerDrafts?.[question.id];
+        const custom = answer?.custom.trim();
+        answers.push({
+          id: question.id,
+          selected: custom && !question.multiSelect ? [] : answer?.selected ?? [],
+          ...(custom ? { custom } : {}),
+        });
+      }
+    }
     void decide(selected, { answers });
   };
 
@@ -175,7 +191,8 @@ export function SessionInteractionLayer({
             <Text style={[styles.bannerHeading, { color: colors.text }]} numberOfLines={1}>
               {firstBusy ? '正在提交' : actionableCount === 0 ? '暂无法处理的请求'
                 : actionableCount === 1 && pending.length === 1
-                  ? supportedInteractionKind(pending[0]!.kind) === 'approval' ? '工具审批' : '需要回答'
+                  ? supportedInteractionKind(pending[0]!.kind) === 'approval' ? '工具审批'
+                    : interactionHasFixedApproval(pending[0]!) ? '权限审批' : '需要回答'
                   : `待处理 ${actionableCount} 项`}
             </Text>
             <Text style={[styles.bannerDetail, { color: colors.textSecondary }]} numberOfLines={1}>
@@ -210,15 +227,17 @@ export function SessionInteractionLayer({
               <View style={styles.header}>
                 <View style={styles.headerCopy}>
                   <Text style={[styles.sheetHeading, { color: colors.text }]} numberOfLines={2}>
-                    {selectedKind === 'approval' ? '工具审批' : selectedKind === 'question' ? '需要回答' : '无法处理的请求'}
+                    {selectedKind === 'approval' ? '工具审批'
+                      : selectedKind === 'question' ? (hasFixedApproval ? '权限审批' : '需要回答') : '无法处理的请求'}
                   </Text>
                   <Text style={[styles.sheetStatus, { color: selectedFeedback || !canSubmit ? colors.warning : colors.textSecondary }]}
-                    accessibilityLiveRegion={selectedFeedback || selectionError || incompleteQuestion || selectedKind === 'unsupported'
+                    accessibilityLiveRegion={selectedFeedback || selectionError || incompleteQuestion || approvalInvalid || selectedKind === 'unsupported'
                       || Date.parse(selected.expiresAt) <= now ? 'polite' : 'none'}>
                     {selectedFeedback ? interactionFeedbackText(selectedFeedback)
                       : selectedKind === 'unsupported' ? '当前版本无法处理，请在桌面处理'
                       : incompleteQuestion ? '题目未同步，当前无法回答，请在桌面查看'
-                        : selectionError ?? (globalBusy ? '正在提交，请勿重复操作…' : interactionTimeLabel(selected.expiresAt, now))}
+                        : approvalInvalid ? '审批选项异常，当前无法提交，请在桌面处理'
+                          : selectionError ?? (globalBusy ? '正在提交，请勿重复操作…' : interactionTimeLabel(selected.expiresAt, now))}
                   </Text>
                 </View>
                 <Pressable accessibilityRole="button" accessibilityLabel="关闭处理弹层" onPress={() => setOpen(null)} style={styles.close}>
@@ -271,25 +290,30 @@ export function SessionInteractionLayer({
                           </Pressable>
                         );
                       })}
-                      <TextInput
-                        accessibilityLabel={`自定义回答：${question.question}`}
-                        editable={canSubmit}
-                        multiline
-                        scrollEnabled
-                        maxLength={4_096}
-                        placeholder="输入你的答案（可选）"
-                        placeholderTextColor={colors.textSecondary}
-                        value={answer.custom}
-                        onChangeText={(custom) => updateAnswer(selected.interactionId, question.id, {
-                          selected: custom.trim() && !question.multiSelect ? [] : answer.selected, custom,
-                        })}
-                        style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }]}
-                      />
+                      {question.approval === undefined ? (
+                        <TextInput
+                          accessibilityLabel={`自定义回答：${question.question}`}
+                          editable={canSubmit}
+                          multiline
+                          scrollEnabled
+                          maxLength={4_096}
+                          placeholder="输入你的答案（可选）"
+                          placeholderTextColor={colors.textSecondary}
+                          value={answer.custom}
+                          onChangeText={(custom) => updateAnswer(selected.interactionId, question.id, {
+                            selected: custom.trim() && !question.multiSelect ? [] : answer.selected, custom,
+                          })}
+                          style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.background }]}
+                        />
+                      ) : null}
                     </View>
                   );
                 }) : null}
                 {incompleteQuestion ? (
                   <Text style={[styles.unsupported, { color: colors.warning }]}>题目未同步，当前无法回答；请在桌面查看。</Text>
+                ) : null}
+                {approvalInvalid ? (
+                  <Text style={[styles.unsupported, { color: colors.warning }]}>审批选项异常，当前无法提交；请在桌面处理。</Text>
                 ) : null}
                 {selectedKind === 'unsupported' ? (
                   <Text style={[styles.unsupported, { color: colors.warning }]}>当前版本无法处理此类请求，请在桌面继续。</Text>
@@ -342,13 +366,13 @@ export function SessionInteractionLayer({
                 ) : selectedKind === 'question' ? (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityState={{ disabled: !canSubmit }}
-                    disabled={!canSubmit}
+                    accessibilityState={{ disabled: !canSubmitAnswers }}
+                    disabled={!canSubmitAnswers}
                     onPress={submitAnswers}
                     style={[styles.action, styles.fullAction, { borderColor: colors.accent, backgroundColor: colors.accent,
-                      opacity: canSubmit ? 1 : 0.5 }]}
+                      opacity: canSubmitAnswers ? 1 : 0.5 }]}
                   >
-                    <Text style={[styles.actionText, { color: colors.onAccent }]}>提交回答</Text>
+                    <Text style={[styles.actionText, { color: colors.onAccent }]}>{hasFixedApproval ? '提交决定' : '提交回答'}</Text>
                   </Pressable>
                 ) : (
                   <Text style={[styles.unsupported, { color: colors.warning }]}>当前版本无法提交，请在桌面处理。</Text>

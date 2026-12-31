@@ -302,7 +302,9 @@ export interface WorkspaceRegistry {
 
 export interface HostSessionQuery {
   traceSession(sessionId: string, signal?: AbortSignal): Promise<{
+    readonly complete: boolean;
     readonly ancestors: readonly { readonly header: { readonly id: string } }[];
+    readonly root?: { readonly header: { readonly id: string } };
   }>;
 }
 
