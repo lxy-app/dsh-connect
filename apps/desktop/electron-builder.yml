@@ -1,0 +1,50 @@
+appId: com.lxyapp.dshconnect.desktop
+productName: DSH Desktop
+asar: true
+npmRebuild: false
+electronDownload:
+  mirror: https://npmmirror.com/mirrors/electron/
+directories:
+  output: release
+files:
+  - dist/**
+  - package.json
+  - "!**/*.map"
+extraResources:
+  - from: native/ssh-supervisor/target/release/ssh-supervisor
+    to: ssh-supervisor
+  - from: native/ssh-askpass/target/release/ssh-askpass
+    to: ssh-askpass
+afterPack: scripts/after-pack.mjs
+afterSign: scripts/after-sign.mjs
+artifactName: ${productName}-${version}-${arch}.${ext}
+mac:
+  category: public.app-category.developer-tools
+  type: distribution
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  strictVerify: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  extendInfo:
+    NSAppTransportSecurity:
+      NSAllowsArbitraryLoads: false
+      NSAllowsLocalNetworking: true
+      NSExceptionDomains:
+        127.0.0.1:
+          NSIncludesSubdomains: false
+          NSTemporaryExceptionAllowsInsecureHTTPLoads: true
+          NSTemporaryExceptionAllowsInsecureHTTPSLoads: false
+          NSTemporaryExceptionMinimumTLSVersion: "1.0"
+          NSTemporaryExceptionRequiresForwardSecrecy: false
+        localhost:
+          NSIncludesSubdomains: false
+          NSTemporaryExceptionAllowsInsecureHTTPLoads: true
+          NSTemporaryExceptionAllowsInsecureHTTPSLoads: false
+          NSTemporaryExceptionMinimumTLSVersion: "1.0"
+          NSTemporaryExceptionRequiresForwardSecrecy: false
+  signIgnore:
+    - "\\.lproj/"
+    - "/Contents/Frameworks/.*/Resources/.*\\.(pak|dat|bin|nib|plist|png|icns)$"
+dmg:
+  sign: false
