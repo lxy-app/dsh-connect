@@ -37,7 +37,8 @@ endif
 
 .PHONY: help db-up db-down db-reset test test-server test-connector test-e2e \
 	test-admin test-admin-e2e test-mobile test-mobile-harmony vet check run-server run-admin run-mobile run-mobile-harmony admin-install \
-	admin-build website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build \
+	admin-build desktop-install run-desktop desktop-build desktop-package desktop-verify-package test-desktop test-desktop-rust test-desktop-smoke test-desktop-real-sshd test-desktop-real-dsh test-desktop-packaged-helpers test-desktop-package-baseline \
+	website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build \
 	run-preview-worker build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs \
 	build-cli run-cli package-cli package-cli-host
 
@@ -165,6 +166,43 @@ run-admin:
 
 admin-build:
 	npm --prefix apps/admin run build
+
+desktop-install:
+	npm --prefix apps/desktop ci
+
+run-desktop:
+	npm --prefix apps/desktop run dev
+
+desktop-build:
+	npm --prefix apps/desktop run build
+
+desktop-package:
+	npm --prefix apps/desktop run package:mac
+
+desktop-verify-package:
+	npm --prefix apps/desktop run verify:package
+	npm --prefix apps/desktop run smoke:package
+
+test-desktop:
+	npm --prefix apps/desktop test
+
+test-desktop-rust:
+	npm --prefix apps/desktop run test:rust
+
+test-desktop-real-sshd:
+	npm --prefix apps/desktop run test:real-sshd
+
+test-desktop-real-dsh:
+	npm --prefix apps/desktop run test:real-dsh
+
+test-desktop-packaged-helpers:
+	DSHC_PACKAGED_APP_PATH="$${DSHC_PACKAGED_APP_PATH:-$(ROOT)/apps/desktop/release/mac/DSH Desktop.app}" npm --prefix apps/desktop run test:packaged-helpers
+
+test-desktop-package-baseline:
+	npm --prefix apps/desktop run test:package-baseline
+
+test-desktop-smoke:
+	npm --prefix apps/desktop run test:smoke
 
 # Package and verify the static site, back up the current site, then upload once.
 # BatchMode disables password prompts; WEBSITE_SSH_KEY optionally selects a key.

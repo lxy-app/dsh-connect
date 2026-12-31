@@ -1,0 +1,127 @@
+# DSH 桌面连接中心（P0）
+
+独立 Electron 桌面客户端，通过 SSH 打开已经运行的远端 DSH Web。它**不是**现有 DSH Connect Connector，不启动或依赖 Rust Server、PostgreSQL、protocol v1、移动端配对授权或后台审计。
+
+## 当前实现状态
+
+已实现首个 P0 工程切片：
+
+- Electron `45.8.2`、TypeScript 严格模式、React 本地壳与独立 npm lockfile。
+- 严格 ConnectionProfile / Runtime DTO、Profile 原子 JSON 持久化、实例增删改和连接状态展示。
+- 固定 `127.0.0.1` 本地监听、代次检查、并发与速率限制、背压和 half-close。
+- OpenSSH Master / `-W` / `-O check` 参数构造，Askpass 环境隔离。
+- 真实 DSH 未登录入口 Probe：`GET /` 的 401 登录页 + `GET /pairing/client.js`。
+- 本地壳窄 IPC、实例身份 UI、远程 `WebContentsView` 最小权限策略和按 partition 清除 Web 数据。
+- 连接 reducer、有限重连、HostKey / Askpass prompt DTO，以及受控 DSH fixture 的完整集成测试。
+- 原生 Rust supervisor：JSONL 控制面、UDS length-prefixed 数据桥、进程组管理、父死清理和 `-O check` PID 归属验证。
+- TypeScript supervisor client / MasterAdapter、真实 crate + fake OpenSSH 协议集成测试。
+- `ssh -G` 不支持选项预检、keyscan 指纹发现、显式信任后原子写入 App known_hosts。
+- Rust Askpass helper 与 Main AskpassBridge：私有 UDS、一次性 capability、过期/重复/断连拒绝、secret/cancel 回传及退出清理。
+
+当前边界：
+
+- 主进程已接入 `OpenSshMasterAdapter + GuardedMasterAdapter`；连接失败只返回稳定错误，不伪造已连接。
+- Askpass helper 与协议测试已通过；密码 / 加密私钥口令已在真实 sshd 上验收，签名包内验证使用独立 `test:packaged-helpers` 命令。
+- 真实 PAM OpenSSH/sshd 已通过：独立 Agent、私钥口令、密码、HostKey 信任与变化，以及 ControlMaster/-W 和清理。
+- 真实 DSH 双实例已通过：Token 登录、同远端配对、WS 流式与持久 Turn、上传 receipt、文件读取、选择性 logout 和 Electron partition 隔离。
+- ProxyJump 实际链路、Apple 公证、自动更新和 arm64/universal2 验收仍未执行；签名与发布包的实际状态见 `docs/35`。
+- 单元测试、fixture、构建和 Electron smoke 均不等于真实 SSH / DSH / 签名验收。
+
+## 运行
+
+要求 Node.js 24。不要从仓库根目录假设 npm workspace；使用 `--prefix` 或进入本目录。
+
+```sh
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run dev
+```
+
+或在仓库根目录：
+
+```sh
+make desktop-install
+make run-desktop
+```
+
+本地数据位于 Electron `app.getPath('userData')` 下的 `profiles.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理，删除实例时可按实例清除。
+
+## 验证
+
+```sh
+# TypeScript + 单元/fixture 测试 + 生产构建
+npm --prefix apps/desktop test
+
+# Rust supervisor（独立 crate）
+npm --prefix apps/desktop run test:rust
+
+# 构建后启动真实 Electron，输出 smoke 标记并退出；需要 macOS GUI 会话
+npm --prefix apps/desktop run test:smoke
+
+# 显式启动隔离 PAM OpenSSH 容器，验证真实认证与 HostKey
+npm --prefix apps/desktop run test:real-sshd
+
+# 启动两个真实 DSH Web，验证登录、WS、文件、配对与 partition 隔离
+npm --prefix apps/desktop run test:real-dsh
+```
+
+根目录等价命令：
+
+```sh
+make test-desktop
+make test-desktop-rust
+make test-desktop-smoke
+make test-desktop-real-sshd
+make test-desktop-real-dsh
+```
+
+## macOS 打包、签名与公证
+
+Electron 安装与打包下载统一使用 `https://npmmirror.com/mirrors/electron/`；electron-builder 二进制下载镜像为 `https://npmmirror.com/mirrors/electron-builder-binaries/`。当前发布脚本只生成 **x64**，不能据此宣称 arm64 或 universal2 已通过。
+
+```sh
+# CSC_NAME 不含 "Developer ID Application:" 前缀；证书私钥只由 macOS 钥匙串使用
+CSC_NAME='你的证书名称 (TEAM_ID)' npm --prefix apps/desktop run package:mac
+
+# 验证 Developer ID、Team ID、Hardened Runtime、fuses、asar 和两个原生 helper
+npm --prefix apps/desktop run verify:package
+
+# 启动最终签名 App，验证打包资源和 Chromium sandbox，自动退出
+npm --prefix apps/desktop run smoke:package
+
+# 对最终无修改 App 的本地 Shell Preload API 做 CDP preflight
+npm --prefix apps/desktop run test:package-cdp
+
+# 最终签名 App + 真实 PAM sshd：0/1/2 实例资源基线与 Main SIGKILL 5 秒清理
+npm --prefix apps/desktop run test:package-baseline
+
+# 使用 App 内签名 helper 跑真实 PAM sshd：3 种认证 + HostKey + 20 次重连回收
+DSHC_PACKAGED_APP_PATH="$PWD/apps/desktop/release/mac/DSH Desktop.app" \
+  npm --prefix apps/desktop run test:packaged-helpers
+```
+
+发布物位于 `apps/desktop/release/`。`package:mac` **不自动公证**。只有配置真实公证凭据后才运行 `release:mac`：
+
+- 推荐：先由本机用户用 `xcrun notarytool store-credentials` 自行保存 Keychain Profile，再只把 **Profile 名称** 放入 `APPLE_NOTARY_KEYCHAIN_PROFILE`。不要把密码发到聊天或写入仓库。
+- 也支持 `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_PATH`，或 `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`。
+- `APPLE_NOTARY_KEYCHAIN_PROFILE=名称 npm --prefix apps/desktop run release:mac` 会在 DMG/ZIP 生成前完成 notarytool、stapling 和 stapler 验证；失败即构建失败。
+- 公证完成后运行 `npm --prefix apps/desktop run verify:package -- --notarized`，额外检查 stapler 与 `spctl`。
+
+签名配置使用 Hardened Runtime，不包含 `disable-library-validation` 或 `get-task-allow`。两个 Rust helper 通过 `extraResources` 放在 `Contents/Resources`，不会从 asar 内执行。
+
+资源基线报告写入 `release/resource-baseline.json`。它使用最终签名 App、真实 PAM sshd 和静态 DSH 登录 fixture，证明进程/FD/视图回收，不等同于真实模型长流、大文件或公证负载验收。
+
+## 模块边界
+
+```text
+src/shared/                 平台无关 Profile / Runtime / IPC DTO 与纯校验
+src/main/connection/        纯 reducer + ConnectionService 编排
+src/main/ssh/               OpenSSH 参数、固定 listener、supervisor 适配
+src/main/store/             原子 JSON 与 Profile Store
+src/main/web/               DSH Probe、Web 策略和实例视图
+src/preload/                仅本地壳的窄 IPC
+src/renderer/               本地 React 实例管理 UI，不是 DSH 业务 UI
+native/ssh-supervisor/      Rust OpenSSH 进程所有权与父死清理
+native/ssh-askpass/         一次性 Askpass 原生 helper 与私有协议
+```
+
+详细约束见 [技术设计](../../docs/34-ssh-desktop-client-technical-design.md) 和本目录 `AGENTS.md`。

@@ -262,6 +262,8 @@ make run-admin        # http://127.0.0.1:5173
 
 详细配置、迁移和管理 API 见 [server-rs/README.md](server-rs/README.md)，管理后台见 [apps/admin/README.md](apps/admin/README.md)，移动工程见 [apps/mobile/README.md](apps/mobile/README.md)，Connector 见 [connector/dsh-plugin/README.md](connector/dsh-plugin/README.md)。
 
+独立的 **DSH 桌面连接中心（P0）** 位于 `apps/desktop/`：它通过 Electron 固定本地监听和 OpenSSH 连接远端已运行的 DSH Web，不经过上述 Connect Server / Connector 链路。开发运行使用 `make desktop-install && make run-desktop`，验证使用 `make test-desktop`；真实 OpenSSH、真实 DSH 双实例和签名验收状态见 [apps/desktop/README.md](apps/desktop/README.md)，不要与该 P0 工程切片混淆。
+
 ### Server 与 AI 管理 CLI
 
 `server-rs/` 是项目唯一的 Server workspace，采用融合 COLA 职责边界的 crate 结构，包含 PostgreSQL 18 migration、桌面配对与 Connector WS/Hub、Mobile HTTP 与事件 WS、会话/附件/语音/审批/模型/反馈、Admin 管理接口、个人 `/v1/me/*`、邀请与 SMTP 邮件验证、领域审计和独立 preview-worker 等能力。主二进制默认 `api_enabled = false` 仅健康模式，只有 TOML 配置 `api_enabled = true` 才连接数据库并挂接业务 Router，`run_migrations = true` 才允许显式迁移。真实 DSH Agent 闭环、真机、公网与长稳验收边界见 [server-rs/TODO.md](server-rs/TODO.md)，不能以静态检查或可控 Host 仿真替代。
@@ -331,6 +333,7 @@ Web Admin ─── HTTPS ──────┤         └── 附件存储
 ```text
 dsh-connect/
 ├── apps/admin/                   # Web 管理后台（React 19 + antd + Vite）
+├── apps/desktop/                 # 独立 Electron SSH 桌面连接中心（P0）
 ├── apps/mobile/                  # Expo SDK 58 iOS/Android App（配对、授权、工作区、会话）
 ├── apps/mobile-harmony/          # Expo SDK 55 + RNOH 0.84.1 鸿蒙壳
 ├── apps/mobile-shared/           # 双端共享 TS/TSX 源码（@shared/*）
@@ -366,6 +369,8 @@ dsh-connect/
 | [server-rs/TODO.md](server-rs/TODO.md) | Rust Server 最新实施待办、逐项验证证据与生产加固未完成清单 |
 | [24-rust-acceptance-report.md](docs/24-rust-acceptance-report.md) | 2026-12-23 Rust 验收报告历史快照（非当前验收结论） |
 | [apps/admin/README.md](apps/admin/README.md) | 管理后台开发、页面与权限模型 |
+| [apps/desktop/README.md](apps/desktop/README.md) | 独立 Electron SSH 桌面连接中心、P0 实现与验证边界 |
+| [35-ssh-desktop-client-p0-implementation.md](docs/35-ssh-desktop-client-p0-implementation.md) | Desktop P0 工程切片、真实测试证据与未完成验收 |
 | [apps/mobile/README.md](apps/mobile/README.md) | iOS/Android Expo 工程、Development Build、模块与安全边界 |
 | [apps/mobile-harmony/README.md](apps/mobile-harmony/README.md) | 鸿蒙 SDK 55 + RNOH 壳、HAP 构建、签名与真机验证 |
 | [connector/dsh-plugin/README.md](connector/dsh-plugin/README.md) | 实际 Connector、桌面 RPC、调试与限制 |

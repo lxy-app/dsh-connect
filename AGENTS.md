@@ -10,6 +10,7 @@ DSH Connect 让移动端通过 Rust Server 远程查看和推进桌面 DeepSeek 
 
 ```text
 apps/admin/                  React 19 + Ant Design 6 + Vite 8 管理后台
+apps/desktop/               独立 Electron SSH 桌面连接中心（P0，不经过 Connect 链路）
 apps/mobile/                 Expo SDK 58 + React Native iOS/Android App
 apps/mobile-harmony/         Expo SDK 55 + RNOH 0.84.1 鸿蒙运行时壳
 apps/mobile-shared/          双端共享 TS/TSX 源码；通过 @shared/* 引用
@@ -47,6 +48,8 @@ make db-up                 # 启动默认 PostgreSQL 18，保留数据卷
 make run-server            # 按 server-rs/config.toml 启动，默认仅健康模式
 make admin-install
 make run-admin             # Vite：http://127.0.0.1:5173
+make desktop-install
+make run-desktop           # Electron P0；真实 SSH 与真实 DSH 验收另行执行
 make mobile-install
 make run-mobile            # iOS/Android Expo Metro；需要 Development Build
 make mobile-harmony-install
@@ -57,6 +60,15 @@ make check-server-rs       # Rust 格式、Clippy 与 workspace 测试
 make test-connector        # Connector 类型检查、构建与 Node 测试
 make test-e2e              # 真实 Rust Server + Connector + 可控 Host 仿真
 make test-admin            # Admin TypeScript 检查
+make test-desktop          # Desktop 类型检查、单元/fixture 测试与构建
+make test-desktop-rust     # Desktop 原生 SSH supervisor 测试
+make test-desktop-smoke    # 构建后 Electron 启动 smoke，需 macOS GUI
+make test-desktop-real-sshd # 隔离 Docker 容器内真实 OpenSSH/sshd 验收
+make test-desktop-real-dsh # 两个真实 DSH Web 的登录、WS、文件和 partition 隔离验收
+make desktop-package       # macOS x64 Developer ID 签名 DMG/ZIP（Electron 使用中国镜像）
+make desktop-verify-package # 检查签名、fuses、Hardened Runtime 并运行打包 App smoke
+make test-desktop-packaged-helpers # 打包 helper 的真实 sshd 与 20 次重连回收验收
+make test-desktop-package-baseline # 最终 App 0/1/2 实例资源与 Main SIGKILL 清理验收
 make test-mobile           # 主线 Mobile ESLint + TypeScript + 单元测试
 make test-mobile-harmony   # 鸿蒙壳 ESLint + TypeScript
 make test                  # Server + Connector

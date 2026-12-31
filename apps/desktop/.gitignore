@@ -1,0 +1,9 @@
+node_modules/
+dist/
+out/
+release/
+.vitest-cache/
+.test-build/
+.tmp/
+playwright-report/
+test-results/

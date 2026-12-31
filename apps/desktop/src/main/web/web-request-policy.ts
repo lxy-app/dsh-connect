@@ -1,0 +1,98 @@
+import type { Session, WebContents, WebPreferences } from 'electron'
+
+export const DSH_ENTRY_PATH = '/'
+export const DSH_PAIRING_SCRIPT_PATH = '/pairing/client.js'
+export const DSH_REMOTE_MUX_PATH = '/api/remote.mux'
+
+export interface InstanceWebPolicyOwner {
+  isNetworkAllowed(): boolean
+  localOrigin(): string
+  confirmExternalLink(url: string): Promise<boolean>
+  openExternal(url: string): Promise<void>
+}
+
+function normalizedOrigin(url: URL): string {
+  if (url.protocol === 'ws:') return `http://${url.host}`
+  if (url.protocol === 'wss:') return `https://${url.host}`
+  return url.origin
+}
+
+export function isExpectedInstanceUrl(target: string, localOrigin: string): boolean {
+  try {
+    const origin = new URL(localOrigin)
+    if (origin.protocol !== 'http:' && origin.protocol !== 'https:') return false
+    const url = new URL(target)
+    return normalizedOrigin(url) === origin.origin && url.username === '' && url.password === ''
+  } catch {
+    return false
+  }
+}
+
+export function isExternalLinkAllowed(target: string, localOrigin: string): boolean {
+  try {
+    const url = new URL(target)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+    if (url.username !== '' || url.password !== '') return false
+    const loopback = url.hostname.startsWith('127.') || url.hostname === 'localhost' || url.hostname === '[::1]' || url.hostname === '::1'
+    if (loopback && (url.searchParams.has('token') || url.origin !== new URL(localOrigin).origin)) return false
+    return !isExpectedInstanceUrl(target, localOrigin)
+  } catch {
+    return false
+  }
+}
+
+export function remoteWebPreferences(partition: string, devTools: boolean): WebPreferences {
+  return {
+    partition,
+    nodeIntegration: false,
+    nodeIntegrationInWorker: false,
+    contextIsolation: true,
+    sandbox: true,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    experimentalFeatures: false,
+    devTools,
+    navigateOnDragDrop: false,
+  }
+}
+
+export function configureInstanceSession(session: Session, owner: InstanceWebPolicyOwner): void {
+  session.setPermissionCheckHandler(() => false)
+  session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  session.setDevicePermissionHandler(() => false)
+  session.on('select-usb-device', (event) => event.preventDefault())
+  session.on('select-hid-device', (event) => event.preventDefault())
+  session.on('select-serial-port', (event) => event.preventDefault())
+  session.webRequest.onBeforeRequest((details, callback) => {
+    const allowed = owner.isNetworkAllowed() && isExpectedInstanceUrl(details.url, owner.localOrigin())
+    callback({ cancel: !allowed })
+  })
+  session.on('will-download', (event) => {
+    event.preventDefault()
+  })
+}
+
+export function configureRemoteWebContents(contents: WebContents, owner: InstanceWebPolicyOwner): void {
+  const blockUnexpected = (event: { preventDefault(): void }, target: string): void => {
+    if (owner.isNetworkAllowed() && isExpectedInstanceUrl(target, owner.localOrigin())) return
+    event.preventDefault()
+    if (isExternalLinkAllowed(target, owner.localOrigin())) {
+      void owner.confirmExternalLink(target).then(async (confirmed) => {
+        if (confirmed) await owner.openExternal(target)
+      })
+    }
+  }
+  contents.on('will-navigate', (event, url) => blockUnexpected(event, url))
+  contents.on('will-frame-navigate', (details) => blockUnexpected(details, details.url))
+  contents.on('will-redirect', (event, url) => blockUnexpected(event, url))
+  contents.on('page-title-updated', (event) => event.preventDefault())
+  contents.on('content-bounds-updated', (event) => event.preventDefault())
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isExternalLinkAllowed(url, owner.localOrigin())) {
+      void owner.confirmExternalLink(url).then(async (confirmed) => {
+        if (confirmed) await owner.openExternal(url)
+      })
+    }
+    return { action: 'deny' }
+  })
+}
