@@ -1,4 +1,4 @@
-import { app, BaseWindow, dialog, session, shell, WebContentsView, type WebContents } from 'electron'
+import { app, BaseWindow, dialog, session, shell, WebContentsView, type Session, type WebContents } from 'electron'
 import type { ConnectionProfileV1 } from '../../shared/profile.js'
 import type { ShellRect } from '../../shared/shell-contract.js'
 import type { InstanceViewManager } from '../connection/connection-service.js'
@@ -14,6 +14,8 @@ import {
 interface InstanceViewRecord {
   view: WebContentsView
   contents: WebContents
+  /** Captured while WebContents is alive; reading contents.session after 'destroyed' throws. */
+  session: Session
   hostWindow: BaseWindow
   ownerWindowId: number
   connectionId: string
@@ -101,6 +103,7 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     const owner = this.ownerFor(profile.connectionId)
     const view = new WebContentsView({ webPreferences: remoteWebPreferences(profile.partitionKey, !app.isPackaged) })
     const contents = view.webContents
+    const instanceSession = contents.session
     const recoveryHooks: InstanceWebRecoveryHooks = {
       authenticationRequired: (webContentsId) => {
         if (
@@ -137,6 +140,7 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     const record: InstanceViewRecord = {
       view,
       contents,
+      session: instanceSession,
       hostWindow,
       ownerWindowId: windowId,
       connectionId: profile.connectionId,
@@ -149,7 +153,7 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
       intentionalClose: false,
       closed: false,
     }
-    configureInstanceSession(contents.session, owner, recoveryHooks)
+    configureInstanceSession(instanceSession, owner, recoveryHooks)
     configureRemoteWebContents(contents, owner)
     contents.on('render-process-gone', (_event, details) => {
       if (record.intentionalClose || record.closed) return
@@ -161,8 +165,9 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
       record.closed = true
       record.authenticationRecoveryEpoch += 1
       record.authenticationRecoveryLoadInFlight = false
-      clearInstanceSessionRecovery(contents.session, record.recoveryHooks)
       if (this.views.get(record.connectionId) === record) this.views.delete(record.connectionId)
+      // WebContents is already destroyed here; only use the Session reference cached at creation.
+      clearInstanceSessionRecovery(instanceSession, record.recoveryHooks)
     })
     view.setBackgroundColor('#151517')
     view.setVisible(false)
@@ -273,7 +278,7 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     record.intentionalClose = true
     record.authenticationRecoveryEpoch += 1
     record.authenticationRecoveryLoadInFlight = false
-    clearInstanceSessionRecovery(record.contents.session, record.recoveryHooks)
+    clearInstanceSessionRecovery(record.session, record.recoveryHooks)
     if (this.views.get(record.connectionId) === record) this.views.delete(record.connectionId)
     const layout = this.layouts.get(record.ownerWindowId)
     if (layout !== undefined && layout.focusedId === record.connectionId) layout.focusedId = null

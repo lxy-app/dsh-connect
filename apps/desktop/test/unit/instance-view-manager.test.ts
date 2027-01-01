@@ -78,7 +78,7 @@ const h = vi.hoisted(() => {
 
   class FakeWebContents extends MiniEmitter {
     readonly id: number
-    readonly session: FakeSession
+    private readonly sessionValue: FakeSession
     destroyed = false
     closeCalls: Array<{ waitForBeforeUnload: boolean }> = []
     reloadCalls = 0
@@ -88,7 +88,13 @@ const h = vi.hoisted(() => {
     constructor(id: number, session: FakeSession) {
       super()
       this.id = id
-      this.session = session
+      this.sessionValue = session
+    }
+
+    get session(): FakeSession {
+      // Real Electron WebContents getters throw once the native object has been destroyed.
+      if (this.destroyed) throw new Error('Object has been destroyed')
+      return this.sessionValue
     }
 
     loadURL(url: string): Promise<void> {
@@ -102,8 +108,20 @@ const h = vi.hoisted(() => {
 
     close(opts?: { waitForBeforeUnload: boolean }): void {
       this.closeCalls.push(opts ?? { waitForBeforeUnload: true })
+      if (this.destroyed) return
+      // Real Electron destroys WebContents asynchronously after close() returns.
+      queueMicrotask(() => { this.destroyNow() })
+    }
+
+    destroyNow(): void {
+      if (this.destroyed) return
       this.destroyed = true
       this.emit('destroyed')
+    }
+
+    /** Native teardown completed, but the JS 'destroyed' event has not been delivered yet. */
+    markDestroyedBeforeEvent(): void {
+      this.destroyed = true
     }
 
     setWindowOpenHandler(_fn: unknown): void {}
@@ -139,6 +157,9 @@ const h = vi.hoisted(() => {
     private destroyed = false
     isDestroyed(): boolean { return this.destroyed }
     close(): void {
+      // Match Electron: child WebContents are destroyed before the window emits 'closed'.
+      for (const child of [...this.contentView.children]) child.webContents.destroyNow()
+      this.contentView.children = []
       this.destroyed = true
       this.emit('closed')
     }
@@ -189,6 +210,7 @@ vi.mock('electron', () => ({
 
 import { ElectronInstanceViewManager } from '../../src/main/web/instance-view-manager.js'
 import { configureInstanceSession } from '../../src/main/web/web-request-policy.js'
+import * as webPolicy from '../../src/main/web/web-request-policy.js'
 
 const CONN_ID = '123e4567-e89b-42d3-a456-426614174000'
 const ORIGIN = 'http://127.0.0.1:24123'
@@ -462,7 +484,64 @@ describe('ElectronInstanceViewManager exact-handle lifecycle and hibernation', (
     if (view === undefined) throw new Error('view_missing')
     win.close()
     expect(view.webContents.isDestroyed()).toBe(true)
+    expect(() => view.webContents.session).toThrow('Object has been destroyed')
+    expect(win.contentView.children).toHaveLength(0)
     view.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 1 })
     expect(crashes).toEqual([])
+    // Late teardown calls after native close remain idempotent and never touch destroyed session getters.
+    await expect(manager.destroy(CONN_ID)).resolves.toBeUndefined()
+    await expect(manager.shutdown()).resolves.toBeUndefined()
+  })
+
+  it('clears session recovery hooks on async destroyed using cached Session, never destroyed contents.session', async () => {
+    h.reset()
+    const win = new h.FakeBaseWindow()
+    const manager = new ElectronInstanceViewManager({ window: win as never, ownerFor: () => owner(true) })
+    const id = await manager.create(profile(), 7, `${ORIGIN}/`)
+    const view = h.views[0]
+    if (view === undefined) throw new Error('view_missing')
+    const liveSession = view.webContents.session
+
+    const clearSpy = vi.spyOn(webPolicy, 'clearInstanceSessionRecovery')
+    try {
+      await manager.destroy(CONN_ID, id, 7)
+      await vi.waitFor(() => expect(view.webContents.isDestroyed()).toBe(true))
+      expect(() => view.webContents.session).toThrow('Object has been destroyed')
+      expect(clearSpy).toHaveBeenCalledWith(liveSession, expect.anything())
+      expect(win.contentView.children).toHaveLength(0)
+
+      // Recovery hooks for this view are gone: a late API 401 on this id must not trigger navigation.
+      const responseStarted = liveSession.responseStartedHandlers[0]
+      if (responseStarted === undefined) throw new Error('response_handler_missing')
+      responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+      expect(view.webContents.loadedUrls).toEqual([`${ORIGIN}/`])
+
+      await expect(manager.destroy(CONN_ID, id, 7)).resolves.toBeUndefined()
+      expect(view.webContents.closeCalls).toHaveLength(1)
+    } finally {
+      clearSpy.mockRestore()
+    }
+  })
+
+  it('closeRecord tolerates native WebContents teardown before the destroyed event is delivered', async () => {
+    h.reset()
+    const win = new h.FakeBaseWindow()
+    const manager = new ElectronInstanceViewManager({ window: win as never, ownerFor: () => owner(true) })
+    const id = await manager.create(profile(), 2, `${ORIGIN}/`)
+    const view = h.views[0]
+    if (view === undefined) throw new Error('view_missing')
+    const wc = view.webContents
+
+    // record.closed is still false, yet native contents.session already throws Object has been destroyed.
+    wc.markDestroyedBeforeEvent()
+    expect(wc.isDestroyed()).toBe(true)
+    expect(() => wc.session).toThrow('Object has been destroyed')
+
+    await expect(manager.destroy(CONN_ID, id, 2)).resolves.toBeUndefined()
+    expect(win.contentView.children).toHaveLength(0)
+    expect(wc.closeCalls).toHaveLength(0)
+
+    // Late 'destroyed' delivery must also be safe and not touch contents.session.
+    expect(() => wc.emit('destroyed')).not.toThrow()
   })
 })
