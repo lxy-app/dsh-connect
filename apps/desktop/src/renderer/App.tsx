@@ -423,10 +423,77 @@ function DeleteInstanceDialog({ profile, busy, error, onCancel, onConfirm }: {
   )
 }
 
-function ProfileForm({ initial, onCancel, onSaved }: {
+export function profileFormRequiresReconnect(initial: ConnectionProfileV1 | undefined, form: SaveProfileInput): boolean {
+  if (initial === undefined) return false
+  return !sameSshDraft(form.ssh ?? { target: '' }, initial.ssh) ||
+    JSON.stringify(form.remote) !== JSON.stringify(initial.remote) ||
+    JSON.stringify(form.local) !== JSON.stringify(initial.local) ||
+    JSON.stringify(form.reconnect) !== JSON.stringify(initial.reconnect)
+}
+
+function profileFormDraftSnapshot(form: SaveProfileInput): string {
+  return JSON.stringify({
+    ...form,
+    group: form.group ?? '',
+    note: form.note ?? '',
+    ssh: {
+      ...form.ssh,
+      privateKeyPath: form.ssh.authMethod === 'private_key' ? form.ssh.privateKeyPath : undefined,
+    },
+  })
+}
+
+function profileFormErrorMessage(cause: unknown): string {
+  const code = cause instanceof Error ? cause.message : ''
+  if (code.includes('stale_profile_revision')) return '实例已在其他窗口更新。当前修改已保留，可加载最新配置后重新编辑，或继续核对后重试。'
+  if (code.includes('local_port_unavailable')) return '固定本地端口已被其他实例占用。请释放冲突端口后再保存，不会自动更换端口。'
+  if (code.includes('local_file_reference_required')) return 'SSH Config 或私钥路径需要通过系统文件选择器重新授权。'
+  if (code.includes('profile_not_found')) return '该实例已不存在。请关闭编辑窗口。'
+  if (code.includes('profile_save_failed')) return '保存失败，当前修改已保留，请重试。'
+  return '配置未通过校验或暂时无法保存。请检查名称、SSH 目标、端口和认证方式；当前修改已保留。'
+}
+
+function DiscardChangesDialog({ onContinue, onDiscard }: {
+  onContinue: () => void
+  onDiscard: () => void
+}) {
+  const continueRef = useRef<HTMLButtonElement>(null)
+  const { containerRef, onKeyDown } = useModalFocus<HTMLDivElement>(continueRef)
+  return (
+    <div className="modal-backdrop discard-backdrop">
+      <div
+        ref={containerRef}
+        className="discard-changes-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="放弃未保存的修改"
+        onKeyDown={(event) => {
+          onKeyDown(event)
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onContinue()
+          }
+        }}
+      >
+        <h2>放弃未保存的修改？</h2>
+        <p>当前实例的文字和认证配置尚未保存。放弃后将无法恢复本次修改。</p>
+        <div className="form-actions">
+          <button ref={continueRef} type="button" className="button secondary" onClick={onContinue}>继续编辑</button>
+          <button type="button" className="button danger" onClick={onDiscard}>放弃修改</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ProfileForm({ initial, runtime, cancelHandlerRef, onCancel, onSaved, onReload }: {
   initial?: ConnectionProfileV1
+  runtime?: RuntimeConnection
+  cancelHandlerRef: React.MutableRefObject<(() => void) | null>
   onCancel: () => void
   onSaved: (saved: ConnectionProfileV1) => Promise<void>
+  onReload: () => Promise<void>
 }) {
   const [form, setForm] = useState<SaveProfileInput>(() => initial === undefined ? blankForm() : {
     connectionId: initial.connectionId,
@@ -442,9 +509,19 @@ function ProfileForm({ initial, onCancel, onSaved }: {
     reconnect: { ...initial.reconnect },
   })
   const [saving, setSaving] = useState(false)
+  const [reloading, setReloading] = useState(false)
   const [error, setError] = useState<string>()
+  const [conflict, setConflict] = useState(false)
+  const [discardConfirm, setDiscardConfirm] = useState(false)
   const nameInputRef = useRef<HTMLInputElement>(null)
   const { containerRef, onKeyDown } = useModalFocus<HTMLFormElement>(nameInputRef)
+  const initialFormJson = useRef(profileFormDraftSnapshot(form))
+  const dirty = useMemo(() => profileFormDraftSnapshot(form) !== initialFormJson.current, [form])
+  const busy = saving || reloading
+  const requiresReconnect = profileFormRequiresReconnect(initial, form)
+  const activeConnection = runtime?.desiredState === 'connected' && runtime.phase !== 'error'
+  const saveAndReconnect = requiresReconnect && activeConnection
+  const discardWasOpen = useRef(false)
   const updateSsh = (patch: Partial<SaveProfileInput['ssh']>): void => setForm((current) => ({ ...current, ssh: { ...current.ssh, ...patch } }))
   const updateAuthMethod = (method: 'agent' | 'private_key' | 'password'): void => {
     setForm((current) => {
@@ -455,40 +532,109 @@ function ProfileForm({ initial, onCancel, onSaved }: {
   }
   const submit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault()
+    if (busy) return
     setSaving(true)
     setError(undefined)
+    setConflict(false)
     try {
       const saved = await desktopApi().saveProfile(buildProfileFormPatch(initial, form))
       await onSaved(saved)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'profile_save_failed')
+      setConflict(cause instanceof Error && cause.message.includes('stale_profile_revision'))
+      setError(profileFormErrorMessage(cause))
     } finally {
       setSaving(false)
     }
   }
+  const requestCancel = useCallback((): void => {
+    if (busy) return
+    if (discardConfirm) {
+      setDiscardConfirm(false)
+      return
+    }
+    if (dirty) setDiscardConfirm(true)
+    else onCancel()
+  }, [busy, discardConfirm, dirty, onCancel])
+  useLayoutEffect(() => {
+    cancelHandlerRef.current = requestCancel
+    return () => {
+      if (cancelHandlerRef.current === requestCancel) cancelHandlerRef.current = null
+    }
+  }, [cancelHandlerRef, requestCancel])
+  useEffect(() => {
+    if (discardWasOpen.current && !discardConfirm) nameInputRef.current?.focus()
+    discardWasOpen.current = discardConfirm
+  }, [discardConfirm])
+  const reloadLatest = async (): Promise<void> => {
+    if (busy) return
+    setReloading(true)
+    setError(undefined)
+    try {
+      await onReload()
+      setConflict(false)
+    } catch (cause) {
+      if (cause instanceof Error && cause.message.includes('profile_not_found')) {
+        setConflict(false)
+        setError('该实例已不存在，当前修改仍保留。请关闭编辑窗口。')
+      } else {
+        setError('无法读取最新配置，当前修改仍保留。请稍后重试。')
+      }
+    } finally {
+      setReloading(false)
+    }
+  }
   return (
     <div className="modal-backdrop" role="presentation">
-      <form ref={containerRef} onKeyDown={onKeyDown} role="dialog" aria-modal="true" className="profile-form" onSubmit={(event) => void submit(event)} aria-label={initial === undefined ? '添加 DSH' : '编辑实例'}>
+      <form
+        ref={containerRef}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            requestCancel()
+            return
+          }
+          onKeyDown(event)
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-hidden={discardConfirm ? true : undefined}
+        inert={discardConfirm ? true : undefined}
+        className="profile-form"
+        onSubmit={(event) => void submit(event)}
+        aria-label={initial === undefined ? '添加 DSH' : '编辑实例'}
+      >
         <div className="form-heading">
           <div><span className="eyebrow">CONNECTION PROFILE</span><h2>{initial === undefined ? '添加 DSH' : '编辑实例'}</h2></div>
-          <button type="button" className="icon-button" onClick={onCancel} aria-label="关闭">×</button>
+          <button type="button" className="icon-button" onClick={requestCancel} disabled={busy} aria-label="关闭">×</button>
         </div>
         <p className="muted">连接已经运行的远端 DSH Web。不会启动 Connect Server、Connector 或远端进程。</p>
-        <label>实例名称<input ref={nameInputRef} required value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} placeholder="例如：开发 · 训练平台" /></label>
-        <div className="form-grid">
-          <label>SSH Host / Alias<input required value={form.ssh.target} onChange={(event) => updateSsh({ target: event.target.value })} placeholder="dev.example.com 或 dev-alias" /></label>
-          <label>SSH 用户<input value={form.ssh.user ?? ''} onChange={(event) => updateSsh({ user: event.target.value || undefined })} placeholder="使用 SSH Config 默认值" /></label>
-          <label>SSH 端口<input type="number" min={1} max={65535} value={form.ssh.port ?? 22} onChange={(event) => updateSsh({ port: Number(event.target.value) })} /></label>
-          <label>远端 DSH 端口<input type="number" min={1} max={65535} value={form.remote?.port ?? 3080} onChange={(event) => setForm({ ...form, remote: { host: '127.0.0.1', port: Number(event.target.value) } })} /></label>
-          <label>认证方式<select value={form.ssh.authMethod ?? 'agent'} onChange={(event) => updateAuthMethod(event.target.value as 'agent' | 'private_key' | 'password')}><option value="agent">SSH Agent / 默认身份</option><option value="private_key">私钥</option><option value="password">密码（默认不保存）</option></select></label>
-          <label>分组<input maxLength={64} value={form.group ?? ''} onChange={(event) => setForm({ ...form, group: event.target.value })} placeholder="开发 / 测试 / 生产" /></label>
-        </div>
-        {form.ssh.authMethod === 'private_key' && <label>私钥路径<input required value={form.ssh.privateKeyPath ?? ''} onChange={(event) => updateSsh({ privateKeyPath: event.target.value })} placeholder="/Users/you/.ssh/id_ed25519" /></label>}
-        <label>备注<textarea value={form.note ?? ''} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder="用途、环境或责任人（不会发送到远端）" rows={3} /></label>
-        <div className="form-note"><span>固定回环 Origin</span><code>{form.local === undefined ? '保存时自动分配端口' : `http://127.0.0.1:${form.local.port}`}</code></div>
+        <fieldset className="form-section">
+          <legend>基本信息</legend>
+          <div className="form-grid">
+            <label>实例名称<input ref={nameInputRef} required value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} placeholder="例如：开发 · 训练平台" /></label>
+            <label>分组<input maxLength={64} value={form.group ?? ''} onChange={(event) => setForm({ ...form, group: event.target.value })} placeholder="开发 / 测试 / 生产" /></label>
+          </div>
+          <label>备注<textarea value={form.note ?? ''} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder="用途、环境或责任人（不会发送到远端）" rows={3} /></label>
+        </fieldset>
+        <fieldset className="form-section">
+          <legend>连接配置</legend>
+          <div className="form-grid">
+            <label>SSH Host / Alias<input required value={form.ssh.target} onChange={(event) => updateSsh({ target: event.target.value })} placeholder="dev.example.com 或 dev-alias" /></label>
+            <label>SSH 用户<input value={form.ssh.user ?? ''} onChange={(event) => updateSsh({ user: event.target.value || undefined })} placeholder="使用 SSH Config 默认值" /></label>
+            <label>SSH 端口<input type="number" min={1} max={65535} value={form.ssh.port ?? 22} onChange={(event) => updateSsh({ port: Number(event.target.value) })} /></label>
+            <label>远端 DSH 端口<input type="number" min={1} max={65535} value={form.remote?.port ?? 3080} onChange={(event) => setForm({ ...form, remote: { host: '127.0.0.1', port: Number(event.target.value) } })} /></label>
+            <label>认证方式<select value={form.ssh.authMethod ?? 'agent'} onChange={(event) => updateAuthMethod(event.target.value as 'agent' | 'private_key' | 'password')}><option value="agent">SSH Agent / 默认身份</option><option value="private_key">私钥</option><option value="password">密码（默认不保存）</option></select></label>
+          </div>
+          {form.ssh.authMethod === 'private_key' && <label>私钥路径<input required value={form.ssh.privateKeyPath ?? ''} onChange={(event) => updateSsh({ privateKeyPath: event.target.value })} placeholder="/Users/you/.ssh/id_ed25519" /></label>}
+          <div className="form-note"><span>固定回环 Origin</span><code>{form.local === undefined ? '保存时自动分配端口' : `http://127.0.0.1:${form.local.port}`}</code></div>
+        </fieldset>
+        {saveAndReconnect && <div className="reconnect-warning" role="status">保存后将重建本地连接和页面，未提交草稿可能丢失；远端 DSH 与 Agent 会继续运行。</div>}
         {error !== undefined && <div className="error-banner" role="alert">{error}</div>}
-        <div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>取消</button><button className="button primary" disabled={saving}>{saving ? '保存中…' : '保存实例'}</button></div>
+        {conflict && <button type="button" className="button secondary form-reload" disabled={busy} onClick={() => void reloadLatest()}>{reloading ? '正在读取最新配置…' : '加载最新配置（放弃当前草稿）'}</button>}
+        <div className="form-actions"><button type="button" className="button secondary" disabled={busy} onClick={requestCancel}>取消</button><button className="button primary" disabled={busy}>{saving ? '保存中…' : saveAndReconnect ? '保存并重连' : '保存实例'}</button></div>
       </form>
+      {discardConfirm && <DiscardChangesDialog onContinue={requestCancel} onDiscard={onCancel} />}
     </div>
   )
 }
@@ -741,6 +887,9 @@ export function App() {
 
   const activeId = tabs.activeTabId
   const selected = connections.find((item) => item.profile.connectionId === activeId)
+  const editingRuntime = editing === null || editing === 'new'
+    ? undefined
+    : connections.find((item) => item.profile.connectionId === editing.connectionId)?.runtime
   const runtimeOpenIds = useMemo(
     () => connections.filter((item) => isConnectionOpen(item.runtime)).map((item) => item.profile.connectionId),
     [connections],
@@ -824,6 +973,7 @@ export function App() {
       openTabs: current.openTabs.filter((id) => knownIds.has(id)),
       activeTabId: current.activeTabId !== null && knownIds.has(current.activeTabId) ? current.activeTabId : null,
     }))
+    return items
   }, [])
 
   useEffect(() => {
@@ -1082,6 +1232,7 @@ export function App() {
   const workspaceCommandRef = useRef<(command: WorkspaceCommand) => void>(() => undefined)
   const shellCommandRef = useRef<(command: ShellCommand) => void>(() => undefined)
   const escapeHandlerRef = useRef<() => boolean>(() => false)
+  const profileFormCancelRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     escapeHandlerRef.current = (): boolean => {
@@ -1100,7 +1251,7 @@ export function App() {
         return true
       }
       if (editing !== null) {
-        setEditing(null)
+        profileFormCancelRef.current?.()
         return true
       }
       if (sshConfigOpen) {
@@ -1828,10 +1979,20 @@ export function App() {
         <footer className="statusbar"><span><i className="status-dot ready" /> 本地连接层</span><span>Cmd/Ctrl+K 切换 · Cmd/Ctrl+1…9 页签 · 远端任务不会因本地断开而停止</span><span className="build-label">v1.1 P1</span></footer>
       </main>
       {editing !== null && (
-        <div className="modal-layer" hidden={modalPrompt !== undefined}>
+        <div className="modal-layer" hidden={modalPrompt !== undefined} inert={modalPrompt !== undefined ? true : undefined}>
           <ProfileForm
+            key={editing === 'new' ? 'new' : `${editing.connectionId}:${editing.profileRevision}:${editing.updatedAt}`}
             initial={editing === 'new' ? undefined : editing}
+            runtime={editingRuntime}
+            cancelHandlerRef={profileFormCancelRef}
             onCancel={() => setEditing(null)}
+            onReload={async () => {
+              if (editing === 'new') return
+              const items = await refresh()
+              const latest = items.find((item) => item.profile.connectionId === editing.connectionId)?.profile
+              if (latest === undefined) throw new Error('profile_not_found')
+              setEditing(latest)
+            }}
             onSaved={async (saved) => {
               const wasNew = editing === 'new'
               setEditing(null)
@@ -1843,12 +2004,12 @@ export function App() {
       )}
       {sshConfigOpen && (
         <div className="modal-layer" hidden={modalPrompt !== undefined}>
-          <SshConfigDialog onCancel={() => setSshConfigOpen(false)} onSaved={refresh} />
+          <SshConfigDialog onCancel={() => setSshConfigOpen(false)} onSaved={async () => { await refresh() }} />
         </div>
       )}
       {profileImportOpen && (
         <div ref={profileImportLayerRef} className="modal-layer" hidden={modalPrompt !== undefined}>
-          <ProfileTransferDialog onCancel={() => setProfileImportOpen(false)} onSaved={refresh} />
+          <ProfileTransferDialog onCancel={() => setProfileImportOpen(false)} onSaved={async () => { await refresh() }} />
         </div>
       )}
       <div className="modal-layer" hidden={modalPrompt !== undefined} inert={modalPrompt !== undefined ? true : undefined}>
