@@ -9,6 +9,8 @@ import type {
   MobileInteractionQuestion,
   MobileMeResponse,
   MobileMessage,
+  MobileMessageContent,
+  MobileTurnInfo,
   MobileMessageFeedback,
   MobileMessageFeedbackCategory,
   MobileMessageFeedbackRating,
@@ -1324,6 +1326,7 @@ function parseTranscript(value: unknown): MobileTranscript {
     ...(typeof value.turnEndSeq === 'number' && Number.isSafeInteger(value.turnEndSeq) && value.turnEndSeq > 0 ? { turnEndSeq: value.turnEndSeq } : {}),
     ...(value.truncated === true ? { truncated: true } : {}),
     ...(expertRejected ? { expertRejected } : {}),
+    ...parseOptionalTurns(value.turns),
   };
 }
 
@@ -1354,6 +1357,64 @@ function parseSessionSync(value: unknown): MobileSessionSyncResult {
     ...(expertRejected ? { expertRejected } : {}),
     ...(typeof value.historyCursor === 'string' ? { historyCursor: value.historyCursor } : {}),
     ...(typeof value.historyHasMore === 'boolean' ? { historyHasMore: value.historyHasMore } : {}),
+    ...parseOptionalTurns(value.turns),
+  };
+}
+
+function parseOptionalTurns(value: unknown): { turns?: MobileTurnInfo[] } {
+  if (value === undefined) return {};
+  if (!Array.isArray(value)) throw invalidResponse();
+  return {
+    turns: value.map((item) => {
+      if (!isRecord(item) || !isNonNegativeSafeInteger(item.turn) || item.turn < 1) throw invalidResponse();
+      if (item.startSeq !== undefined && !isNonNegativeSafeInteger(item.startSeq)) throw invalidResponse();
+      if (item.endSeq !== undefined && !isNonNegativeSafeInteger(item.endSeq)) throw invalidResponse();
+      if (item.startTime !== undefined) requiredDate(item.startTime);
+      if (item.endTime !== undefined) requiredDate(item.endTime);
+      if (item.reason !== undefined && (typeof item.reason !== 'string' || item.reason.length === 0 || item.reason.length > 64)) throw invalidResponse();
+      if (item.durationMs !== undefined && !isNonNegativeSafeInteger(item.durationMs)) throw invalidResponse();
+      if (item.errorMessage !== undefined && (typeof item.errorMessage !== 'string' || item.errorMessage.length > 200)) throw invalidResponse();
+      return {
+        turn: item.turn,
+        ...(typeof item.startSeq === 'number' ? { startSeq: item.startSeq } : {}),
+        ...(typeof item.startTime === 'string' ? { startTime: item.startTime } : {}),
+        ...(typeof item.endSeq === 'number' ? { endSeq: item.endSeq } : {}),
+        ...(typeof item.endTime === 'string' ? { endTime: item.endTime } : {}),
+        ...(typeof item.reason === 'string' ? { reason: item.reason } : {}),
+        ...(typeof item.durationMs === 'number' ? { durationMs: item.durationMs } : {}),
+        ...(typeof item.errorMessage === 'string' ? { errorMessage: item.errorMessage } : {}),
+      };
+    }),
+  };
+}
+
+export async function getMobileMessageContent(
+  serverUrl: string,
+  accessToken: string,
+  sessionId: string,
+  input: { deviceId: string; workspaceId: string; seq: number; offsetBytes?: number; limitBytes?: number },
+  signal?: AbortSignal,
+): Promise<MobileMessageContent> {
+  const query = new URLSearchParams({ deviceId: input.deviceId, workspaceId: input.workspaceId, seq: String(input.seq) });
+  if (input.offsetBytes !== undefined) query.set('offsetBytes', String(input.offsetBytes));
+  if (input.limitBytes !== undefined) query.set('limitBytes', String(input.limitBytes));
+  const payload = await requestJSON(
+    serverUrl,
+    `/v1/mobile/sessions/${encodeURIComponent(sessionId)}/message-content?${query.toString()}`,
+    { method: 'GET', accessToken, ...(signal ? { signal } : {}) },
+  );
+  if (!isRecord(payload) || typeof payload.done !== 'boolean' || typeof payload.text !== 'string') throw invalidResponse();
+  if (!isNonNegativeSafeInteger(payload.seq) || !isNonNegativeSafeInteger(payload.offsetBytes)
+    || !isNonNegativeSafeInteger(payload.nextOffsetBytes) || !isNonNegativeSafeInteger(payload.fullBytes)) throw invalidResponse();
+  if (payload.nextOffsetBytes < payload.offsetBytes || payload.fullBytes > 8 * 1024 * 1024) throw invalidResponse();
+  return {
+    sessionId: requiredString(payload.sessionId),
+    seq: payload.seq,
+    offsetBytes: payload.offsetBytes,
+    nextOffsetBytes: payload.nextOffsetBytes,
+    fullBytes: payload.fullBytes,
+    done: payload.done,
+    text: payload.text,
   };
 }
 
@@ -1374,6 +1435,9 @@ function parseMessage(value: unknown): MobileMessage {
     ...(typeof value.status === 'string' ? { status: value.status } : {}),
     ...(typeof value.durationMs === 'number' && Number.isFinite(value.durationMs) ? { durationMs: value.durationMs } : {}),
     ...(typeof value.turn === 'number' && Number.isSafeInteger(value.turn) ? { turn: value.turn } : {}),
+    ...(typeof value.step === 'number' && Number.isSafeInteger(value.step) && value.step > 0 ? { step: value.step } : {}),
+    ...(value.partialText === true ? { partialText: true as const } : {}),
+    ...(typeof value.fullTextBytes === 'number' && Number.isSafeInteger(value.fullTextBytes) && value.fullTextBytes > 0 ? { fullTextBytes: value.fullTextBytes } : {}),
     ...(value.attachments !== undefined ? { attachments: parseAttachments(value.attachments) } : {}),
     ...(expert ? { expert } : {}),
     ...(value.delivery === true ? { delivery: true } : {}),

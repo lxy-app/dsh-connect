@@ -7,24 +7,25 @@ import { MarkdownText } from '@/components/markdown';
 import { ChatIcon } from '@/components/chat-icon';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
-import { markdownToPlainText } from '@/lib/markdown';
+import { markdownToSpeechText } from '@/lib/markdown';
 import { attachmentPreviewKind } from '@/lib/attachment-preview';
 import { copyReplyText } from '@/lib/clipboard';
 import { ReadAloudButton } from '@/components/read-aloud-button';
 import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
 import { ReplyActionBar } from '@shared/components/reply-action-bar';
+import { turnHeaderLabel, turnStatusNotice } from '@shared/lib/turn-info';
 import {
   processGroupOpen,
-  processGroupTitle,
   toolStepLabel,
+  turnReplyMarkdown,
+  turnSpeechTargets,
   type TurnGroup,
-  type TurnProcessGroup,
 } from '@shared/lib/turn-grouping';
 import type { MobileAttachment, MobileMessage, MobileMessageFeedback, MobileMessageFeedbackRating, MobileSpeechTarget } from '@shared/types/mobile';
 
 /**
- * A turn has a passive status row, not a global fold. Process groups own their
- * disclosure state and every visible assistant response stays outside them.
+ * DSH-aligned turn card: one turn-level process disclosure at the top and every
+ * visible assistant reply rendered continuously below it (never split by tool groups).
  */
 export function TurnCard({
   group,
@@ -40,6 +41,8 @@ export function TurnCard({
   feedbackDisabled,
   feedbackBusy,
   onFeedback,
+  partialErrors,
+  onRetryPartial,
 }: {
   group: TurnGroup;
   running: boolean;
@@ -54,12 +57,18 @@ export function TurnCard({
   feedbackDisabled: boolean;
   feedbackBusy: boolean;
   onFeedback: (messageId: string, rating: MobileMessageFeedbackRating) => void;
+  partialErrors?: ReadonlySet<number>;
+  onRetryPartial?: (seq: number) => void;
 }) {
   const theme = useAppTheme();
-  const [groupOpen, setGroupOpen] = useState<Readonly<Record<string, boolean>>>({});
+  const [processManualOpen, setProcessManualOpen] = useState<boolean | undefined>(undefined);
 
-  const finalText = group.final?.text ?? '';
-  const preview = useMemo(() => markdownToPlainText(finalText), [finalText]);
+  const replies = group.replies;
+  const replyMarkdown = useMemo(() => turnReplyMarkdown({ replies }), [replies]);
+  const speechPreview = useMemo(() => markdownToSpeechText(replyMarkdown), [replyMarkdown]);
+  const speechTargets = useMemo(() => turnSpeechTargets({ replies }, speechTarget), [replies, speechTarget]);
+  const firstSpeechTarget = speechTargets[0];
+  const closing = group.closing;
   const playbackKey = `${playbackScope}:turn-${group.key}`;
 
   const imageAttachments = useMemo(
@@ -82,50 +91,46 @@ export function TurnCard({
     setViewer({ attachments: [selected], index: 0 });
   }, [group.attachments, imageAttachments]);
 
-  const elapsed = elapsedLabel(running ? now - group.startedAt : group.endedAt - group.startedAt);
-  const parts = group.parts;
-  const latestProcessKey = useMemo(
-    () => [...parts].reverse().find((part) => part.kind === 'process')?.key,
-    [parts],
-  );
-  const hasBody = parts.length > 0 || Boolean(group.final) || group.attachments.length > 0;
-  if (!hasBody && !liveText) return null;
+  const durationMs = running
+    ? now - group.startedAt
+    : (group.durationMs ?? (group.endedAt - group.startedAt));
+  const elapsed = elapsedLabel(Math.max(0, durationMs));
+  const processSteps = group.process?.steps ?? [];
+  const hasProcess = processSteps.length > 0;
+  const processOpen = processGroupOpen(processManualOpen, running, true);
+  const hasBody = hasProcess || group.replies.length > 0 || group.attachments.length > 0;
+  const headerLabel = turnHeaderLabel({ running, startedAt: group.startedAt, endedAt: group.endedAt, durationMs: group.durationMs, endReason: group.endReason }, elapsed);
+  const notice = turnStatusNotice(group);
 
-  const toggleGroup = (key: string) => {
-    setGroupOpen((current) => ({
-      ...current,
-      [key]: !processGroupOpen(current[key], running, key === latestProcessKey),
-    }));
-  };
+  if (!hasBody && !liveText) return null;
 
   return (
     <View style={styles.card}>
-      <View style={styles.headRow}>
-        <View style={styles.head}>
-          {running ? <ActivityIndicator color={theme.textSecondary} size="small" /> : null}
-          <Text style={[styles.title, { color: theme.textSecondary }]}>{running ? '深度求索中' : '已完成'}</Text>
-        </View>
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${processOpen ? '收起' : '展开'}执行过程`}
+        accessibilityState={hasProcess ? { expanded: processOpen } : undefined}
+        disabled={!hasProcess}
+        onPress={() => setProcessManualOpen(!processOpen)}
+        style={({ pressed }) => [styles.head, pressed && hasProcess && styles.pressed]}
+      >
+        {running ? <ActivityIndicator color={theme.textSecondary} size="small" /> : null}
+        <Text style={[styles.title, { color: theme.textSecondary }]}>{headerLabel}</Text>
+        {hasProcess ? (
+          <Text style={[styles.chevron, { color: theme.textSecondary, transform: [{ rotate: processOpen ? '90deg' : '0deg' }] }]}>›</Text>
+        ) : null}
+      </Pressable>
+      {notice ? (
+        <Text style={[styles.turnNotice, { color: group.endReason === 'error' ? theme.danger : theme.textSecondary }]}>
+          {notice}
+        </Text>
+      ) : null}
 
-      {parts.length > 0 ? (
-        <View style={styles.parts}>
-          {parts.map((part) => part.kind === 'process' ? (
-            <ProcessGroupSection
-              key={part.key}
-              group={part.process}
-              open={processGroupOpen(groupOpen[part.key], running, part.key === latestProcessKey)}
-              onToggle={() => toggleGroup(part.key)}
-            />
-          ) : part.message.text.trim() ? (
-            <View key={part.key} style={styles.response}>
-              <MarkdownText
-                text={part.message.text}
-                attachments={group.attachments}
-                attachmentAuth={attachmentAuth}
-                onOpenAttachment={openAttachment}
-              />
-            </View>
-          ) : null)}
+      {hasProcess && processOpen ? (
+        <View style={styles.groupSteps}>
+          {processSteps.map((step) => (
+            <StepRow key={`${step.seq}-${step.id}`} message={step} />
+          ))}
         </View>
       ) : null}
 
@@ -134,62 +139,84 @@ export function TurnCard({
           <MarkdownText streaming text={liveText} />
         </View>
       ) : null}
-      {parts.length === 0 && !liveText && !group.final ? (
+      {!hasProcess && group.replies.length === 0 && !liveText && group.attachments.length === 0 ? (
         <Text style={[styles.empty, { color: theme.textSecondary }]}>正在等待执行步骤…</Text>
       ) : null}
-      {finalText || group.attachments.length > 0 ? (
+      {replyMarkdown || group.attachments.length > 0 ? (
         <View style={styles.final}>
           <CollapsibleMessageBody
-            key={`${playbackScope}:turn-${group.key}:final-${group.final?.id ?? ''}`}
+            key={`${playbackScope}:turn-${group.key}:body`}
             afterBody={
               <>
                 <AttachmentGrid
                   attachments={group.attachments}
                   onOpen={(attachment) => openAttachment(attachment.attachmentId)}
                 />
-                {viewer !== null ? (
-                  <AttachmentViewer
-                    attachments={viewer.attachments}
-                    auth={attachmentAuth}
-                    initialIndex={viewer.index}
-                    onClose={() => setViewer(null)}
-                  />
-                ) : null}
+                    {viewer !== null ? (
+                      <AttachmentViewer
+                        attachments={viewer.attachments}
+                        auth={attachmentAuth}
+                        initialIndex={viewer.index}
+                        onClose={() => setViewer(null)}
+                      />
+                    ) : null}
               </>
             }
             streaming={running}
-            textLength={finalText.length}
+            textLength={replyMarkdown.length}
             colors={theme}
           >
-            {finalText ? (
-              <MarkdownText
-                text={finalText}
-                attachments={group.attachments}
-                attachmentAuth={attachmentAuth}
-                onOpenAttachment={openAttachment}
-              />
+            {replyMarkdown ? (
+              <View style={styles.replies}>
+                {group.replies.map((message) => (
+                  <View key={`${message.seq}-${message.id}`}>
+                    <MarkdownText
+                      text={message.text}
+                      attachments={group.attachments}
+                      attachmentAuth={attachmentAuth}
+                      onOpenAttachment={openAttachment}
+                    />
+                    {message.partialText === true ? (
+                      partialErrors?.has(message.seq) ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => onRetryPartial?.(message.seq)}
+                          style={styles.partialRow}
+                        >
+                          <Text style={[styles.partialHint, { color: theme.accent }]}>
+                            完整正文加载失败，点此重试（当前为部分预览）
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <Text style={[styles.partialHint, { color: theme.textSecondary }]}>
+                          长回复预览 · 正在加载完整正文…
+                        </Text>
+                      )
+                    ) : null}
+                  </View>
+                ))}
+              </View>
             ) : null}
           </CollapsibleMessageBody>
-          {group.final && finalText ? (
+          {replyMarkdown ? (
             <ReplyActionBar
-              copyText={finalText}
+              copyText={replyMarkdown}
               copy={copyReplyText}
               elapsed={`用时 ${elapsed}`}
               feedback={feedback}
-              feedbackVisible={feedbackVisible && !running && group.final.idPersistent === true}
+              feedbackVisible={feedbackVisible && !running && closing?.idPersistent === true}
               feedbackDisabled={feedbackDisabled}
               feedbackBusy={feedbackBusy}
               onFeedback={(rating) => {
-                if (group.final?.idPersistent === true) onFeedback(group.final.id, rating);
+                if (closing?.idPersistent === true) onFeedback(closing.id, rating);
               }}
               voiceButton={
                 <ReadAloudButton
-                  text={preview}
+                  text={speechPreview}
                   playbackKey={playbackKey}
-                  disabled={readAloudDisabled}
-                  target={!running && group.final.idPersistent === true
-                    ? { ...speechTarget, messageId: group.final.id }
-                    : undefined}
+                  disabled={readAloudDisabled || !speechPreview || group.replies.some((message) => message.partialText === true)}
+                  targets={!running ? speechTargets : undefined}
+                  target={!running && firstSpeechTarget ? firstSpeechTarget : undefined}
                 />
               }
               colors={theme}
@@ -199,44 +226,8 @@ export function TurnCard({
           ) : null}
         </View>
       ) : null}
-      {!group.final || !finalText ? (
+      {!replyMarkdown ? (
         <Text style={[styles.elapsed, { color: theme.textSecondary }]}>用时 {elapsed}</Text>
-      ) : null}
-    </View>
-  );
-}
-
-function ProcessGroupSection({
-  group,
-  open,
-  onToggle,
-}: {
-  readonly group: TurnProcessGroup;
-  readonly open: boolean;
-  readonly onToggle: () => void;
-}) {
-  const theme = useAppTheme();
-  const title = processGroupTitle(group);
-  return (
-    <View style={styles.processGroup}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${open ? '收起' : '展开'}${title}`}
-        accessibilityState={{ expanded: open }}
-        onPress={onToggle}
-        style={({ pressed }) => [styles.processHead, pressed && styles.pressed]}
-      >
-        <View style={[styles.dot, { backgroundColor: theme.accentSoft }]} />
-        <Text style={[styles.processTitle, { color: theme.text }]}>{title}</Text>
-        <Text style={[styles.processCount, { color: theme.textSecondary }]}>{group.steps.length} 项</Text>
-        <Text style={[styles.chevron, { color: theme.textSecondary, transform: [{ rotate: open ? '90deg' : '0deg' }] }]}>›</Text>
-      </Pressable>
-      {open ? (
-        <View style={styles.groupSteps}>
-          {group.steps.map((step) => (
-            <StepRow key={`${step.seq}-${step.id}`} message={step} />
-          ))}
-        </View>
       ) : null}
     </View>
   );
@@ -246,7 +237,7 @@ function StepRow({ message }: { message: MobileMessage }) {
   const theme = useAppTheme();
   if (message.role !== 'tool') {
     return (
-      <Text style={[styles.narration, { color: theme.textSecondary }]} numberOfLines={4}>
+      <Text selectable style={[styles.narration, { color: theme.textSecondary }]}>
         {message.text}
       </Text>
     );
@@ -262,7 +253,7 @@ function StepRow({ message }: { message: MobileMessage }) {
         {toolStepLabel(message.toolName)}
       </Text>
       {message.summary ? (
-        <Text style={[styles.stepSummary, { color: theme.textSecondary }]} numberOfLines={1}>
+        <Text selectable style={[styles.stepSummary, { color: theme.textSecondary }]}>
           · {message.summary}
         </Text>
       ) : null}
@@ -279,24 +270,21 @@ function elapsedLabel(ms: number): string {
 
 const styles = StyleSheet.create({
   card: { marginTop: 10, marginBottom: 6 },
-  headRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8, alignSelf: 'flex-start' },
   title: { fontSize: Typography.control, fontWeight: '600' },
+  turnNotice: { fontSize: Typography.caption, lineHeight: 18, marginTop: 2, marginBottom: 4 },
+  partialRow: { alignSelf: 'flex-start', minHeight: 28, justifyContent: 'center' },
+  partialHint: { fontSize: Typography.caption, lineHeight: 18, marginTop: 4 },
   chevron: { fontSize: 17, lineHeight: 18 },
-  parts: { gap: 4 },
-  processGroup: { paddingVertical: 2 },
-  processHead: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 30, alignSelf: 'flex-start' },
-  processTitle: { fontSize: Typography.body, fontWeight: '600' },
-  processCount: { fontSize: Typography.caption },
-  groupSteps: { paddingBottom: 4, gap: 6 },
+  groupSteps: { paddingBottom: 8, gap: 6 },
   elapsed: { fontSize: Typography.caption, lineHeight: 18, marginTop: 2 },
   stepRow: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 24 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   stepLabel: { fontSize: Typography.body, fontWeight: '600' },
-  stepSummary: { flex: 1, fontSize: Typography.body },
+  stepSummary: { flex: 1, flexShrink: 1, fontSize: Typography.body },
   stepTime: { fontSize: Typography.caption, fontVariant: ['tabular-nums'] },
   narration: { fontSize: Typography.body, lineHeight: 22, paddingLeft: 13 },
-  response: { paddingVertical: 2 },
+  replies: { gap: 12 },
   live: { paddingTop: 2 },
   empty: { fontSize: Typography.body, paddingVertical: 4 },
   final: { paddingBottom: 2 },

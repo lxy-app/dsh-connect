@@ -108,16 +108,16 @@ test('feedback form has seven cancellable radio categories, optional details and
   assert.match(formSource, /accessibilityHint="再次点击可取消选择"/);
 });
 
-test('both TurnCards keep read-aloud inside the footer and restrict DSH to completed persistent messages', () => {
+test('both TurnCards keep read-aloud inside the footer and pass all persistent turn replies for DSH playback', () => {
   for (const shell of ['mobile', 'mobile-harmony']) {
     const source = readFileSync(new URL(`../../../${shell}/src/components/turn-card.tsx`, import.meta.url), 'utf8');
     assert.ok(source.indexOf('<ReadAloudButton') > source.indexOf('<ReplyActionBar'));
-    assert.match(source, /target=\{!running && group\.final\.idPersistent === true/);
-    assert.match(source, /messageId: group\.final\.id/);
-    assert.match(source, /copyText=\{finalText\}/);
-    assert.match(source, /onFeedback\(group\.final\.id, rating\)/);
-    assert.match(source, /feedbackVisible=\{feedbackVisible && !running && group\.final\.idPersistent === true\}/);
-    assert.match(source, /group\.final\?\.idPersistent === true/);
+    assert.match(source, /targets=\{!running \? speechTargets : undefined\}/);
+    assert.match(source, /target=\{!running && firstSpeechTarget \? firstSpeechTarget : undefined\}/);
+    assert.match(source, /text=\{speechPreview\}/);
+    assert.match(source, /copyText=\{replyMarkdown\}/);
+    assert.match(source, /onFeedback\(closing\.id, rating\)/);
+    assert.match(source, /feedbackVisible=\{feedbackVisible && !running && closing\?\.idPersistent === true\}/);
     assert.ok(source.indexOf('<CollapsibleMessageBody') < source.indexOf('<ReplyActionBar'));
     assert.equal(source.includes('copyText={preview}'), false);
   }

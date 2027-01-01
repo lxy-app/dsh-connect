@@ -1,5 +1,7 @@
 import { dedupeAndSortMobileMessages } from './mobile-cache';
-import type { MobileMessage, MobileSessionSyncResult, MobileTranscript } from '../types/mobile';
+import { recentTurnMessages } from './turn-grouping';
+import { mergeTurnInfoList } from './turn-info';
+import type { MobileMessage, MobileSessionSyncResult, MobileTranscript, MobileTurnInfo } from '../types/mobile';
 
 export type MobileSessionSyncCursor = {
   readonly projectionVersion: number;
@@ -17,7 +19,7 @@ export type SessionSyncLatestInput = {
 
 export type SessionSyncLatestResult = {
   readonly transcript: MobileTranscript;
-  /** Complete upsert set before deriving the latest-30 display window. */
+  /** Complete upsert set before deriving the complete-turn display window. */
   readonly upsertMessages: MobileMessage[];
   readonly cursor: string;
   readonly projectionVersion: number;
@@ -55,6 +57,8 @@ export async function readSessionSyncLatest({
   let latest: MobileMessage[] = [];
   let final: MobileSessionSyncResult | undefined;
   const pageBudget = Math.max(1, Math.floor(maxPages));
+  let accumulatedTurns: MobileTurnInfo[] = [];
+  let resetTurns = false;
 
   for (let page = 0; page < pageBudget; page += 1) {
     let result = await request(afterSeq);
@@ -82,6 +86,8 @@ export async function readSessionSyncLatest({
     } else {
       latest = dedupeAndSortMobileMessages([...latest, ...result.messages]);
     }
+    if (result.mode === 'snapshot') resetTurns = true;
+    accumulatedTurns = mergeTurnInfoList(accumulatedTurns, result.turns ?? []);
     final = result;
     if (!result.hasMore) break;
     afterSeq = result.throughSeq;
@@ -89,20 +95,31 @@ export async function readSessionSyncLatest({
 
   if (!final) throw new Error('session sync returned no page');
   const baseline = afterSeq === undefined || final.mode === 'snapshot' ? [] : current?.messages ?? [];
-  const messages = dedupeAndSortMobileMessages([...baseline, ...latest]).slice(-30);
+  // Never cut a turn in the middle with a raw message-count slice: align the
+  // display window to complete turn groups and page older turns via nextCursor.
+  const merged = dedupeAndSortMobileMessages([...baseline, ...latest]);
+  const messages = recentTurnMessages(merged, 30);
+  const firstShown = messages[0];
+  const trimmedOlder = messages.length < merged.length && firstShown !== undefined;
+  const historyHasMore = final.historyHasMore ?? (final.mode === 'snapshot' ? false : current?.hasMore ?? false);
+  const fallbackCursor = final.historyCursor ?? (final.mode === 'delta' ? current?.nextCursor : undefined);
+  // When older complete turns were trimmed from the display window, resume
+  // history paging right before the first displayed message so nothing is skipped.
+  const nextCursor = trimmedOlder && firstShown ? String(firstShown.seq) : fallbackCursor;
+  const baselineTurns = resetTurns || final.mode === 'snapshot' ? [] : (current?.turns ?? []);
+  const mergedTurns = mergeTurnInfoList(baselineTurns, accumulatedTurns);
   const transcript: MobileTranscript = {
     sessionId: final.sessionId,
     deviceId: final.deviceId,
     workspaceId: final.workspaceId,
     messages,
-    hasMore: final.historyHasMore ?? (final.mode === 'snapshot' ? final.historyHasMore === true : current?.hasMore ?? false),
-    ...(final.historyCursor ?? (final.mode === 'delta' ? current?.nextCursor : undefined) !== undefined
-      ? { nextCursor: final.historyCursor ?? current?.nextCursor }
-      : {}),
+    hasMore: trimmedOlder ? true : historyHasMore,
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
     active: final.active,
     ...(final.turnEndSeq !== undefined && final.turnEndSeq > 0 ? { turnEndSeq: final.turnEndSeq } : {}),
     ...(final.truncated === true ? { truncated: true } : {}),
     ...(final.expertRejected ? { expertRejected: final.expertRejected } : {}),
+    ...(mergedTurns.length > 0 ? { turns: mergedTurns } : {}),
   };
   return {
     transcript,

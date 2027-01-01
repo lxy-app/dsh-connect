@@ -8,6 +8,7 @@ import { Alert, Platform } from 'react-native';
 import { activateAudioLockScreen, audioStatusError, clearAudioLockScreen } from '@/lib/audio-compat';
 import { PAUSED_AUDIO_MODE, PLAYBACK_AUDIO_MODE } from '@/lib/audio-session';
 import { speechSegmentsForPlatform } from '@/lib/speech-segments';
+import { DshSpeechQueue } from '@shared/lib/dsh-speech-queue';
 import { HarmonyStreamPlayer } from '@/lib/harmony-stream-player';
 import type { VolcAsrProtocol } from '@/lib/volc-asr';
 import { VolcPcmPlayer } from '@/lib/volc-pcm-player';
@@ -72,6 +73,8 @@ export type SpeakOptions = {
   /** Caller key (for example a message id) used to report playback state. */
   key?: string;
   target?: MobileSpeechTarget;
+  /** Ordered persistent assistant replies for DSH Host-native multi-message playback. */
+  targets?: readonly MobileSpeechTarget[];
 };
 
 type VoiceContextValue = {
@@ -125,6 +128,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   const pcmPlayerRef = useRef<VolcPcmPlayer | null>(null);
   const harmonyPlayerRef = useRef<HarmonyStreamPlayer | null>(null);
   const dshPlayerRef = useRef<DshPcmPlayer | null>(null);
+  const dshQueueRef = useRef<DshSpeechQueue<DshPcmPlayer> | null>(null);
   const synthesisControllerRef = useRef<AbortController | null>(null);
   const cacheScopeOwnerRef = useRef<number | null>(null);
   const playbackGeneration = useRef(0);
@@ -161,6 +165,8 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     const harmonyPlayer = harmonyPlayerRef.current;
     harmonyPlayerRef.current = null;
     if (harmonyPlayer) void harmonyPlayer.stop().catch(() => undefined);
+    dshQueueRef.current?.cancel();
+    dshQueueRef.current = null;
     const dshPlayer = dshPlayerRef.current;
     dshPlayerRef.current = null;
     if (dshPlayer) void dshPlayer.stop().catch(() => undefined);
@@ -316,7 +322,14 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     const key = options?.key ?? null;
     const content = text.trim();
     if (!content) return;
-    if (config.ttsProvider === 'dsh' && !options?.target) {
+    const dshTargets: MobileSpeechTarget[] = [];
+    const seenDshTargets = new Set<string>();
+    for (const candidate of options?.targets ?? (options?.target ? [options.target] : [])) {
+      if (!candidate.messageId || seenDshTargets.has(candidate.messageId)) continue;
+      seenDshTargets.add(candidate.messageId);
+      dshTargets.push(candidate);
+    }
+    if (config.ttsProvider === 'dsh' && dshTargets.length === 0) {
       throw new Error('DSH 原生朗读需要一条已完成并持久化的回复。');
     }
     // Automatic playback and a manual tap can race; never queue the same item twice.
@@ -357,42 +370,56 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     }
 
     if (config.ttsProvider === 'dsh') {
-      const target = options?.target;
-      if (!target) throw new Error('DSH 原生朗读目标无效。');
-      const startRequestId = createRequestId('tts_start');
-      const player = new DshPcmPlayer({
-        start: (signal) => authorized((serverUrl, token) => startMobileSpeechPlayback(serverUrl, token, {
-          ...target, requestId: startRequestId,
-        }, signal)),
-        next: (playbackId, requestId, signal) => authorized((serverUrl, token) => nextMobileSpeechPlayback(serverUrl, token, {
-          deviceId: target.deviceId, workspaceId: target.workspaceId, playbackId, requestId,
-        }, signal)),
-        stop: (playbackId) => authorized((serverUrl, token) => stopMobileSpeechPlayback(serverUrl, token, {
-          deviceId: target.deviceId, workspaceId: target.workspaceId, playbackId,
-        })),
-      }, () => createRequestId('tts_next'), () => applyAudioMode(PLAYBACK_AUDIO_MODE), {
-        onPlaying: () => changePlaybackStatus(generation, 'playing'),
-        onFinished: () => {
-          if (generation !== playbackGeneration.current) return;
+      const queue = new DshSpeechQueue<DshPcmPlayer>(dshTargets, {
+        isCurrent: () => generation === playbackGeneration.current,
+        isSkippableError: (cause) => {
+          if (typeof cause !== 'object' || cause === null || !('code' in cause)) return false;
+          const code = (cause as { code?: unknown }).code;
+          return code === 'speech_empty' || code === 'speech_message_not_found';
+        },
+        getActivePlayer: () => dshPlayerRef.current,
+        setActivePlayer: (player) => {
+          dshPlayerRef.current = player;
+        },
+        isPaused: () => playbackRef.current?.status === 'paused',
+        onSegmentPlaying: () => {
+          changePlaybackStatus(generation, 'playing');
+        },
+        onAllFinished: () => {
+          dshQueueRef.current = null;
           releasePlayback();
           settle();
         },
-        onError: (cause) => {
-          if (generation !== playbackGeneration.current) return;
+        onFatalCleanup: () => {
+          dshQueueRef.current = null;
           releasePlayback();
           settle();
+        },
+        onAsyncError: (cause) => {
           Alert.alert('语音播报失败', cause.message);
         },
+        createPlayer: (target, handlers) => {
+          const startRequestId = createRequestId('tts_start');
+          const transport = {
+            start: (signal: AbortSignal) => authorized((serverUrl, token) => startMobileSpeechPlayback(serverUrl, token, {
+              ...target, requestId: startRequestId,
+            }, signal)),
+            next: (playbackId: string, requestId: string, signal: AbortSignal) => authorized((serverUrl, token) => nextMobileSpeechPlayback(serverUrl, token, {
+              deviceId: target.deviceId, workspaceId: target.workspaceId, playbackId, requestId,
+            }, signal)),
+            stop: (playbackId: string) => authorized((serverUrl, token) => stopMobileSpeechPlayback(serverUrl, token, {
+              deviceId: target.deviceId, workspaceId: target.workspaceId, playbackId,
+            })),
+          };
+          return new DshPcmPlayer(transport, () => createRequestId('tts_next'), () => applyAudioMode(PLAYBACK_AUDIO_MODE), handlers);
+        },
       });
-      dshPlayerRef.current = player;
+      dshQueueRef.current = queue;
       try {
-        await player.start();
+        await queue.start();
         return;
       } catch (cause) {
         if (generation !== playbackGeneration.current) return;
-        dshPlayerRef.current = null;
-        releasePlayback();
-        settle();
         throw cause;
       }
     }

@@ -25,11 +25,12 @@ use dsh_connect_app::{
 use dsh_connect_domain::{CommandMethod, DeviceId, RequestId, Scope, SessionId, WorkspaceId};
 use dsh_connect_protocol::{
     ApiError, ApiErrorResponse, ConnectorSessionSync, ConnectorTranscript,
-    MobileGeneratedExpertListResponse, MobileModelCatalogResponse, MobileModelSelectRequest,
-    MobileModelSelectResponse, MobileQueueAck, MobileQueuePage, MobileQueueUpdateRequest,
-    MobileSessionCreateRequest, MobileSessionSyncResponse, MobileTranscriptResponse,
-    ModelSelection as ProtocolModelSelection, SessionCreateResult, SessionListParams,
-    SessionModelCatalogParams, SessionQueueListParams, SessionSyncParams, SessionTranscriptParams,
+    MobileGeneratedExpertListResponse, MobileMessageContent, MobileModelCatalogResponse,
+    MobileModelSelectRequest, MobileModelSelectResponse, MobileQueueAck, MobileQueuePage,
+    MobileQueueUpdateRequest, MobileSessionCreateRequest, MobileSessionSyncResponse,
+    MobileTranscriptResponse, ModelSelection as ProtocolModelSelection, SessionCreateResult,
+    SessionListParams, SessionMessageFetchParams, SessionModelCatalogParams,
+    SessionQueueListParams, SessionSyncParams, SessionTranscriptParams,
 };
 use futures_util::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
@@ -160,6 +161,10 @@ impl MobileSessionService {
             .route(
                 "/v1/mobile/sessions/{sessionId}/sync",
                 get(read_session_sync),
+            )
+            .route(
+                "/v1/mobile/sessions/{sessionId}/message-content",
+                get(read_message_content),
             )
             .route(
                 "/v1/mobile/workspaces/{workspaceId}/model",
@@ -1135,6 +1140,106 @@ impl TranscriptQuery {
     }
 }
 
+const MAX_MESSAGE_CONTENT_FULL_BYTES: u64 = 8_388_608;
+const DEFAULT_MESSAGE_CONTENT_LIMIT_BYTES: u32 = 32_768;
+const MIN_MESSAGE_CONTENT_LIMIT_BYTES: u32 = 1_024;
+const MAX_MESSAGE_CONTENT_LIMIT_BYTES: u32 = 49_152;
+
+#[derive(Debug)]
+struct SessionMessageContentQuery {
+    device_id: String,
+    workspace_id: String,
+    seq: u64,
+    offset_bytes: u64,
+    limit_bytes: u32,
+}
+
+impl SessionMessageContentQuery {
+    fn parse(raw: Option<&str>) -> Result<Self, Response> {
+        for (name, _) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+            if !matches!(
+                name.as_ref(),
+                "deviceId" | "workspaceId" | "seq" | "offsetBytes" | "limitBytes"
+            ) {
+                return Err(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "unknown message content query parameter",
+                    false,
+                ));
+            }
+        }
+        Ok(Self {
+            device_id: query_value(raw, "deviceId").unwrap_or_default(),
+            workspace_id: query_value(raw, "workspaceId").unwrap_or_default(),
+            seq: message_seq_param(query_value(raw, "seq").as_ref())?,
+            offset_bytes: message_offset_param(query_value(raw, "offsetBytes").as_ref())?,
+            limit_bytes: message_limit_param(query_value(raw, "limitBytes").as_ref())?,
+        })
+    }
+}
+
+fn message_seq_param(raw: Option<&String>) -> Result<u64, Response> {
+    let Some(value) = raw.filter(|raw| !raw.is_empty()) else {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "seq is required",
+            false,
+        ));
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|seq| *seq <= 9_007_199_254_740_991)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "seq must be a non-negative safe integer",
+                false,
+            )
+        })
+}
+
+fn message_offset_param(raw: Option<&String>) -> Result<u64, Response> {
+    let Some(value) = raw.filter(|raw| !raw.is_empty()) else {
+        return Ok(0);
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|offset| *offset <= 9_007_199_254_740_991)
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "offsetBytes must be a non-negative safe integer",
+                false,
+            )
+        })
+}
+
+fn message_limit_param(raw: Option<&String>) -> Result<u32, Response> {
+    let Some(value) = raw.filter(|raw| !raw.is_empty()) else {
+        return Ok(DEFAULT_MESSAGE_CONTENT_LIMIT_BYTES);
+    };
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|limit| {
+            (MIN_MESSAGE_CONTENT_LIMIT_BYTES..=MAX_MESSAGE_CONTENT_LIMIT_BYTES).contains(limit)
+        })
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "limitBytes must be between 1024 and 49152",
+                false,
+            )
+        })
+}
+
 fn query_value(raw: Option<&str>, key: &str) -> Option<String> {
     url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes())
         .find(|(name, _)| name == key)
@@ -1810,6 +1915,339 @@ async fn read_session_sync(
             sync,
         ),
     )
+}
+
+async fn read_message_content(
+    State((service, auth)): State<(MobileSessionService, MobileAuthService)>,
+    Path(session_id): Path<String>,
+    headers: HeaderMap,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    let query = match SessionMessageContentQuery::parse(raw.as_deref()) {
+        Ok(query) => query,
+        Err(response) => return response,
+    };
+    let actor = match authenticate(&auth, &headers).await {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
+    let (Ok(session_id), Ok(device_id), Ok(workspace_id)) = (
+        SessionId::new(session_id),
+        DeviceId::new(query.device_id),
+        WorkspaceId::new(query.workspace_id),
+    ) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "sessionId, deviceId and workspaceId are required",
+            false,
+        );
+    };
+    let allowed = match service
+        .authorizer
+        .allow_read(&actor, &device_id, &workspace_id)
+        .await
+    {
+        Ok(allowed) => allowed,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not recheck message content read",
+                true,
+            );
+        }
+    };
+    if !allowed {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "workspace read access is not authorized",
+            false,
+        );
+    }
+    let params = match serde_json::to_vec(&SessionMessageFetchParams {
+        session_id: session_id.as_str().to_owned(),
+        workspace_id: workspace_id.as_str().to_owned(),
+        seq: query.seq,
+        offset_bytes: query.offset_bytes,
+        limit_bytes: query.limit_bytes,
+    }) {
+        Ok(params) => params,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "could not encode session.message.fetch",
+                false,
+            );
+        }
+    };
+    let result = match service
+        .execute(
+            &actor,
+            CommandMethod::SessionMessageFetch,
+            &device_id,
+            params,
+        )
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => return command_error_response(normalize_message_content_error(error)),
+    };
+    if !matches!(
+        service
+            .authorizer
+            .allow_read(&actor, &device_id, &workspace_id)
+            .await,
+        Ok(true)
+    ) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "workspace read access was revoked",
+            false,
+        );
+    }
+    let slice: MobileMessageContent = match serde_json::from_slice(&result) {
+        Ok(slice) => slice,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "desktop returned an invalid message content response",
+                false,
+            );
+        }
+    };
+    if !valid_message_content_slice(
+        &slice,
+        session_id.as_str(),
+        query.seq,
+        query.offset_bytes,
+        query.limit_bytes,
+    ) {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "desktop returned an inconsistent message content slice",
+            false,
+        );
+    }
+    json_response(StatusCode::OK, slice)
+}
+
+fn valid_message_content_slice(
+    slice: &MobileMessageContent,
+    session_id: &str,
+    seq: u64,
+    offset_bytes: u64,
+    limit_bytes: u32,
+) -> bool {
+    if slice.session_id != session_id
+        || slice.seq != seq
+        || slice.offset_bytes != offset_bytes
+        || slice.next_offset_bytes < slice.offset_bytes
+        || slice.full_bytes > MAX_MESSAGE_CONTENT_FULL_BYTES
+        || slice.full_bytes < slice.next_offset_bytes
+    {
+        return false;
+    }
+    let span = slice.next_offset_bytes - slice.offset_bytes;
+    if span != slice.text.len() as u64 || span > u64::from(limit_bytes) {
+        return false;
+    }
+    // done must match reaching the end exactly, and non-final slices must make progress.
+    if slice.done != (slice.next_offset_bytes == slice.full_bytes) {
+        return false;
+    }
+    slice.done || span > 0
+}
+
+fn normalize_message_content_error(mut error: StoredCommandError) -> StoredCommandError {
+    match error.code.as_str() {
+        "method_not_found" => {
+            error.code = "method_not_supported".to_owned();
+            error.message = "Connector does not support message content fetch".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        "permission_denied" | "workspace_forbidden" | "workspace_mismatch" => {
+            error.code = "forbidden".to_owned();
+            error.message = "workspace read access is not authorized".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        "session-not-found" => {
+            error.code = "not_found".to_owned();
+            error.message = "Session not found on the authorized desktop".to_owned();
+            error.retryable = false;
+            error.details = None;
+        }
+        _ => {}
+    }
+    error
+}
+
+#[cfg(test)]
+mod message_content_tests {
+    use super::{
+        MobileMessageContent, normalize_message_content_error, valid_message_content_slice,
+    };
+    use dsh_connect_app::StoredCommandError;
+    use dsh_connect_protocol::MobileMessage;
+    use serde_json::json;
+
+    fn slice(offset: u64, text: &str, full: u64, done: bool) -> MobileMessageContent {
+        MobileMessageContent {
+            session_id: "s-1".to_owned(),
+            seq: 42,
+            offset_bytes: offset,
+            next_offset_bytes: offset + text.len() as u64,
+            full_bytes: full,
+            done,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn message_content_query_rejects_unknown_or_invalid_params() {
+        use super::SessionMessageContentQuery;
+
+        let valid = SessionMessageContentQuery::parse(Some(
+            "deviceId=d1&workspaceId=w1&seq=0&limitBytes=1024",
+        ))
+        .expect("valid query");
+        assert_eq!(valid.seq, 0);
+        assert_eq!(valid.offset_bytes, 0);
+        assert_eq!(valid.limit_bytes, 1024);
+
+        for raw in [
+            "deviceId=d1&workspaceId=w1&seq=1&foo=bar",
+            "deviceId=d1&workspaceId=w1",
+            "deviceId=d1&workspaceId=w1&seq=-1",
+            "deviceId=d1&workspaceId=w1&seq=1.5",
+            "deviceId=d1&workspaceId=w1&seq=9007199254740992",
+            "deviceId=d1&workspaceId=w1&seq=1&limitBytes=100",
+            "deviceId=d1&workspaceId=w1&seq=1&limitBytes=49153",
+            "deviceId=d1&workspaceId=w1&seq=1&offsetBytes=-1",
+        ] {
+            assert_eq!(
+                SessionMessageContentQuery::parse(Some(raw))
+                    .expect_err(raw)
+                    .status(),
+                400,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn message_content_slice_enforces_contiguous_utf8_byte_spans() {
+        let middle = slice(0, "中文", 12, false);
+        assert!(valid_message_content_slice(&middle, "s-1", 42, 0, 32768));
+        let end = slice(6, "xyz", 9, true);
+        assert!(valid_message_content_slice(&end, "s-1", 42, 6, 32768));
+
+        assert!(!valid_message_content_slice(&middle, "s-2", 42, 0, 32768));
+        assert!(!valid_message_content_slice(&middle, "s-1", 41, 0, 32768));
+        assert!(!valid_message_content_slice(&middle, "s-1", 42, 1, 32768));
+        assert!(!valid_message_content_slice(&middle, "s-1", 42, 0, 3)); // span 6 > limitBytes 3
+        // Non-progress slice would spin clients forever.
+        assert!(!valid_message_content_slice(
+            &slice(0, "", 12, false),
+            "s-1",
+            42,
+            0,
+            32768
+        ));
+        // done mismatch
+        assert!(!valid_message_content_slice(
+            &slice(0, "ab", 2, false),
+            "s-1",
+            42,
+            0,
+            32768
+        ));
+        assert!(!valid_message_content_slice(
+            &slice(0, "ab", 10, true),
+            "s-1",
+            42,
+            0,
+            32768
+        ));
+        // Byte length mismatch vs character count
+        let mut bad = slice(0, "中", 10, false);
+        bad.next_offset_bytes = 1;
+        assert!(!valid_message_content_slice(&bad, "s-1", 42, 0, 32768));
+        // Over 8 MiB full cap
+        assert!(!valid_message_content_slice(
+            &slice(0, "ab", 9_000_000, false),
+            "s-1",
+            42,
+            0,
+            32768
+        ));
+    }
+
+    #[test]
+    fn message_content_error_normalization_maps_legacy_and_scope_codes() {
+        let err = |code: &str| StoredCommandError {
+            code: code.to_owned(),
+            message: "detail".to_owned(),
+            retryable: true,
+            details: None,
+        };
+        assert_eq!(
+            super::command_error_response(normalize_message_content_error(err("method_not_found")))
+                .status(),
+            502
+        );
+        for code in [
+            "permission_denied",
+            "workspace_forbidden",
+            "workspace_mismatch",
+        ] {
+            assert_eq!(
+                super::command_error_response(normalize_message_content_error(err(code))).status(),
+                403
+            );
+        }
+        assert_eq!(
+            super::command_error_response(normalize_message_content_error(err(
+                "session-not-found"
+            )))
+            .status(),
+            404
+        );
+    }
+
+    #[test]
+    fn mobile_message_optional_p1_fields_round_trip_and_default_omitted() {
+        let legacy = serde_json::from_value::<MobileMessage>(json!({
+            "id": "m1", "seq": 3, "role": "assistant", "text": "hi",
+            "occurredAt": "2026-01-01T00:00:00Z"
+        }))
+        .expect("legacy message deserializes");
+        assert_eq!(legacy.step, None);
+        assert!(!legacy.partial_text);
+        let value = serde_json::to_value(&legacy).expect("serialize");
+        assert!(value.get("partialText").is_none());
+        assert!(value.get("step").is_none());
+
+        let rich = serde_json::from_value::<MobileMessage>(json!({
+            "id": "m2", "seq": 4, "role": "assistant", "text": "preview", "turn": 2, "step": 3,
+            "partialText": true, "fullTextBytes": 123456, "occurredAt": "2026-01-01T00:00:01Z"
+        }))
+        .expect("rich message deserializes");
+        assert_eq!(rich.step, Some(3));
+        assert!(rich.partial_text);
+        assert_eq!(rich.full_text_bytes, 123456);
+        let out = serde_json::to_value(&rich).expect("serialize");
+        assert_eq!(out["partialText"], json!(true));
+        assert_eq!(out["fullTextBytes"], json!(123456));
+        assert_eq!(out["step"], json!(3));
+    }
 }
 
 async fn workspace_model_catalog(

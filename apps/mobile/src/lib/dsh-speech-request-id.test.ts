@@ -18,7 +18,10 @@ import { modelLabel } from '@shared/lib/session-model';
 import * as promptAttachments from '@shared/lib/prompt-attachments';
 import * as sessionSyncPolicy from '@shared/lib/session-sync-policy';
 import * as sessionSyncState from '@shared/lib/session-sync-state';
-import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
+import * as turnGrouping from '@shared/lib/turn-grouping';
+import { DshSpeechQueue } from '@shared/lib/dsh-speech-queue';
+import * as turnInfoLib from '@shared/lib/turn-info';
+import * as messageFullTextLib from '@shared/lib/message-full-text';
 import { splitTextForSpeech } from '@shared/lib/speech-segments';
 import { normalizeVolcTtsVoice, VOLC_TTS_DEFAULT_VOICE } from './volc-tts-voices';
 import { VOLC_TTS_DEFAULT_ENDPOINT, VOLC_TTS_RESOURCE_ID } from './volc-tts';
@@ -428,7 +431,7 @@ function chatScreenModules(
     '@/lib/volc-asr': { openVolcAsrSession: () => { throw new Error('unexpected Volc ASR'); } },
     '@/lib/attachment-picker': { pickAttachments: async () => [] },
     '@/lib/attachment-preview': { attachmentPreviewKind: () => 'file' },
-    '@/lib/markdown': { markdownToPlainText: (text: string) => text },
+    '@/lib/markdown': { markdownToPlainText: (text: string) => text, markdownToSpeechText: (text: string) => text },
     '@/lib/voice-gesture': { shouldCancelVoiceGesture },
     '@/lib/session-stream': { openSessionStream: () => ({ close: () => undefined }) },
     '@/lib/mobile-cache': {
@@ -445,7 +448,9 @@ function chatScreenModules(
     '@shared/lib/interaction-feedback': { interactionBelongsToSession },
     '@shared/lib/generated-expert': generatedExpert,
     '@shared/lib/prompt-attachments': promptAttachments,
-    '@shared/lib/turn-grouping': { groupTurns, runningTurnIndex, shouldShowTimeDivider },
+    '@shared/lib/turn-grouping': turnGrouping,
+    '@shared/lib/turn-info': turnInfoLib,
+    '@shared/lib/message-full-text': messageFullTextLib,
     '@shared/lib/pending-reply': { resolvePendingReply },
     '@shared/lib/session-model': { modelLabel },
     '@shared/lib/format': { formatTime },
@@ -522,6 +527,7 @@ test('DSH pause and resume keep the same playback and one start requestId across
     'react-native': common.reactNative,
     '@/lib/audio-session': { PAUSED_AUDIO_MODE: {}, PLAYBACK_AUDIO_MODE: {} },
     '@shared/lib/speech-segments': { splitTextForSpeech },
+    '@shared/lib/dsh-speech-queue': { DshSpeechQueue },
     '@/lib/volc-pcm-player': { VolcPcmPlayer: class {} },
     '@/lib/volc-tts-cache': {
       activateVolcTtsCacheScope: () => undefined,

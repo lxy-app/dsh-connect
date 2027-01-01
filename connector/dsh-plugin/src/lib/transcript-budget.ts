@@ -2,14 +2,23 @@ import type { TranscriptMessage } from './host-session-adapter.js';
 
 export interface TranscriptBudgetResult {
   readonly messages: TranscriptMessage[];
+  /** Whole leading messages were removed from this window and are reachable via nextCursor/beforeSeq. */
   readonly droppedMessages: boolean;
+  /** True ONLY when message text itself was shortened; recoverable paging and attachment caps never set it. */
   readonly truncated: boolean;
+  /** Attachment metadata exceeded the per-page count or byte budget. */
+  readonly attachmentsTrimmed: boolean;
 }
 
 /**
  * Applies one budget across user-message and delivered attachments. The Server
  * adds a small response envelope, so the message array keeps 1 KiB of headroom
  * under the 64 KiB wire target.
+ *
+ * Attachment caps trim attachment metadata in place without removing message
+ * entries (so seq positions and paging continuity never change). Whole leading
+ * messages are dropped only as cursor-pageable history, never reported as text
+ * truncation. `truncated` is reserved for cutting a message's text itself.
  */
 export function fitTranscriptBudget(
   input: readonly TranscriptMessage[],
@@ -21,29 +30,25 @@ export function fitTranscriptBudget(
   }));
   let truncated = false;
   let droppedMessages = false;
+  let attachmentsTrimmed = false;
 
   let attachmentCount = countAttachments(messages);
   while (attachmentCount > maxAttachments) {
     const index = messages.findIndex((message) => (message.attachments?.length ?? 0) > 0);
     if (index < 0) break;
     const message = messages[index];
-    if (!message) break;
-    const attachments = [...(message.attachments ?? [])];
+    if (!message || !message.attachments) break;
+    const attachments = [...message.attachments];
     attachments.shift();
     message.attachments = attachments;
     attachmentCount -= 1;
-    truncated = true;
-    if (!message.text && attachments.length === 0) {
-      messages.splice(index, 1);
-      droppedMessages = true;
-    }
+    attachmentsTrimmed = true;
   }
 
   while (byteLength(messages) > maxBytes && messages.length > 0) {
     if (messages.length > 1) {
       messages.shift();
       droppedMessages = true;
-      truncated = true;
       continue;
     }
     const message = messages[0];
@@ -52,11 +57,7 @@ export function fitTranscriptBudget(
     if (attachments.length > 0) {
       attachments.pop();
       message.attachments = attachments;
-      truncated = true;
-      if (!message.text && attachments.length === 0) {
-        messages.pop();
-        droppedMessages = true;
-      }
+      attachmentsTrimmed = true;
       continue;
     }
     const original = message.text;
@@ -75,7 +76,7 @@ export function fitTranscriptBudget(
     break;
   }
 
-  return { messages, droppedMessages, truncated };
+  return { messages, droppedMessages, truncated, attachmentsTrimmed };
 }
 
 function countAttachments(messages: readonly TranscriptMessage[]): number {

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { HostSessionAdapter } from '../src/lib/host-session-adapter.js';
 import type { AttachmentWiring, HostSessionAdapterOptions } from '../src/lib/host-session-adapter.js';
 import { CommandHandler } from '../src/lib/command-handler.js';
-import { sessionSyncInput } from '../src/lib/input-validation.js';
+import { sessionMessageFetchInput, sessionSyncInput } from '../src/lib/input-validation.js';
 import { WorkspacePolicy } from '../src/lib/workspace-policy.js';
 import type {
   SessionController,
@@ -185,13 +185,13 @@ function setup(log: readonly SessionEventEntry[], options: SetupOptions = {}) {
 
 const ALLOWED_RESULT_KEYS = new Set([
   'mode', 'messages', 'throughSeq', 'hasMore', 'projectionVersion', 'active',
-  'turnEndSeq', 'truncated', 'expertRejected', 'historyCursor', 'historyHasMore',
+  'turnEndSeq', 'truncated', 'expertRejected', 'historyCursor', 'historyHasMore', 'turns',
 ]);
 
 function assertResultShape(result: SessionSyncResultLike, afterSeq?: number): void {
   for (const key of Object.keys(result)) assert.ok(ALLOWED_RESULT_KEYS.has(key), `unexpected key ${key}`);
   assert.ok(result.mode === 'snapshot' || result.mode === 'delta');
-  assert.equal(result.projectionVersion, 1);
+  assert.equal(result.projectionVersion, 3);
   assert.ok(Number.isSafeInteger(result.throughSeq) && result.throughSeq >= 0);
   assert.equal(typeof result.hasMore, 'boolean');
   assert.equal(typeof result.active, 'boolean');
@@ -255,7 +255,8 @@ test('sync without afterSeq returns snapshot reusing transcript projection with 
   assert.equal(followCalls(), 0);
   // One events() call for transcript and one for snapshot; snapshot does not pass throughSeq/afterSeq.
   assert.equal(requests.length, 2);
-  assert.deepEqual(requests[1], { address: { kind: 'session', sessionId: 's1' }, maxMessages: 4 });
+  assert.deepEqual(requests[1], { address: { kind: 'session', sessionId: 's1' }, maxMessages: 4, turnWindow: { minMessages: 4, minTurns: 1 } });
+  assert.deepEqual(result.turns, transcript.turns);
 });
 
 test('sync snapshot on empty session clamps negative Host cursor to non-negative throughSeq', async () => {
@@ -650,14 +651,14 @@ test('legacy transcript output, budget trimming and running hints are unchanged 
   // Transcript must still read without requiring workspaceId in params type, and pass cursor/limit as before.
   const { adapter, requests, signal } = setup(log, { running: true });
   const transcript = await adapter.transcript({ sessionId: 's1', limit: 8, cursor: '7' }, { signal });
-  assert.deepEqual(Object.keys(transcript).sort(), ['active', 'hasMore', 'messages', 'turnEndSeq'].sort().concat(transcript.truncated ? ['truncated'] : []));
+  assert.deepEqual(Object.keys(transcript).sort(), ['active', 'hasMore', 'messages', 'turnEndSeq'].sort().concat(transcript.truncated ? ['truncated'] : [], transcript.turns ? ['turns'] : []));
   assert.equal(transcript.active, true, 'state.running=true overrides turn fold in legacy transcript');
   assert.equal('workspaceId' in transcript, false);
   assert.ok(!requests[0]?.throughSeq);
   assert.equal(requests[0]?.beforeSeq, 7);
   assert.equal(requests[0]?.maxMessages, 8);
 
-  // Oversized transcript budget behavior stays intact (fitTranscriptBudget caps wire size).
+  // Oversized windows cap wire bytes by paging whole older messages instead of cutting text.
   const bigLog = buildLog(Array.from({ length: 40 }, (_, index) => (
     index % 2 === 0
       ? { kind: 'assistant', text: `${index}:` + '字'.repeat(3_500), id: `big-${index}` } as Spec
@@ -666,13 +667,52 @@ test('legacy transcript output, budget trimming and running hints are unchanged 
   const big = setup(bigLog, { running: false });
   const bigTranscript = await big.adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a', limit: 200 }, { signal });
   assert.ok(Buffer.byteLength(JSON.stringify(bigTranscript.messages)) <= 63 * 1024);
-  assert.equal(bigTranscript.truncated, true);
+  assert.notEqual(bigTranscript.truncated, true, 'whole-message paging must not raise the text-truncated banner');
+  assert.equal(bigTranscript.hasMore, true);
+  assert.ok(bigTranscript.nextCursor);
+
+  // Paging back with nextCursor must recover every earlier message verbatim (no lost chars).
+  const seen = new Map<string, string>();
+  let cursor: string | undefined = undefined;
+  for (let page = 0; page < 6; page += 1) {
+    const chunk = await big.adapter.transcript(
+      { sessionId: 's1', workspaceId: 'ws-a', limit: 200, ...(cursor !== undefined ? { cursor } : {}) },
+      { signal },
+    );
+    for (const item of chunk.messages) if (item.id.startsWith('big-')) seen.set(item.id, item.text);
+    if (!chunk.hasMore || !chunk.nextCursor) break;
+    cursor = chunk.nextCursor;
+  }
+  assert.equal(seen.size, 20, 'all 20 oversized messages are recoverable via paging');
+  for (let index = 0; index < 40; index += 2) {
+    assert.equal(seen.get(`big-${index}`), `${index}:` + '字'.repeat(3_500));
+  }
 
   // Snapshot on the exact same Host page produces the identical message projection.
   const bigSync = await big.adapter.sync({ sessionId: 's1', workspaceId: 'ws-a', limit: 200 }, { signal });
   const bigTranscriptFresh = await big.adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a', limit: 200 }, { signal });
   assert.deepEqual(bigSync.messages, bigTranscriptFresh.messages);
   assert.equal(bigSync.truncated, bigTranscriptFresh.truncated);
+});
+
+test('sessionMessageFetchInput enforces strict numeric types and bounds', () => {
+  assert.deepEqual(
+    sessionMessageFetchInput({ sessionId: 's1', workspaceId: 'ws-a', seq: 0 }),
+    { sessionId: 's1', workspaceId: 'ws-a', seq: 0, offsetBytes: 0, limitBytes: 32_768 },
+  );
+  for (const bad of [
+    { sessionId: 's1', workspaceId: 'ws-a', seq: '5' },
+    { sessionId: 's1', workspaceId: 'ws-a', seq: true },
+    { sessionId: 's1', workspaceId: 'ws-a', seq: -1 },
+    { sessionId: 's1', workspaceId: 'ws-a', seq: 1, offsetBytes: '0' },
+    { sessionId: 's1', workspaceId: 'ws-a', seq: 1, limitBytes: '1024' },
+    { sessionId: 's1', workspaceId: 'ws-a', seq: 1, limitBytes: 512 },
+    { sessionId: 's1', workspaceId: 'ws-a', seq: 1, limitBytes: 50_000 },
+    { sessionId: 's1', workspaceId: 'ws-a', seq: 1, extra: 1 },
+    { sessionId: 's1', seq: 1 },
+  ]) {
+    assert.throws(() => sessionMessageFetchInput(bad), (error: unknown) => (error as { code?: string }).code === 'invalid_request');
+  }
 });
 
 test('sync afterSeq=0 treats anchor as exclusive persistent seq', async () => {

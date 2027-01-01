@@ -1031,8 +1031,191 @@ test('transcript applies one attachment budget across user and delivery sources'
   );
   const count = result.messages.reduce((total, item) => total + (item.attachments?.length ?? 0), 0);
   assert.equal(count, 12);
-  assert.equal(result.truncated, true);
+  assert.notEqual(result.truncated, true);
+  assert.ok(result.messages.some((item) => item.text === 'mixed sources'));
+  assert.ok(result.messages.some((item) => item.text === 'done'));
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 64 * 1024);
+});
+
+test('transcript keeps replies between 4,000 chars and 32 KiB inline verbatim without silent truncation', async () => {
+  const longText = '这是一段需要完整展示的正文。'.repeat(500); // 7,000 Chinese characters (~21 KiB UTF-8)
+  assert.ok(longText.length > 4_000);
+  assert.ok(Buffer.byteLength(longText, 'utf8') < 32 * 1024);
+  const records = [
+    { type: 'event' as const, event: { type: 'user/message', seq: 1, time: 1_000, data: {
+      id: 'u-long', role: 'user', source: { kind: 'user' }, surfaceOp: 'append',
+      content: [{ type: 'text', text: '详细说明' }],
+    } } },
+    { type: 'event' as const, event: { type: 'turn/start', seq: 2, time: 2_000, data: { turn: 1 } } },
+    { type: 'event' as const, event: { type: 'assistant/message', seq: 3, time: 3_000, surfaceOp: 'append', data: {
+      turn: 1, step: 1, message: { id: 'a-long', content: [{ type: 'text', text: longText }] },
+    } } },
+  ];
+  const { adapter } = setup({
+    controller: { async events() { return { cursor: 3, records, hasMore: false }; } },
+  });
+  const result = await adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal: new AbortController().signal });
+  const reply = result.messages.find((item) => item.id === 'a-long');
+  assert.equal(reply?.text, longText);
+  assert.equal(reply?.idPersistent, true);
+  assert.notEqual(result.truncated, true);
+});
+
+test('messages above 32 KiB return partialText preview and session.message.fetch reassembles exact UTF-8 text across tiny chunks', async () => {
+  const tailMarker = '\n\n最后一行：提交完成 🎉🎉';
+  const fullText = ('长正文段落内容，包含中英文 mixed text 与符号。\n').repeat(1_200) + '尾部表情🚀🚀' + tailMarker; // > 32 KiB
+  assert.ok(Buffer.byteLength(fullText, 'utf8') > 32 * 1024);
+  const records = [
+    { type: 'event' as const, event: { type: 'user/message', seq: 1, time: 1_000, surfaceOp: 'append', data: {
+      id: 'u-big', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '详细输出' }],
+    } } },
+    { type: 'event' as const, event: { type: 'turn/start', seq: 2, time: 2_000, data: { turn: 1 } } },
+    { type: 'event' as const, event: { type: 'assistant/message', seq: 3, time: 3_000, surfaceOp: 'append', data: {
+      turn: 1, step: 7, message: { id: 'a-big', content: [{ type: 'text', text: fullText }] },
+    } } },
+    { type: 'event' as const, event: { type: 'turn/end', seq: 4, time: 12_000, data: { turn: 1, reason: { kind: 'completed' } } } },
+  ];
+  let hostCalls = 0;
+  const { adapter } = setup({
+    controller: {
+      async events(request) {
+        hostCalls += 1;
+        // Mirror Host paginate inclusive throughSeq / exclusive beforeSeq semantics.
+        const end = Math.min((request.throughSeq ?? 4) + 1, request.beforeSeq ?? 5);
+        return { cursor: 4, records: records.filter((r) => r.event.seq < end), hasMore: false };
+      },
+    },
+  });
+  const signal = new AbortController().signal;
+  const transcript = await adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal });
+  const preview = transcript.messages.find((item) => item.id === 'a-big');
+  assert.ok(preview);
+  assert.equal(preview.partialText, true);
+  assert.equal(preview.fullTextBytes, Buffer.byteLength(fullText, 'utf8'));
+  assert.ok(Buffer.byteLength(preview.text, 'utf8') <= 12 * 1024);
+  assert.equal(preview.text.endsWith('…'), false);
+  assert.equal(preview.step, 7);
+  assert.notEqual(transcript.truncated, true);
+
+  const chunkSize = 1_024; // minimum limit to stress multi-byte UTF-8 boundaries
+  const parts: string[] = [];
+  let offset = 0;
+  let guard = 0;
+  let lastPage: Awaited<ReturnType<typeof adapter['message.fetch']>> | undefined;
+  while (true) {
+    guard += 1;
+    assert.ok(guard < 500, 'fetch loop must make bounded progress');
+    const page = await adapter['message.fetch']({ sessionId: 's1', workspaceId: 'ws-a', seq: 3, offsetBytes: offset, limitBytes: chunkSize }, { signal });
+    assert.equal(page.offsetBytes, offset);
+    assert.ok(page.nextOffsetBytes - page.offsetBytes <= chunkSize);
+    assert.equal(Buffer.byteLength(page.text, 'utf8'), page.nextOffsetBytes - page.offsetBytes);
+    assert.equal(page.done, page.nextOffsetBytes === page.fullBytes);
+    parts.push(page.text);
+    lastPage = page;
+    if (page.done) break;
+    assert.ok(page.nextOffsetBytes > offset, 'non-final slice must advance offset');
+    offset = page.nextOffsetBytes;
+  }
+  const assembled = parts.join('');
+  assert.equal(assembled, fullText, 'every code point reassembles byte-for-byte');
+  assert.equal(lastPage?.nextOffsetBytes, Buffer.byteLength(fullText, 'utf8'));
+
+  // Non-message seq, replacement copy, out-of-range offset and cross-workspace access fail closed.
+  await assert.rejects(
+    adapter['message.fetch']({ sessionId: 's1', workspaceId: 'ws-a', seq: 2, offsetBytes: 0, limitBytes: 4_096 }, { signal }),
+    (error: unknown) => asRecord(error).code === 'not_found',
+  );
+  await assert.rejects(
+    adapter['message.fetch']({ sessionId: 's1', workspaceId: 'ws-a', seq: 3, offsetBytes: 1, limitBytes: 1_024 }, { signal }),
+    (error: unknown) => asRecord(error).code === 'invalid_request',
+    'an offset inside a multibyte code point is rejected instead of failing Server validation',
+  );
+  await assert.rejects(
+    adapter['message.fetch']({ sessionId: 's1', workspaceId: 'ws-a', seq: 3, offsetBytes: 999_999_999, limitBytes: 4_096 }, { signal }),
+    (error: unknown) => asRecord(error).code === 'invalid_request',
+  );
+  const beforeUnauthorized = hostCalls;
+  await assert.rejects(
+    adapter['message.fetch']({ sessionId: 's1', workspaceId: 'ws-foreign', seq: 3, offsetBytes: 0, limitBytes: 4_096 }, { signal }),
+  );
+  assert.equal(hostCalls, beforeUnauthorized, 'unauthorized fetch never touches Host events');
+});
+
+test('turns lifecycle metadata carries end reasons and reaches delta even when messages delta is empty', async () => {
+  const records = [
+    { type: 'event' as const, event: { type: 'turn/start', seq: 1, time: 1_000, data: { turn: 1 } } },
+    { type: 'event' as const, event: { type: 'assistant/message', seq: 2, time: 2_000, data: { turn: 1, step: 1, message: { id: 'a1', content: [{ type: 'text', text: '答案一' }] } } } },
+    { type: 'event' as const, event: { type: 'turn/end', seq: 3, time: 4_500, data: { turn: 1, reason: { kind: 'completed' } } } },
+    { type: 'event' as const, event: { type: 'turn/start', seq: 10, time: 10_000, data: { turn: 2 } } },
+    { type: 'event' as const, event: { type: 'turn/end', seq: 11, time: 12_000, data: { turn: 2, reason: { kind: 'aborted' } } } },
+    { type: 'event' as const, event: { type: 'turn/start', seq: 20, time: 20_000, data: { turn: 3 } } },
+    { type: 'event' as const, event: { type: 'assistant/message', seq: 21, time: 21_000, data: { turn: 3, message: { id: 'a3', content: [{ type: 'text', text: '部分失败前输出' }] } } } },
+    { type: 'event' as const, event: { type: 'turn/end', seq: 22, time: 23_500, data: { turn: 3, reason: { kind: 'error', error: { code: 'TIMEOUT', message: 'Provider timeout sk-secret12345678' } } } } },
+    { type: 'event' as const, event: { type: 'turn/start', seq: 30, time: 30_000, data: { turn: 4 } } },
+    { type: 'event' as const, event: { type: 'turn/end', seq: 31, time: 31_000, data: { turn: 4, reason: { kind: 'max-tokens' } } } },
+    { type: 'event' as const, event: { type: 'turn/start', seq: 40, time: 40_000, data: { turn: 5 } } },
+  ];
+  const { adapter } = setup({
+    controller: {
+      async events(request) {
+        const end = Math.min((request.throughSeq ?? 40) + 1, request.beforeSeq ?? 41);
+        return { cursor: 40, records: records.filter((r) => r.event.seq < end), hasMore: false };
+      },
+    },
+  });
+  const signal = new AbortController().signal;
+  const transcript = await adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal });
+  assert.deepEqual(transcript.turns, [
+    { turn: 1, startSeq: 1, startTime: new Date(1_000).toISOString(), endSeq: 3, endTime: new Date(4_500).toISOString(), reason: 'completed', durationMs: 3_500 },
+    { turn: 2, startSeq: 10, startTime: new Date(10_000).toISOString(), endSeq: 11, endTime: new Date(12_000).toISOString(), reason: 'aborted', durationMs: 2_000 },
+    { turn: 3, startSeq: 20, startTime: new Date(20_000).toISOString(), endSeq: 22, endTime: new Date(23_500).toISOString(), reason: 'error', durationMs: 3_500, errorMessage: 'Provider timeout ***' },
+    { turn: 4, startSeq: 30, startTime: new Date(30_000).toISOString(), endSeq: 31, endTime: new Date(31_000).toISOString(), reason: 'max-tokens', durationMs: 1_000 },
+    { turn: 5, startSeq: 40, startTime: new Date(40_000).toISOString() },
+  ]);
+
+  // Delta after turn 1 (afterSeq=3) still carries turn 2's turn/end even though it had no messages.
+  const delta = await adapter.sync({ sessionId: 's1', workspaceId: 'ws-a', afterSeq: 3, limit: 10 }, { signal });
+  const turn2 = delta.turns?.find((t) => t.turn === 2);
+  assert.equal(turn2?.endSeq, 11);
+  assert.equal(turn2?.reason, 'aborted');
+  assert.equal(delta.projectionVersion, 3);
+});
+
+test('transcript only projects append-origin surface events and ignores replacement model copies', async () => {
+  const records = [
+    { type: 'event' as const, event: { type: 'user/message', seq: 1, time: 1_000, surfaceOp: 'append', data: {
+      id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '真实提问' }],
+    } } },
+    { type: 'event' as const, event: { type: 'turn/start', seq: 2, time: 2_000, data: { turn: 1 } } },
+    { type: 'event' as const, event: { type: 'assistant/message', seq: 3, time: 3_000, surfaceOp: 'append', data: {
+      turn: 1, message: { id: 'a1', content: [{ type: 'text', text: '真实回复一' }] },
+    } } },
+    { type: 'event' as const, event: { type: 'assistant/message', seq: 4, time: 4_000, surfaceOp: { op: 'replace', startSeq: 1, endSeq: 3 }, data: {
+      turn: 1, message: { id: 'compact-summary', content: [{ type: 'text', text: '模型压缩替换摘要不应显示' }] },
+    } } },
+    { type: 'event' as const, event: { type: 'tool/call', seq: 5, time: 5_000, data: { callId: 'c1', name: 'bash', arguments: '{}' } } },
+    { type: 'event' as const, event: { type: 'tool/result', seq: 6, time: 6_000, surfaceOp: 'append', data: {
+      message: { toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }], isError: false },
+    } } },
+    { type: 'event' as const, event: { type: 'tool/call', seq: 7, time: 7_000, data: { callId: 'c2', name: 'bash', arguments: '{}' } } },
+    { type: 'event' as const, event: { type: 'tool/result', seq: 8, time: 8_000, surfaceOp: { op: 'replace' }, data: {
+      message: { toolCallId: 'c2', content: [{ type: 'text', text: 'replaced' }], isError: false },
+    } } },
+    { type: 'event' as const, event: { type: 'user/message', seq: 9, time: 9_000, surfaceOp: { op: 'replace' }, data: {
+      id: 'u-replaced', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '替换 user 节点' }],
+    } } },
+    { type: 'event' as const, event: { type: 'assistant/message', seq: 10, time: 10_000, data: {
+      turn: 1, message: { id: 'a-legacy', content: [{ type: 'text', text: '兼容旧无标记回复' }] },
+    } } },
+    { type: 'event' as const, event: { type: 'turn/end', seq: 11, time: 11_000, data: { turn: 1, reason: { kind: 'completed' } } } },
+  ];
+  const { adapter } = setup({
+    controller: { async events() { return { cursor: 11, records, hasMore: false }; } },
+  });
+  const result = await adapter.transcript({ sessionId: 's1', workspaceId: 'ws-a' }, { signal: new AbortController().signal });
+  assert.deepEqual(result.messages.map((item) => item.text), ['真实提问', '真实回复一', '', '兼容旧无标记回复']);
+  assert.deepEqual(result.messages.map((item) => item.role), ['user', 'assistant', 'tool', 'assistant']);
+  assert.equal(result.messages.find((item) => item.role === 'tool')?.toolCallId, 'c1');
 });
 
 test('queue actions target one authorized pending Host occurrence without submitting another prompt', async () => {

@@ -1,29 +1,42 @@
-import type { MobileAttachment, MobileMessage } from '../types/mobile';
+import type { MobileAttachment, MobileMessage, MobileSpeechTarget, MobileTurnInfo } from '../types/mobile';
+import { combineTurnInfo } from './turn-info';
 
 /**
- * One DSH turn as the chat should render it: the user's prompt, the folded
- * process (tool steps and intermediate narration) and the visible reply.
+ * One DSH turn as the chat renders it: the user's prompt, one folded process
+ * group (tool calls and mid-turn steering) and every visible assistant reply
+ * in event order. Replies never split the process group apart.
  */
 export type TurnProcessGroup = {
-  /** Stable identity from the first member's persistent event sequence. */
+  /** Stable identity derived from the owning turn's group key. */
   key: string;
   steps: MobileMessage[];
 };
-
-export type TurnPart =
-  | { kind: 'process'; key: string; process: TurnProcessGroup }
-  | { kind: 'response'; key: string; message: MobileMessage };
 
 export type TurnGroup = {
   key: string;
   turn?: number;
   user?: MobileMessage;
-  /** Tool calls and assistant narration, in event order. */
+  /** Process steps folded behind the turn-level disclosure (tool steps and steering). */
   steps: MobileMessage[];
-  /** Ordered process groups and visible replies; the final reply renders separately. */
-  parts: TurnPart[];
-  /** Last assistant message with visible content; kept outside the fold. */
+  /** The turn's single folded process group; absent when there are no process steps. */
+  process?: TurnProcessGroup;
+  /** Every visible assistant text reply in order; rendered continuously outside the fold. */
+  replies: MobileMessage[];
+  /**
+   * Last visible assistant reply when no tool result follows it: the closing
+   * reply that anchors feedback and completion-triggered playback.
+   */
+  closing?: MobileMessage;
+  /** Alias of closing for callers migrating from per-message final cards. */
   final?: MobileMessage;
+  /** turn/end reason.kind from turn lifecycle metadata when the turn is closed. */
+  endReason?: string;
+  /** Persistent seq of this turn's turn/end event when known. */
+  turnEndSeq?: number;
+  /** Display-safe failure summary from turn/end reason.error. */
+  endErrorMessage?: string;
+  /** Exact turn/start-to-turn/end elapsed milliseconds when known. */
+  durationMs?: number;
   /** Every attachment declared inside the turn, de-duplicated. */
   attachments: MobileAttachment[];
   startedAt: number;
@@ -32,6 +45,8 @@ export type TurnGroup = {
 
 type Draft = {
   key: string;
+  /** Index into the input array where this contiguous run starts. */
+  startIndex: number;
   turn?: number;
   user?: MobileMessage;
   entries: MobileMessage[];
@@ -62,23 +77,98 @@ export function shouldShowTimeDivider(
 }
 
 /**
- * Groups a transcript into turns.
+ * Groups a transcript into DSH turns.
  *
- * DSH emits one `assistant/message` per text block inside a turn, so grouping by
- * message would split a single answer into several cards. Turns start at a
- * user message; a page that begins mid-turn still yields a usable anonymous
- * group. Messages must already be sorted by `seq`.
+ * DSH emits one `assistant/message` per model step inside a turn, and the
+ * user prompt is logged just before its `turn/start`. We therefore bind each
+ * prompt to the following tagged assistant turn and group every tagged
+ * assistant/tool entry under one stable `turn-<n>` key. A user message that
+ * arrives after a turn has already started and is still followed by that
+ * same turn's events is steering input for that turn, not a new card.
+ * Messages must already be sorted by `seq`.
  */
-export function groupTurns(messages: readonly MobileMessage[]): TurnGroup[] {
+export function groupTurns(
+  messages: readonly MobileMessage[],
+  turnInfos?: readonly MobileTurnInfo[],
+): TurnGroup[] {
+  const byTurn = new Map<number, MobileTurnInfo>();
+  for (const info of turnInfos ?? []) {
+    if (!Number.isSafeInteger(info.turn) || info.turn <= 0) continue;
+    const prev = byTurn.get(info.turn);
+    byTurn.set(info.turn, prev ? combineTurnInfo(prev, info) : info);
+  }
+  return buildDrafts(messages).map((draft) => finalize(draft, byTurn));
+}
+
+/**
+ * Keeps the newest window of COMPLETE groups (at least `minMessages` items).
+ * Unlike a raw `.slice(-N)`, this never cuts a turn between its prompt and its
+ * closing reply; callers can page older groups through their history cursor.
+ */
+export function recentTurnMessages(messages: readonly MobileMessage[], minMessages = 30): MobileMessage[] {
+  const limit = Math.max(1, Math.floor(minMessages));
+  if (messages.length <= limit) return [...messages];
+  const drafts = buildDrafts(messages);
+  if (drafts.length === 0) return [];
+  const anchorSeq = messages[messages.length - limit]?.seq;
+  // Pick the draft containing the message at (length - limit).
+  let selected = drafts.length - 1;
+  for (let i = drafts.length - 1; i >= 0; i -= 1) {
+    const currentStart = messages[drafts[i]?.startIndex ?? 0]?.seq;
+    if (currentStart !== undefined && anchorSeq !== undefined && currentStart <= anchorSeq) {
+      selected = i;
+      break;
+    }
+  }
+  const start = drafts[selected]?.startIndex ?? Math.max(0, messages.length - limit);
+  return messages.slice(start);
+}
+
+function buildDrafts(messages: readonly MobileMessage[]): Draft[] {
+  // Nearest upcoming assistant/tool turn ordinal for each index.
+  const upcomingTurn: (number | undefined)[] = new Array<number | undefined>(messages.length).fill(undefined);
+  let nextTurn: number | undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (!message) continue;
+    upcomingTurn[i] = nextTurn;
+    const own = turnOf(message);
+    if (own !== undefined && message.role !== 'user') nextTurn = own;
+  }
+
   const drafts: Draft[] = [];
+  const usedKeys = new Set<string>();
+  const claimKey = (base: string, seq: number): string => {
+    if (!usedKeys.has(base)) {
+      usedKeys.add(base);
+      return base;
+    }
+    const fallback = `${base}:${seq}`;
+    usedKeys.add(fallback);
+    return fallback;
+  };
   let current: Draft | undefined;
 
-  for (const message of messages) {
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    if (!message) continue;
     const turn = turnOf(message);
     if (message.role === 'user') {
+      const followingTurn = upcomingTurn[i];
+      const steering = current !== undefined
+        && current.turn !== undefined
+        && followingTurn === current.turn
+        && current.entries.length > 0;
+      if (steering && current) {
+        current.entries.push(message);
+        continue;
+      }
+      const groupTurn = turn ?? followingTurn;
+      const baseKey = groupTurn !== undefined ? `turn-${groupTurn}` : `user-${message.seq}`;
       current = {
-        key: turn !== undefined ? `turn-${turn}` : `user-${message.seq}`,
-        ...(turn !== undefined ? { turn } : {}),
+        key: claimKey(baseKey, message.seq),
+        startIndex: i,
+        ...(groupTurn !== undefined ? { turn: groupTurn } : {}),
         user: message,
         entries: [],
       };
@@ -88,17 +178,52 @@ export function groupTurns(messages: readonly MobileMessage[]): TurnGroup[] {
     if (message.role !== 'assistant' && message.role !== 'tool') continue;
     if (!current) {
       current = {
-        key: turn !== undefined ? `turn-${turn}` : `seq-${message.seq}`,
+        key: claimKey(turn !== undefined ? `turn-${turn}` : `seq-${message.seq}`, message.seq),
+        startIndex: i,
         ...(turn !== undefined ? { turn } : {}),
-        entries: [],
+        entries: [message],
       };
       drafts.push(current);
+      continue;
+    }
+    if (turn !== undefined) {
+      if (current.turn === turn) {
+        current.entries.push(message);
+        continue;
+      }
+      if (current.turn === undefined) {
+        // A prompt-only group adopts its first tagged assistant turn.
+        if (current.user !== undefined && current.entries.length === 0) {
+          current.turn = turn;
+          current.entries.push(message);
+          continue;
+        }
+        // Untagged entries at a page boundary precede this turn's `turn/start`
+        // and belong to the preceding (partially loaded) turn.
+        if (current.user === undefined && current.entries.length > 0) {
+          current = {
+            key: claimKey(`turn-${turn}`, message.seq),
+            startIndex: i,
+            turn,
+            entries: [message],
+          };
+          drafts.push(current);
+          continue;
+        }
+      }
+      current = {
+        key: claimKey(`turn-${turn}`, message.seq),
+        startIndex: i,
+        turn,
+        entries: [message],
+      };
+      drafts.push(current);
+      continue;
     }
     current.entries.push(message);
-    if (current.turn === undefined && turn !== undefined) current.turn = turn;
   }
 
-  return drafts.map(finalize);
+  return drafts;
 }
 
 function turnOf(message: MobileMessage): number | undefined {
@@ -107,25 +232,29 @@ function turnOf(message: MobileMessage): number | undefined {
     : undefined;
 }
 
-function finalize(draft: Draft): TurnGroup {
+function finalize(draft: Draft, turnInfos?: ReadonlyMap<number, MobileTurnInfo>): TurnGroup {
   const entries = draft.entries;
-  const lastVisible = [...entries].reverse().find(
-    (message) => message.role === 'tool'
-      || message.text.trim().length > 0
-      || (message.attachments?.length ?? 0) > 0,
+  // Visible assistant text replies match DSH's foldedReplies='all' behavior:
+  // intermediate prose stays outside the fold in its original order. Only
+  // tool calls and mid-turn steering inputs sit inside the process fold.
+  const replies = entries.filter(
+    (message) => message.role === 'assistant' && message.delivery !== true && message.text.trim().length > 0,
   );
-  // Only a trailing visible assistant message is the final reply. If a tool
-  // result follows it, this is an in-flight intermediate response and must
-  // still split the two process groups instead of being moved to the end.
-  const final = lastVisible?.role === 'assistant' ? lastVisible : undefined;
+  const lastReply = replies.at(-1);
+  const hasToolAfterLastReply = lastReply !== undefined
+    && entries.some((message) => message.role === 'tool' && message.seq > lastReply.seq);
+  // Only a trailing assistant reply (not followed by another tool execution)
+  // is the turn's closing answer. Delivery-only pseudo messages never count.
+  const closing = lastReply !== undefined && !hasToolAfterLastReply ? lastReply : undefined;
   const steps = entries.filter(
-    (message) => message !== final && (message.role === 'tool' || message.text.trim().length > 0),
+    (message) => message.role === 'tool' || (message.role === 'user' && message.text.trim().length > 0),
   );
-  const parts = turnParts(entries, final);
+  const process = steps.length > 0 ? { key: `${draft.key}:process`, steps } : undefined;
 
   const attachments: MobileAttachment[] = [];
   const seen = new Set<string>();
-  for (const message of entries) {
+  for (const message of [draft.user, ...entries]) {
+    if (!message) continue;
     for (const attachment of message.attachments ?? []) {
       if (seen.has(attachment.attachmentId)) continue;
       seen.add(attachment.attachmentId);
@@ -140,51 +269,49 @@ function finalize(draft: Draft): TurnGroup {
   const startedAt = times.length > 0 ? Math.min(...times) : 0;
   const endedAt = times.length > 0 ? Math.max(...times) : 0;
 
+  const info = draft.turn !== undefined ? turnInfos?.get(draft.turn) : undefined;
+  // Only apply turn lifecycle facts when the info is closed for end fields, or
+  // start/duration facts that belong to this turn's ordinal.
+  const closedInfo = info && info.endSeq !== undefined ? info : undefined;
   return {
     key: draft.key,
     ...(draft.turn !== undefined ? { turn: draft.turn } : {}),
     ...(draft.user ? { user: draft.user } : {}),
     steps,
-    parts,
-    ...(final ? { final } : {}),
+    ...(process ? { process } : {}),
+    replies,
+    ...(closing ? { closing, final: closing } : {}),
+    ...(closedInfo?.reason ? { endReason: closedInfo.reason } : {}),
+    ...(closedInfo?.endSeq !== undefined ? { turnEndSeq: closedInfo.endSeq } : {}),
+    ...(closedInfo?.errorMessage ? { endErrorMessage: closedInfo.errorMessage } : {}),
+    ...(info?.durationMs !== undefined ? { durationMs: info.durationMs } : {}),
     attachments,
     startedAt,
     endedAt,
   };
 }
 
-/**
- * Approximates DSH's visible process groups without projecting hidden Host nodes.
- * A visible assistant reply closes the preceding group; tool names and step
- * ordinals never decide grouping by themselves.
- */
-function turnParts(entries: readonly MobileMessage[], final: MobileMessage | undefined): TurnPart[] {
-  const parts: TurnPart[] = [];
-  let members: MobileMessage[] = [];
+/** Complete visible Markdown of a turn (every reply paragraph, separated by a blank line). */
+export function turnReplyMarkdown(group: Pick<TurnGroup, 'replies'>): string {
+  return group.replies
+    .map((message) => message.text.trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
 
-  const flush = () => {
-    const first = members[0];
-    if (!first) return;
-    const process: TurnProcessGroup = { key: `process-${first.seq}`, steps: members };
-    parts.push({ kind: 'process', key: process.key, process });
-    members = [];
-  };
-
-  for (const message of entries) {
-    if (message === final) continue;
-    const visible = message.role === 'tool'
-      || message.text.trim().length > 0
-      || (message.attachments?.length ?? 0) > 0;
-    if (!visible) continue;
-    if (message.role === 'assistant') {
-      flush();
-      parts.push({ kind: 'response', key: `response-${message.seq}`, message });
-      continue;
-    }
-    members.push(message);
+/** Ordered persistent assistant message targets used by Host-native multi-segment playback. */
+export function turnSpeechTargets(
+  group: Pick<TurnGroup, 'replies'>,
+  scope: Omit<MobileSpeechTarget, 'messageId'>,
+): MobileSpeechTarget[] {
+  const targets: MobileSpeechTarget[] = [];
+  const seen = new Set<string>();
+  for (const message of group.replies) {
+    if (message.idPersistent !== true || !message.id || seen.has(message.id)) continue;
+    seen.add(message.id);
+    targets.push({ ...scope, messageId: message.id });
   }
-  flush();
-  return parts;
+  return targets;
 }
 
 /** Human label shared by both runtime shells; it does not affect group boundaries. */
@@ -200,15 +327,15 @@ export function toolStepLabel(toolName?: string): string {
 }
 
 export function processGroupTitle(group: Pick<TurnProcessGroup, 'steps'>): string {
-  const labels = [...new Set(group.steps.map((step) => toolStepLabel(step.toolName)))];
+  const labels = [...new Set(group.steps.map((step) => step.role === 'tool' ? toolStepLabel(step.toolName) : '过程'))];
   return labels.length === 1 && labels[0] ? labels[0] : '执行过程';
 }
 
-/** Only the latest running group opens by default; an explicit choice always wins. */
+/** Process disclosure defaults open while a turn is running; an explicit choice always wins. */
 export function processGroupOpen(
   manual: boolean | undefined,
   running: boolean,
-  latest: boolean,
+  latest = true,
 ): boolean {
   return manual ?? (running && latest);
 }

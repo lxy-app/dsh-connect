@@ -1276,3 +1276,363 @@ async fn seed_fixtures(database: &PgDatabase) {
     .await
     .expect("seed device");
 }
+
+#[tokio::test]
+async fn message_content_relays_over_pg_grants_and_fails_closed_on_revocation() {
+    use tokio::sync::{mpsc, oneshot};
+
+    let Some(base) = configured_postgres() else {
+        return;
+    };
+    let test = TestDatabase::create(&base).await;
+    let database = test.connect().await;
+    database.migrate().await.expect("migrate");
+    seed_fixtures(&database).await;
+    let hub = ConnectorHub::new();
+    let events = RevocationRegistry::new();
+    let mobile_store = PgMobileAuthStore::new(database.clone());
+    let auth = MobileAuthService::new(Arc::new(mobile_store.clone()));
+    let devices = Arc::new(PgDeviceStore::new(database.clone()));
+    let access = Arc::new(PgPromptAuthorizer::new(database.clone()));
+    let idempotency = Arc::new(PgIdempotencyStore::new(database.clone()));
+    let transports: Arc<dyn CommandTransportProvider> = Arc::new(hub.clone());
+    let prompts = PromptService::new(
+        DurableCommandService::with_provider(idempotency.clone(), transports.clone()),
+        access.clone(),
+    );
+    let revoker =
+        PgMobileSessionRevoker::new(mobile_store, prompts.revocation_gate(), events.clone());
+    let attachments = AttachmentService::new(
+        Arc::new(PgAttachmentStore::new(database.clone())),
+        access.clone(),
+        access.clone(),
+        devices.clone(),
+        transports,
+        EventHub::new(),
+        PathBuf::from("/unused-message-content-attachments"),
+        "off",
+    );
+    let sessions = MobileSessionService::new(
+        hub.clone(),
+        devices.clone(),
+        access,
+        prompts.clone(),
+        attachments,
+        idempotency,
+    );
+    let app = connector_router(devices, hub.clone())
+        .merge(mobile_router_with_revoker(
+            auth.clone(),
+            prompts.clone(),
+            Arc::new(revoker),
+        ))
+        .merge(sessions.router(auth));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("server");
+    });
+    let mut connector_request = format!("ws://{address}/v1/connector/ws")
+        .into_client_request()
+        .expect("request");
+    connector_request.headers_mut().insert(
+        "Authorization",
+        "Bearer dct-http".parse().expect("authorization"),
+    );
+    let (mut connector, _) = connect_async(connector_request).await.expect("connector");
+
+    // Bridge WS commands to the test body over channels so each HTTP call can
+    // inspect/mutate PG before choosing the Connector response.
+    let (tx, mut rx) = mpsc::unbounded_channel::<(Value, oneshot::Sender<Value>)>();
+    let ws_task = tokio::spawn(async move {
+        while let Some(frame) = connector.next().await {
+            let frame = frame.expect("ws frame");
+            let Message::Text(text) = frame else { continue };
+            let command: Value = serde_json::from_str(text.as_str()).expect("command json");
+            let request_id = command["requestId"].clone();
+            let (reply_tx, reply_rx) = oneshot::channel::<Value>();
+            if tx.send((command, reply_tx)).is_err() {
+                break;
+            }
+            let Ok(reply) = reply_rx.await else { break };
+            // Replies from tests are full inner payloads unless wrapped with "__error".
+            let envelope = if let Some(err) = reply.get("__error") {
+                json!({"v": 1, "type": "error", "requestId": request_id, "error": err})
+            } else {
+                json!({"v": 1, "type": "result", "requestId": request_id, "result": reply})
+            };
+            if connector
+                .send(Message::Text(envelope.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let http = reqwest::Client::new();
+    let base_url = format!("http://{address}");
+    let login = http
+        .post(format!("{base_url}/v1/mobile/auth/login"))
+        .json(&json!({
+            "email": "mobile@example.test",
+            "password": "correct-password",
+            "deviceName": "Content Phone",
+            "platform": "ios",
+            "appVersion": "1.0.0"
+        }))
+        .send()
+        .await
+        .expect("login response");
+    assert_eq!(login.status(), 200);
+    let login: Value = login.json().await.expect("login json");
+    let token = login["accessToken"]
+        .as_str()
+        .expect("access token")
+        .to_owned();
+
+    let url = |query: &str| {
+        format!(
+            "{base_url}/v1/mobile/sessions/ses-1/message-content?deviceId=dev-http&workspaceId=ws-1&{query}"
+        )
+    };
+    let ok_slice = json!({
+        "sessionId": "ses-1", "seq": 42, "offsetBytes": 0, "nextOffsetBytes": 9,
+        "fullBytes": 9, "done": true, "text": "中文abc",
+    });
+
+    // 1. Valid first slice with default offset/limit forwarded as exact params.
+    let pending = tokio::spawn({
+        let http = http.clone();
+        let token = token.clone();
+        let target = url("seq=42");
+        async move {
+            http.get(target)
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("send")
+        }
+    });
+    let (command, reply) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("command timeout")
+        .expect("command channel");
+    assert_eq!(command["method"], "session.message.fetch");
+    assert_eq!(
+        command["params"],
+        json!({
+            "sessionId": "ses-1", "workspaceId": "ws-1", "seq": 42,
+            "offsetBytes": 0, "limitBytes": 32_768,
+        })
+    );
+    assert!(command["params"].get("deviceId").is_none());
+    reply.send(ok_slice.clone()).expect("reply slice");
+    let response = pending.await.expect("http task");
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.expect("slice json"),
+        ok_slice
+    );
+
+    // 2. Sequential multi-chunk offsets round-trip.
+    let pending = tokio::spawn({
+        let http = http.clone();
+        let token = token.clone();
+        let target = url("seq=42&offsetBytes=9&limitBytes=1024");
+        async move {
+            http.get(target)
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("send")
+        }
+    });
+    let (command, reply) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("command timeout")
+        .expect("command channel");
+    assert_eq!(command["params"]["offsetBytes"], json!(9));
+    assert_eq!(command["params"]["limitBytes"], json!(1024));
+    reply
+        .send(json!({
+            "sessionId": "ses-1", "seq": 42, "offsetBytes": 9, "nextOffsetBytes": 13,
+            "fullBytes": 13, "done": true, "text": "defg",
+        }))
+        .expect("reply");
+    assert_eq!(pending.await.expect("http task").status(), 200);
+
+    // 3. Invalid query / unauthenticated requests never emit a WS command.
+    for query in [
+        "seq=42&unknown=1",
+        "seq=-1",
+        "seq=1.5",
+        "limitBytes=100&seq=42",
+        "seq=9007199254740992",
+    ] {
+        let response = http
+            .get(url(query))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .expect("invalid request");
+        assert_eq!(response.status(), 400, "{query}");
+    }
+    assert_eq!(
+        http.get(url("seq=42"))
+            .send()
+            .await
+            .expect("no auth")
+            .status(),
+        401
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "rejected requests must not reach Connector"
+    );
+
+    // 4. Revocation DURING the RPC must block the response body after RPC completes.
+    let pending = tokio::spawn({
+        let http = http.clone();
+        let token = token.clone();
+        let target = url("seq=44");
+        async move {
+            http.get(target)
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("send")
+        }
+    });
+    let (command, reply) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("command timeout")
+        .expect("command channel");
+    assert_eq!(command["method"], "session.message.fetch");
+    sqlx::query(
+        "UPDATE devices SET scopes = '[\"prompt\",\"cancel\"]'::jsonb WHERE id = 'dev-http'",
+    )
+    .execute(database.pool())
+    .await
+    .expect("revoke read scope");
+    reply
+        .send(json!({
+            "sessionId": "ses-1", "seq": 44, "offsetBytes": 0, "nextOffsetBytes": 12,
+            "fullBytes": 12, "done": true, "text": "SECRET-BODY!",
+        }))
+        .expect("reply during revocation");
+    let response = pending.await.expect("http task");
+    assert_eq!(response.status(), 403);
+    let body = response.text().await.expect("body");
+    assert!(
+        !body.contains("SECRET-BODY"),
+        "revoked response must not leak text: {body}"
+    );
+
+    // Still revoked: pre-RPC check rejects without touching Connector WS.
+    assert_eq!(
+        http.get(url("seq=44"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .expect("after revocation")
+            .status(),
+        403
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "revoked request must not reach Connector"
+    );
+
+    // Restore read grant for error-mapping checks.
+    sqlx::query(
+        "UPDATE devices SET scopes = '[\"read\",\"prompt\",\"cancel\"]'::jsonb WHERE id = 'dev-http'",
+    )
+    .execute(database.pool())
+    .await
+    .expect("restore read scope");
+
+    // 5. Inconsistent Connector slices fail closed with 500.
+    let pending = tokio::spawn({
+        let http = http.clone();
+        let token = token.clone();
+        let target = url("seq=45");
+        async move {
+            http.get(target)
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("send")
+        }
+    });
+    let (_, reply) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("command timeout")
+        .expect("command");
+    reply
+        .send(json!({
+            "sessionId": "ses-1", "seq": 45, "offsetBytes": 0, "nextOffsetBytes": 3,
+            "fullBytes": 20, "done": false, "text": "ab",
+        }))
+        .expect("bad slice");
+    assert_eq!(pending.await.expect("http task").status(), 500);
+
+    // 6. Legacy Connector method_not_found -> 502 method_not_supported; scope error -> 403.
+    let pending = tokio::spawn({
+        let http = http.clone();
+        let token = token.clone();
+        let target = url("seq=46");
+        async move {
+            http.get(target)
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("send")
+        }
+    });
+    let (_, reply) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("command timeout")
+        .expect("command");
+    reply.send(json!({
+        "__error": {"code": "method_not_found", "message": "Unsupported method", "retryable": false}
+    })).expect("error frame");
+    let response = pending.await.expect("http task");
+    assert_eq!(response.status(), 502);
+    assert_eq!(
+        response.json::<Value>().await.expect("error json")["error"]["code"],
+        json!("method_not_supported")
+    );
+
+    let pending = tokio::spawn({
+        let http = http.clone();
+        let token = token.clone();
+        let target = url("seq=47");
+        async move {
+            http.get(target)
+                .bearer_auth(token)
+                .send()
+                .await
+                .expect("send")
+        }
+    });
+    let (_, reply) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("command timeout")
+        .expect("command");
+    reply.send(json!({
+        "__error": {"code": "workspace_mismatch", "message": "Session not in workspace", "retryable": false}
+    })).expect("error frame");
+    let response = pending.await.expect("http task");
+    assert_eq!(response.status(), 403);
+
+    ws_task.abort();
+    server.abort();
+    test.cleanup().await;
+}

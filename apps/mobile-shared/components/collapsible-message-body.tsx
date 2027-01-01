@@ -34,7 +34,7 @@ export function CollapsibleMessageBody({ children, afterBody, streaming, textLen
       </View>
       {collapsed ? (
         <Text style={[styles.continuation, { color: colors.textSecondary }]}>
-          … 后续内容已收起，展开继续阅读
+          … 已收起部分内容，点击展开全部
         </Text>
       ) : null}
       {afterBody}

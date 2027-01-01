@@ -2013,6 +2013,45 @@ paths:
         "503": {$ref: "#/components/responses/DeviceOffline"}
         "504": {$ref: "#/components/responses/CommandTimeout"}
         "500": {$ref: "#/components/responses/InternalError"}
+  /v1/mobile/sessions/{sessionId}/message-content:
+    get:
+      tags: [mobileAccess]
+      operationId: getMobileMessageContent
+      summary: Read one UTF-8-aligned byte slice of a message's complete text
+      description: |
+        Requires an effective user-policy `read` scope for the device and workspace, rechecked before and after the RPC. Relays the read-only, non-durable `session.message.fetch` command to that desktop's Connector; Connector re-checks its desktop `read` grant and real session-to-workspace ownership, reads the message from DSH Session Log via Host API, and slices its UTF-8 text at code-point boundaries. Used to hydrate messages whose transcript projection carried `partialText: true` (inline preview for pages above the per-message inline threshold) so full replies are never silently truncated. Clients start at `offsetBytes=0` and continue with `nextOffsetBytes` until `done=true`, then replace the message's `text` by `(sessionId, seq)`.
+      security:
+        - mobileBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/SessionId"}
+        - {$ref: "#/components/parameters/DeviceIdQuery"}
+        - {$ref: "#/components/parameters/WorkspaceIdQuery"}
+        - name: seq
+          in: query
+          required: true
+          description: Persistent Session Log seq of the user or assistant message event (never an assistant.stream coordinate).
+          schema: {type: integer, minimum: 0, maximum: 9007199254740991}
+        - name: offsetBytes
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, maximum: 9007199254740991, default: 0}
+        - name: limitBytes
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1024, maximum: 49152, default: 32768}
+      responses:
+        "200":
+          description: UTF-8-safe slice of the complete message text.
+          content:
+            application/json:
+              schema: {$ref: schemas/v1/mobile.schema.json#/$defs/MobileMessageContentResponse}
+        "400": {$ref: "#/components/responses/InvalidRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/DeviceOffline"}
+        "504": {$ref: "#/components/responses/CommandTimeout"}
+        "500": {$ref: "#/components/responses/InternalError"}
   /v1/mobile/sessions/{sessionId}/feedback:
     get:
       tags: [mobileAccess]

@@ -11,6 +11,7 @@ import {
   getMobileSessionSync,
   getSessionPreset,
   getMobileTranscript,
+  getMobileMessageContent,
   getMobileMessageFeedback,
   getMobileOwnedDevices,
   putMobileMessageFeedback,
@@ -29,6 +30,60 @@ import {
   nextMobileSpeechPlayback,
   stopMobileSpeechPlayback,
 } from './mobile-api';
+
+test('getMobileMessageContent requests UTF-8 slices and validates byte spans', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const urls: string[] = [];
+  let nextPayload: unknown = {
+    sessionId: 's1', seq: 42, offsetBytes: 0, nextOffsetBytes: 6, fullBytes: 12, done: false, text: '中文',
+  };
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return new Response(JSON.stringify(nextPayload), { status: 200 });
+  };
+  const page = await getMobileMessageContent('https://connect.example.com', 'token', 's1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1', seq: 42, offsetBytes: 0, limitBytes: 32768,
+  });
+  assert.deepEqual(page, {
+    sessionId: 's1', seq: 42, offsetBytes: 0, nextOffsetBytes: 6, fullBytes: 12, done: false, text: '中文',
+  });
+  assert.match(urls[0] ?? '', /\/message-content\?/);
+  assert.match(urls[0] ?? '', /seq=42/);
+  assert.match(urls[0] ?? '', /limitBytes=32768/);
+
+  nextPayload = { ...page as Record<string, unknown>, nextOffsetBytes: -1 };
+  await assert.rejects(getMobileMessageContent('https://connect.example.com', 'token', 's1', {
+    deviceId: 'dev-1', workspaceId: 'ws-1', seq: 42,
+  }), MobileApiError);
+});
+
+test('transcript and sync preserve turn lifecycle metadata and partialText preview fields', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (input) => {
+    const isSync = String(input).includes('/sync');
+    const base = {
+      sessionId: 's1', deviceId: 'dev-1', workspaceId: 'ws-1', active: false, hasMore: false,
+      messages: [{
+        id: 'm1', seq: 2, role: 'assistant', text: '预览', turn: 1, step: 3,
+        partialText: true, fullTextBytes: 40000, occurredAt: '2026-01-01T00:00:01Z',
+      }],
+      turns: [{ turn: 1, startSeq: 1, endSeq: 5, reason: 'max-tokens', durationMs: 4500 }],
+    };
+    return new Response(JSON.stringify(isSync
+      ? { ...base, mode: 'snapshot', throughSeq: 5, projectionVersion: 3 }
+      : base), { status: 200 });
+  };
+  const transcript = await getMobileTranscript('https://connect.example.com', 'token', 's1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
+  assert.equal(transcript.messages[0]?.partialText, true);
+  assert.equal(transcript.messages[0]?.fullTextBytes, 40000);
+  assert.equal(transcript.messages[0]?.step, 3);
+  assert.equal(transcript.turns?.[0]?.reason, 'max-tokens');
+  const sync = await getMobileSessionSync('https://connect.example.com', 'token', 's1', { deviceId: 'dev-1', workspaceId: 'ws-1' });
+  assert.equal(sync.turns?.[0]?.endSeq, 5);
+  assert.equal(sync.messages[0]?.step, 3);
+});
 
 test('native speech ASR API streams bounded base64 chunks and preserves paid request ids', async (t) => {
   const originalFetch = globalThis.fetch;

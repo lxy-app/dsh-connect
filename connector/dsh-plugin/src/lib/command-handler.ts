@@ -24,7 +24,8 @@ import type {
   SessionUnfollowParams,
 } from './host-session-adapter.js';
 import type { InteractionBridge, InteractionRespondParams } from './interaction-bridge.js';
-import { sessionSyncInput } from './input-validation.js';
+import { sessionMessageFetchInput, sessionSyncInput } from './input-validation.js';
+import type { SessionMessageFetchInput } from './input-validation.js';
 import { protocolError, RequestCache } from './request-cache.js';
 import type { NativeSpeechBridge } from './native-speech.js';
 import { NATIVE_SPEECH_METHODS } from './native-speech.js';
@@ -35,6 +36,7 @@ const METHODS = new Set([
   'session.page',
   'session.transcript',
   'session.sync',
+  'session.message.fetch',
   'session.prompt',
   'session.model.catalog',
   'session.model.select',
@@ -53,7 +55,7 @@ const METHODS = new Set([
   ...NATIVE_SPEECH_METHODS,
 ]);
 
-type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'sync' | 'prompt' | 'generated-expert.prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
+type SessionMethod = 'list' | 'create' | 'page' | 'transcript' | 'sync' | 'message.fetch' | 'prompt' | 'generated-expert.prompt' | 'model.catalog' | 'model.select' | 'preset.get' | 'follow' | 'unfollow' | 'queue.list' | 'queue.update' | 'feedback.list' | 'feedback.put' | 'feedback.delete' | 'cancel' | 'attachment.fetch';
 type CommandMethod = SessionMethod | 'interaction.respond';
 
 export interface CommandContext {
@@ -71,6 +73,7 @@ export interface CommandHost {
   page?(params: SessionPageParams, context: CommandContext): ReturnType<HostMethod>;
   transcript?(params: SessionTranscriptParams, context: CommandContext): ReturnType<HostMethod>;
   sync?(params: SessionSyncParams, context: CommandContext): ReturnType<HostMethod>;
+  'message.fetch'?(params: SessionMessageFetchInput, context: CommandContext): ReturnType<HostMethod>;
   prompt?(params: SessionPromptParams, context: CommandContext): ReturnType<HostMethod>;
   'model.catalog'?(params: SessionModelCatalogParams, context: CommandContext): ReturnType<HostMethod>;
   'model.select'?(params: SessionModelSelectParams, context: CommandContext): ReturnType<HostMethod>;
@@ -232,6 +235,9 @@ export class CommandHandler {
         case 'sync':
           return await this.#requireMethod('sync', command.method)
             .call(this.#host, sessionSyncInput(params), context);
+        case 'message.fetch':
+          return await this.#requireMethod('message.fetch', command.method)
+            .call(this.#host, sessionMessageFetchInput(params), context);
         case 'prompt':
           return await this.#requireMethod('prompt', command.method).call(this.#host, params as SessionPromptParams, context);
         case 'generated-expert.prompt':
