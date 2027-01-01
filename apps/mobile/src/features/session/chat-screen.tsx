@@ -1980,8 +1980,11 @@ function ChatScreenContent() {
         }}
       />
       <SessionDrawer
+        key={`${session?.serverUrl ?? ''}:${session?.user?.id ?? ''}:${cacheGeneration}`}
         visible={drawerOpen}
         currentSessionId={sessionId}
+        currentDeviceId={deviceId}
+        currentWorkspaceId={workspaceId}
         onClose={() => setDrawerOpen(false)}
         onCreateSession={openNewSession}
         onOpenSession={openDrawerSession}
