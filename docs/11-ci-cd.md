@@ -156,8 +156,8 @@ CLI（`dsh-connect`，crate `dsh-connect-cli`）的分发由本地可复现打�
 
 - 本地打包：`make package-cli`（默认构建 `rustc -vV` 报告的 host target）或别名 `make package-cli-host`，底层调用 `scripts/ci/package-cli.sh`。
 - 发布工作流：`.github/workflows/release-cli.yml`（`Release CLI`）。
-- 版本来源：`dsh-connect-cli` 使用 `version.workspace = true`，Cargo package 版本取自 `server-rs/Cargo.toml` 的 `[workspace.package] version`（当前 `0.4.1`，整个 Rust workspace 共享该版本号）。发布或 dry-run 输入的版本必须与 Cargo package 版本完全一致，否则 `verify` job 和打包脚本都会直接失败。
-- 标签格式：`cli-v<SemVer>`（如 `cli-v0.4.1`、`cli-v0.4.1-rc.1`）。触发过滤为 `cli-v*`，复用的 `scripts/ci/release-version.sh cli` 强制校验严格 SemVer（`MAJOR.MINOR.PATCH`，可带无数字前导零的 prerelease 后缀）并输出 `version`、`stable`、`tag`。
+- 版本来源：`dsh-connect-cli` 使用 `version.workspace = true`，Cargo package 版本取自 `server-rs/Cargo.toml` 的 `[workspace.package] version`（当前 `0.4.2-dev.1`，整个 Rust workspace 共享该版本号）。发布或 dry-run 输入的版本必须与 Cargo package 版本完全一致，否则 `verify` job 和打包脚本都会直接失败。
+- 标签格式：`cli-v<SemVer>`（如 `cli-v0.4.2-dev.1`、`cli-v0.4.2-rc.1`）。触发过滤为 `cli-v*`，复用的 `scripts/ci/release-version.sh cli` 强制校验严格 SemVer（`MAJOR.MINOR.PATCH`，可带无数字前导零的 prerelease 后缀）并输出 `version`、`stable`、`tag`。
 
 ### 包内容、可复现性与本地产物路径
 
@@ -217,10 +217,10 @@ cd .tmp/cli-package
 shasum -a 256 -c SHA256SUMS      # macOS；Linux 用：sha256sum -c SHA256SUMS
 ```
 
-从 GitHub Release 下载安装时（把 `<version>` 和 `<target>` 换成对应值，例如 `0.4.1` 与 `aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`）：
+从 GitHub Release 下载安装时（把 `<version>` 和 `<target>` 换成对应值，例如 `0.4.2-dev.1` 与 `aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`）：
 
 ```sh
-version=0.4.1
+version=0.4.2-dev.1
 target=aarch64-apple-darwin   # 按本机架构选择
 mkdir -p dsh-connect-install && cd dsh-connect-install
 # 用浏览器或 gh release download cli-v${version} -p '*.tar.gz' -p 'SHA256SUMS' 下载两个文件后：
@@ -241,7 +241,7 @@ install -m 0755 dsh-connect "$HOME/.local/bin/dsh-connect"
 
 ### dry-run 与正式发布
 
-**dry-run（不发布）**：在 Actions 页面手动运行 **Release CLI**，输入 `version`（如 `0.4.1`，必须等于 Cargo package 版本）。工作流会：
+**dry-run（不发布）**：在 Actions 页面手动运行 **Release CLI**，输入 `version`（如 `0.4.2-dev.1`，必须等于 Cargo package 版本）。工作流会：
 
 1. `verify` job（`ubuntu-24.04`）：调用 `scripts/ci/release-version.sh cli "$MANUAL_VERSION"` 校验 SemVer；用 `cargo metadata --format-version 1 --locked --no-deps` 校验 `dsh-connect-cli` Cargo 包版本与输入一致；调用 `scripts/ci/verify-ci-gate.sh` 要求当前 commit 最近一次 `CI Gate` check run 为 `completed`/`success`。
 2. `build` 矩阵：安装 Rust `1.100.1` 与对应 target，执行 `make package-cli`（`CLI_EXPECTED_VERSION` 再次强制版本一致），产出 `.tar.gz` 与 `SHA256SUMS` 并以 `actions/upload-artifact@v7`（固定 SHA）上传为 workflow artifacts `cli-macos-arm64`、`cli-macos-x64`、`cli-linux-x64`（保留 14 天）。
@@ -251,14 +251,14 @@ install -m 0755 dsh-connect "$HOME/.local/bin/dsh-connect"
 
 **正式发布（仅 tag `cli-v*` push）**：
 
-1. 维护者在已验证 commit 上创建并推送受保护标签，例如 `git tag cli-v0.4.1 && git push origin cli-v0.4.1`（仅在明确决定发布时执行；本切片未执行）。
+1. 维护者在已验证 commit 上创建并推送受保护标签，例如 `git tag cli-v0.4.2-dev.1 && git push origin cli-v0.4.2-dev.1`（仅在明确决定发布时执行；本切片未执行）。
 2. `verify` 与三平台 `build` 矩阵通过（包含 CI Gate 检查、版本一致性、包构建、Smoke 与 SHA 校验）后，`publish` job 进入 `environment: release` 等待人工审批。job 权限仅 `permissions: contents: write`（顶层默认 `contents: read`、`checks: read`），认证使用 `${{ github.token }}`（作为 `GH_TOKEN` 传给 `gh`），无需额外 PAT Secret。
 3. 审批通过后，`publish`（`ubuntu-24.04`）：
    - 用 `actions/download-artifact@v8`（完整 commit SHA）按 `pattern: cli-*` 分别下载三个 workflow artifact（不合并目录），逐个运行 `sha256sum -c SHA256SUMS` 验证外层哈希。
    - 检查恰好存在 3 个预期 `.tar.gz`（`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`），逐个解压并复核包内 `SHA256SUMS`，并在 `ubuntu-24.04` 上对 Linux x64 二进制实际执行 `--version`/`--help`。
    - 生成覆盖全部 3 个 `.tar.gz` 的统一 `SHA256SUMS`。
    - **稳定版本**（`stable=true`，无 `-` 后缀）：列出仓库内非草稿、非预发布且 tag 以 `cli-v` 开头的历史 Release 版本（排除 `server-v`/`connector-v`，避免被仓库全局 `latest` 误判；同时排除带 `-` 后缀的 tag），用 `sort -V` 取最高版本并调用 `scripts/ci/require-newer-version.mjs` 要求候选版本严格更高，防止 `latest` 回退或同版本覆盖（无历史稳定版时视为首个基线，由 `release` 审批确认）。随后 `gh release create "$tag" ... --title "CLI $version" --generate-notes --latest`。
-   - **预发布版本**（`stable=false`，如 `0.4.1-rc.1`）：执行与 `release-server.yml` 一致的 `--prerelease --latest=false` 语义，只创建 prerelease Release，绝不标记为 Latest、也不触发稳定版本检查。
+   - **预发布版本**（`stable=false`，如 `0.4.2-rc.1`）：执行与 `release-server.yml` 一致的 `--prerelease --latest=false` 语义，只创建 prerelease Release，绝不标记为 Latest、也不触发稳定版本检查。
    - 发布附件为 3 个 `.tar.gz` 加统一 `SHA256SUMS`；`concurrency: release-cli` 且 `cancel-in-progress: false` 保证同一时刻只有一个 CLI 发布流程运行。
 
 GitHub Release 与 tag 按不可变发布物管理，不要复用已发布版本号。若 `gh release create` 中途失败，先检查 Release 是否已部分创建及附件列表，人工核对清理后再处理，不要直接盲目重跑覆盖。**此流程只发布 GitHub Release 和 CLI 压缩包，不安装到任何主机、不更新 Server、不发布 Homebrew/npm 包，也不替代真实 Server 写命令闭环与真实 OS keyring 手工验收。**

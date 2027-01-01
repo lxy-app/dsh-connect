@@ -98,7 +98,7 @@ HTTP access 事件采用 ADR 两段式层序：外层 `log_requests` 位于 `wit
 ```sh
 docker build \
   --file server-rs/Dockerfile \
-  --tag lxyapp/dsh-connect-rs:0.4.1-dev \
+  --tag lxyapp/dsh-connect-rs:0.4.2-dev.1 \
   .
 ```
 
@@ -115,7 +115,7 @@ docker run --rm \
   -p 8787:8787 \
   --mount type=bind,src="$PWD/server-rs/config.toml",dst=/app/config.toml,readonly \
   -v dsh-connect-rs-attachments:/data/attachments \
-  lxyapp/dsh-connect-rs:0.4.1-dev
+  lxyapp/dsh-connect-rs:0.4.2-dev.1
 ```
 
 也可以使用 Compose；先复制 `server-rs/config.example.toml` 为 `server-rs/config.toml`，并填写 PostgreSQL 18、Token、外部 URL 与 Owner 配置：
@@ -132,7 +132,7 @@ Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-conne
 
 ```sh
 docker build --target preview-worker \
-  --tag lxyapp/dsh-connect-preview-worker:0.4.1-dev .
+  --tag lxyapp/dsh-connect-preview-worker:0.4.2-dev.1 .
 docker compose -f docker-compose.server-rs.yml --profile office-preview up -d
 ```
 
@@ -644,4 +644,4 @@ invitation_smtp_timeout_ms = 15000        # 默认 15000（15s），必须 > 0
 - 现存冒烟脚本：`scripts/ci/compose-smoke.sh`（在隔离临时目录中用 `docker-compose.server-rs.yml` 构建 Server/Admin/Worker 镜像并验证健康、Admin 代理、Worker 内部网络/token 与优雅停机）与 `scripts/ci/docker-smoke.sh`（容器镜像运行冒烟）。历史本机运行结果不代表后续每次提交结果；GitHub Actions 云端运行状态以实际 workflow run 为准。`durable_recovery` 与 `cli_server` 真实进程测试的 `DSH_CONNECT_REQUIRE_SERVER_E2E=1` 强制门尚未接入 `ci.yml`。
 - 真实 DSH Host/Agent（含所需挂载服务与模型凭据）、真实 Mobile/鸿蒙、公网 HTTPS/WSS、长稳与故障演练尚未完成；完成这些验收前，不宣称生产长稳可用或端到端 exactly-once。
 
-根 `Dockerfile` 默认主镜像与 `preview-worker` 目标以及 `release-server.yml` 发布的 `lxyapp/dsh-connect`、`lxyapp/dsh-connect-preview-worker` 镜像均为 Rust 产物（`server-rs/Dockerfile` 另提供 `0.4.1-dev` 开发镜像构建方式）。业务配置统一通过挂载的 TOML（`/app/config.toml`）提供，Admin 静态站点由 `apps/admin/Dockerfile` 或 Compose 的 `admin` 服务部署。
+根 `Dockerfile` 默认主镜像与 `preview-worker` 目标以及 `release-server.yml` 发布的 `lxyapp/dsh-connect`、`lxyapp/dsh-connect-preview-worker` 镜像均为 Rust 产物（`server-rs/Dockerfile` 另提供 `0.4.2-dev.1` 开发镜像构建方式）。业务配置统一通过挂载的 TOML（`/app/config.toml`）提供，Admin 静态站点由 `apps/admin/Dockerfile` 或 Compose 的 `admin` 服务部署。

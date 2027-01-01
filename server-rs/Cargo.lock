@@ -740,7 +740,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "dsh-connect-adapter"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-connect-app"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-connect-cli"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -818,14 +818,14 @@ dependencies = [
 
 [[package]]
 name = "dsh-connect-domain"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "dsh-connect-infrastructure"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-connect-preview-worker"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-connect-process-metrics"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "sysinfo",
  "time",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-connect-protocol"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-connect-server"
-version = "0.4.1"
+version = "0.4.2-dev.1"
 dependencies = [
  "anyhow",
  "axum",
