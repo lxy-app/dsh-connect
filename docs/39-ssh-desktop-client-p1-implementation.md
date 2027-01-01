@@ -56,6 +56,15 @@
 - 页签激活同时更新壳身份和 Main 的 active/displayed view；沉浸中切换页签也调用 `connection.set-active`，不会只改变 React 标题而保留旧原生视图。
 - 后台认证提示只显示所属实例的确认角标，不抢占当前页签；沉浸模式在悬浮控制条中显示提示，用户主动处理时才退出沉浸并打开模态。
 
+### 实例管理入口与删除反馈（2027-01-01）
+
+- 实例卡片提供 `⋯` 和右键菜单，顶部身份栏提供当前实例管理入口；非当前卡片可直接编辑，不切换页签、不自动连接，也不要求先断开。
+- 菜单、编辑弹窗和删除弹窗统一计入 Shell overlay：打开期间隐藏远端原生视图并保留实例身份，关闭后恢复原视图。菜单支持方向键、Tab 焦点圈定、Escape 和背景关闭。
+- 删除改为带实例名称、SSH 摘要和本地/远端影响说明的专用确认弹窗；删除中禁止重复提交，失败保留弹窗与可重试入口。
+- `ConnectionService.removeProfile` 按 `disconnect → clearWebData → store.delete` 顺序执行，分别返回 `profile_disconnect_failed`、`profile_web_data_clear_failed`、`profile_store_delete_failed`；任一阶段失败均短路，不伪装全部完成。连接串行队列内复核已到 `disconnected` 且 listener 已释放，并发重复删除的 `profile_not_found` 按目标状态已达成做幂等成功处理。
+- Main 在删除成功后向所有窗口广播 `profile-deleted`，同步移除卡片、页签、批量选择、提示和过期编辑/删除状态；其他实例与远端 DSH/Agent 不受影响。
+- `test:workspace-smoke` 增加顶栏菜单、编辑弹窗、卡片删除确认和真实 Profile 删除步骤，使用 CDP 鼠标事件；原 fixture 仍不可达，不创建远端 WebContentsView，因此不能作为原生遮挡验收。
+
 ### 预信任 Agent 单跳 ProxyJump
 
 - 仅支持显式 `configPath` 中单跳 `[user@]host[:port]` + `authMethod=agent`；密码、私钥口令、多跳、嵌套跳板、URI、ProxyCommand、RemoteCommand 和自动指纹发现继续拒绝。
@@ -70,14 +79,14 @@
 | 验证 | 当前结果 |
 |---|---|
 | `npm --prefix apps/desktop run typecheck` | 通过 |
-| `make test-desktop`（TypeScript + 单元/fixture + 生产构建） | 与 #150 合并后 40 个测试文件通过、2 个默认跳过；431 项通过、9 项默认环境门控跳过；main/preload/renderer 构建通过 |
+| `make test-desktop`（TypeScript + 单元/fixture + 生产构建） | 2027-01-01 实例管理优化、独立审查修复并整合最新桌面主题/品牌基线后 43 个测试文件通过、2 个默认跳过；456 项通过、9 项默认环境门控跳过；main/preload/renderer 构建通过 |
 | `npm --prefix apps/desktop run test:rust` | supervisor 41 + e2e 17、Askpass 9 + e2e 10，共 77 项通过 |
 | Linux 容器原生测试（Rust 1.100.1） | supervisor 40 + e2e 17、Askpass 9 + e2e 10，共 76 项通过；含 `sockaddr_un` 平台差异、进程组与父死清理 |
 | Linux 容器 Clippy / rustfmt | 两 crate `cargo clippy --all-targets -- -D warnings` 与 `cargo fmt --check` 均通过 |
 | `make test-desktop-real-sshd` | 5/5 通过：Agent、加密私钥、密码/HostKey 变化、自定义 `-F`、预信任 Agent 单跳 ProxyJump；打包专项 1 项按环境跳过 |
 | `make test-desktop-real-dsh` | 真实 DSH 3 组通过：Token 登录/流式 Turn/上传与文件读取、同主机配对、选择性 logout；Electron WebView partition 与 Cookie 隔离通过 |
 | `make test-desktop-smoke` | 真实 Electron 主窗口 Shell IPC、连接/提示/设置查询、第二窗口创建与 Preload `getWindowContext`、第二窗口关闭和注册表回收通过；`sandbox: true`，最终日志无 IPC handler 错误 |
-| `npm --prefix apps/desktop run test:workspace-smoke` | 真实 Electron 的初始页签恢复、第二页签打开、64px 窄栏和关闭后活动页保持通过；使用文档保留地址和空 SSH Agent，不替代真实 SSH/DSH 验收 |
+| `npm --prefix apps/desktop run test:workspace-smoke` | 原有真实 Electron 页签/窄栏验收此前通过。本次新增管理菜单、编辑和删除步骤后，执行被当前运行环境的 Chromium sandbox 初始化权限拒绝；提权通道不可用，**扩展版未取得运行通过证据** |
 | `package:mac` / `desktop-verify-package` | P1 x64 Developer ID App/DMG/ZIP 已生成；`codesign`、Team ID、Hardened Runtime、fuses、ATS、helpers 和打包 smoke（`sandbox: true`）通过；未公证 |
 | `make test-desktop-packaged-helpers` | 最终签名 App 内签名 supervisor/Askpass 6/6 通过：3 种认证、HostKey、预信任单跳 ProxyJump、`-F` 和 20 次重连（Main FD 30→30、supervisor FD 8→8） |
 | `make test-desktop-package-baseline` | **未通过**：签名 App 启动、Profile 保存、HostKey 信任与 SSH Master 到 `ready` 成功，但随后远程 `WebContentsView` 页面请求在 `onBeforeRequest` 放行后未收到响应头，停在 `ready:creating` 直至 45 s 超时；休眠回收与父死基线因此未取得通过证据 |
@@ -96,6 +105,7 @@
 ## 4. 尚未完成 / 不得宣称
 
 - 多窗口真实 Electron 第二窗口 smoke 已通过；更完整的多实例并排、原生文件对话框、菜单快捷键和焦点仍需人工/专项验收。
+- 本次实例管理优化尚未完成真实远端 `WebContentsView` 下的原生 `getVisible()/getBounds()/contentView.children` 层级验收；扩展后的本地壳 smoke 也因 sandbox 权限未运行通过。不得据此宣称真实连接态遮挡问题已完成 GUI 复验。
 - 真实 DSH 双实例回归、休眠期间远端 Agent 持续推进、Service Worker 后台行为尚需最终执行。
 - 最终签名 App 的资源基线本轮已尝试但未通过（页面请求在 `onBeforeRequest` 放行后未到达响应头，停在 `ready:creating` 超时）。根因尚未定位，休眠后 renderer/RSS 回收和父死清理不能宣称已在 P1 签名 App 上通过；单测中的父死与 `test:packaged-helpers` 的进程回收通过不能替代该基线。
 - ProxyJump 密码、多跳、嵌套跳板、自动指纹发现仍未支持；这些组合继续以 `ssh_option_unsupported` 失败关闭，未知密钥使用 `proxy_host_key_unverified`。最终签名 App 的跳板链路、父死清理和资源基线未执行。
