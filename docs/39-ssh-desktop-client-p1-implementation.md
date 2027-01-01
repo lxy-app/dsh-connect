@@ -64,6 +64,7 @@
 - `ConnectionService.removeProfile` 按 `disconnect → clearWebData → store.delete` 顺序执行，分别返回 `profile_disconnect_failed`、`profile_web_data_clear_failed`、`profile_store_delete_failed`；任一阶段失败均短路，不伪装全部完成。连接串行队列内复核已到 `disconnected` 且 listener 已释放，并发重复删除的 `profile_not_found` 按目标状态已达成做幂等成功处理。
 - Main 在删除成功后向所有窗口广播 `profile-deleted`，同步移除卡片、页签、批量选择、提示和过期编辑/删除状态；其他实例与远端 DSH/Agent 不受影响。
 - `test:workspace-smoke` 增加顶栏菜单、编辑弹窗、卡片删除确认和真实 Profile 删除步骤，使用 CDP 鼠标事件；原 fixture 仍不可达，不创建远端 WebContentsView，因此不能作为原生遮挡验收。
+- 编辑体验 P1：表单分为基本信息与连接配置；按被编辑实例的 dirty 字段和 `desiredState` 显示“保存并重连”，元数据保存不触发重连提示。取消、关闭、表单内及全局 Escape 统一经过未保存守卫，busy 中不关闭，二次确认只退出确认层；常见保存错误映射为可修复文案，`stale_profile_revision` 保留草稿，只有显式点击“加载最新配置”才替换为最新 revision/updatedAt。
 
 ### 预信任 Agent 单跳 ProxyJump
 
@@ -79,7 +80,7 @@
 | 验证 | 当前结果 |
 |---|---|
 | `npm --prefix apps/desktop run typecheck` | 通过 |
-| `make test-desktop`（TypeScript + 单元/fixture + 生产构建） | 2027-01-01 实例管理优化、独立审查修复并整合最新桌面主题/品牌基线后 43 个测试文件通过、2 个默认跳过；456 项通过、9 项默认环境门控跳过；main/preload/renderer 构建通过 |
+| `make test-desktop`（TypeScript + 单元/fixture + 生产构建） | 2027-01-01 实例管理 P0/P1、独立审查修复与最新桌面主题/品牌基线整合后 43 个测试文件通过、2 个默认跳过；467 项通过、9 项默认环境门控跳过；main/preload/renderer 构建通过 |
 | `npm --prefix apps/desktop run test:rust` | supervisor 41 + e2e 17、Askpass 9 + e2e 10，共 77 项通过 |
 | Linux 容器原生测试（Rust 1.100.1） | supervisor 40 + e2e 17、Askpass 9 + e2e 10，共 76 项通过；含 `sockaddr_un` 平台差异、进程组与父死清理 |
 | Linux 容器 Clippy / rustfmt | 两 crate `cargo clippy --all-targets -- -D warnings` 与 `cargo fmt --check` 均通过 |
