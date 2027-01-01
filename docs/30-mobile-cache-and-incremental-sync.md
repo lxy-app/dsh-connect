@@ -29,7 +29,7 @@ iOS/Android 和鸿蒙会话页统一使用共享状态机和轮询策略：
 
 主线 `apps/mobile` 使用既有 `expo-sqlite`，`apps/mobile-shared` 只保存纯 TypeScript 类型、游标和合并算法，不直接依赖原生 Expo 模块。鸿蒙保留独立存储适配边界。
 
-数据库按规范化 `serverUrl + user.id` 组成 `account_scope`，不保存 Access/Refresh Token。首页只有 `/access`、owned devices 和 sessions 三者都成功时才原子替换快照，避免部分失败覆盖完整缓存。
+数据库按规范化 `serverUrl + user.id` 组成 `account_scope`，不保存 Access/Refresh Token。首页只有 `/access`、owned devices 和 sessions 三者都成功且 sessions 不含 `warnings` 时才原子替换快照，避免 HTTP 200 的部分聚合结果覆盖完整缓存。
 
 主要表：
 
@@ -48,6 +48,16 @@ iOS/Android 和鸿蒙会话页统一使用共享状态机和轮询策略：
 - SQL 使用参数绑定，数据库连接上的读写与事务按 Promise 队列串行化。
 
 鸿蒙当前使用内存高水位进行增量同步，不宣称具有 SQLite 离线缓存。
+
+### 2027-01-01：抽屉缓存与按设备加载
+
+- 会话页挂载时预读首页 SQLite 快照；抽屉打开立即展示已有数据，再后台刷新权限和会话，不清空可用内容。
+- 会话查询先由 `/access` 确认最终选中设备，再按 `deviceId` 加载；切换设备只请求目标设备，并按设备执行 single-flight 和响应代次检查。
+- 没有 `read` 工作区的设备不发会话查询；无权限、加载中、部分不可用和真实空列表分别展示，不再统一显示为 0。
+- 带 `warnings` 的会话响应保留上一可用快照，不将缺失数据当作真实空列表。旧缓存中没有会话行的设备先保持未确认，等待完整网络结果。
+- 抽屉只用部分设备数据更新内存，不调用 `writeHome`；首页仍只在完整、无 warning 的结果下写 SQLite。
+
+本次验证：Mobile 368/368 测试、ESLint、TypeScript 和 iOS/Android JS bundle 导出通过。原生 `expo-sqlite`、真实设备渲染和弱网交互仍未做真机验收。
 
 ## P2：`session.sync` 增量协议
 

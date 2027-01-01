@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -18,8 +18,17 @@ import { ChatIcon } from '@/components/chat-icon';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { describeMobileApiError, getMobileAccessOverview, getMobileSessions } from '@/lib/mobile-api';
+import { mobileCache } from '@/lib/mobile-cache';
+import {
+  applySessionListResult,
+  groupCachedSessionsByDevice,
+  hasReadWorkspace,
+  resolveSessionDrawerSelection,
+  sessionsForWorkspace,
+  type SessionDrawerDeviceData,
+} from '@/lib/session-drawer-model';
 import { formatRelative } from '@shared/lib/format';
-import { settleMobileOverviewAndSessions } from '@shared/lib/mobile-overview-and-sessions';
+import { mobileAccountScope } from '@shared/lib/mobile-cache';
 import { moveWorkspaceId, orderWorkspaces } from '@shared/lib/workspace-order';
 import { useWorkspaceOrder } from '@shared/hooks/use-workspace-order';
 import { useMobileSession } from '@/providers/mobile-session-provider';
@@ -28,80 +37,226 @@ import type { MobileDesktopAccess, MobileSession } from '@shared/types/mobile';
 export function SessionDrawer({
   visible,
   currentSessionId,
+  currentDeviceId,
+  currentWorkspaceId,
   onClose,
   onCreateSession,
   onOpenSession,
 }: {
   visible: boolean;
   currentSessionId?: string;
+  currentDeviceId: string;
+  currentWorkspaceId: string;
   onClose: () => void;
   onCreateSession: (deviceId: string, workspaceId: string) => void;
   onOpenSession: (session: MobileSession) => void;
 }) {
   const theme = useAppTheme();
   const insets = useSafeAreaInsets();
-  const { authorized } = useMobileSession();
-  const [desktops, setDesktops] = useState<MobileDesktopAccess[]>([]);
-  const [sessions, setSessions] = useState<MobileSession[]>([]);
-  const [deviceId, setDeviceId] = useState('');
-  const [workspaceId, setWorkspaceId] = useState('');
-  const [expandedWorkspace, setExpandedWorkspace] = useState('');
+  const { authorized, session, cacheGeneration } = useMobileSession();
+  const cacheScope = session ? mobileAccountScope(session) : null;
+  const [desktops, setDesktops] = useState<MobileDesktopAccess[] | null>(null);
+  const [deviceData, setDeviceData] = useState<Record<string, SessionDrawerDeviceData | undefined>>({});
+  const [deviceId, setDeviceId] = useState(currentDeviceId);
+  const [workspaceId, setWorkspaceId] = useState(currentWorkspaceId);
+  const [expandedWorkspace, setExpandedWorkspace] = useState(currentWorkspaceId);
   const [sessionLimit, setSessionLimit] = useState(5);
   const [deviceMenu, setDeviceMenu] = useState(false);
   const [sortingDeviceId, setSortingDeviceId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [slide] = useState(() => new Animated.Value(0));
+  const activeRef = useRef(true);
+  const accountRevisionRef = useRef(0);
+  const overviewGenerationRef = useRef(0);
+  const sessionGenerationsRef = useRef(new Map<string, number>());
+  const overviewInFlightRef = useRef<Promise<string> | null>(null);
+  const sessionInFlightRef = useRef(new Map<string, Promise<void>>());
+  const freshOverviewRef = useRef(false);
+  const freshSessionDevicesRef = useRef(new Set<string>());
+  const desktopsRef = useRef<MobileDesktopAccess[] | null>(null);
+  const selectionRef = useRef({ deviceId, workspaceId });
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      let available: MobileDesktopAccess[] = [];
-      const result = await settleMobileOverviewAndSessions(
-        authorized((server, token) => getMobileAccessOverview(server, token)),
-        authorized((server, token) => getMobileSessions(server, token)),
-        {
-          overview: (access) => {
-            available = access.desktops.filter((desktop) => desktop.grant?.status === 'active');
-            setDesktops(available);
-          },
-          sessions: (list) => setSessions(list.sessions),
-        },
-      );
-      if (result.overview.status === 'fulfilled') {
-        const currentSessions = result.sessions.status === 'fulfilled' ? result.sessions.value.sessions : [];
-        const current = currentSessions.find((item) => item.sessionId === currentSessionId);
-        const nextDevice = current?.deviceId ?? available[0]?.deviceId ?? '';
-        const nextDesktop = available.find((desktop) => desktop.deviceId === nextDevice) ?? available[0];
-        const nextWorkspace = current?.workspaceId ?? nextDesktop?.grant?.workspaces[0]?.id ?? '';
-        setDeviceId(nextDesktop?.deviceId ?? '');
-        setWorkspaceId(nextWorkspace);
-        setExpandedWorkspace(nextWorkspace);
-        setSessionLimit(5);
-      }
-      if (result.overview.status === 'rejected') {
-        setError(describeMobileApiError(result.overview.reason));
-      } else if (result.sessions.status === 'rejected') {
-        setError(describeMobileApiError(result.sessions.reason));
-      } else {
-        setError(null);
-      }
-    } catch (cause) {
-      setError(describeMobileApiError(cause));
-    } finally {
-      setLoading(false);
+  const applySelection = useCallback((available: readonly MobileDesktopAccess[]) => {
+    const next = resolveSessionDrawerSelection(available, selectionRef.current, {
+      deviceId: currentDeviceId,
+      workspaceId: currentWorkspaceId,
+    });
+    const previous = selectionRef.current;
+    selectionRef.current = next;
+    if (next.deviceId !== previous.deviceId) setDeviceId(next.deviceId);
+    if (next.workspaceId !== previous.workspaceId) {
+      setWorkspaceId(next.workspaceId);
+      setExpandedWorkspace(next.workspaceId);
+      setSessionLimit(5);
     }
-  }, [authorized, currentSessionId]);
+    return next;
+  }, [currentDeviceId, currentWorkspaceId]);
+
+  const patchDeviceData = useCallback((targetDeviceId: string, patch: Partial<SessionDrawerDeviceData>) => {
+    setDeviceData((current) => ({
+      ...current,
+      [targetDeviceId]: {
+        sessions: current[targetDeviceId]?.sessions,
+        warnings: current[targetDeviceId]?.warnings ?? [],
+        loading: current[targetDeviceId]?.loading ?? false,
+        error: current[targetDeviceId]?.error ?? null,
+        ...patch,
+      },
+    }));
+  }, []);
+
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+      accountRevisionRef.current += 1;
+      overviewGenerationRef.current += 1;
+    };
+  }, []);
+
+  // Preload the complete home snapshot even while the modal is hidden. Network
+  // responses publish per section, so a late cache read cannot overwrite fresher data.
+  useEffect(() => {
+    const revision = ++accountRevisionRef.current;
+    overviewGenerationRef.current += 1;
+    sessionGenerationsRef.current.clear();
+    overviewInFlightRef.current = null;
+    sessionInFlightRef.current.clear();
+    freshOverviewRef.current = false;
+    freshSessionDevicesRef.current.clear();
+    let active = true;
+    if (!cacheScope) return () => { active = false; };
+
+    void mobileCache.readHome(cacheScope).then((cached) => {
+      if (!active || accountRevisionRef.current !== revision || !cached) return;
+      const available = cached.overview.desktops.filter((desktop) => desktop.grant?.status === 'active');
+      if (!freshOverviewRef.current) {
+        desktopsRef.current = available;
+        setDesktops(available);
+        applySelection(available);
+      }
+      const grouped = groupCachedSessionsByDevice(available, cached.sessions);
+      setDeviceData((current) => {
+        const next = { ...current };
+        for (const [targetDeviceId, sessions] of Object.entries(grouped)) {
+          if (freshSessionDevicesRef.current.has(targetDeviceId)) continue;
+          next[targetDeviceId] = {
+            sessions,
+            warnings: current[targetDeviceId]?.warnings ?? [],
+            loading: current[targetDeviceId]?.loading ?? false,
+            error: current[targetDeviceId]?.error ?? null,
+          };
+        }
+        return next;
+      });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [applySelection, cacheGeneration, cacheScope]);
+
+  const refreshOverview = useCallback((): Promise<string> => {
+    if (overviewInFlightRef.current) return overviewInFlightRef.current;
+    const revision = accountRevisionRef.current;
+    const generation = ++overviewGenerationRef.current;
+    setOverviewLoading(true);
+    setOverviewError(null);
+    const request = (async (): Promise<string> => {
+      try {
+        const access = await authorized((server, token) => getMobileAccessOverview(server, token));
+        if (!activeRef.current || accountRevisionRef.current !== revision || overviewGenerationRef.current !== generation) return '';
+        freshOverviewRef.current = true;
+        const available = access.desktops.filter((desktop) => desktop.grant?.status === 'active');
+        desktopsRef.current = available;
+        setDesktops(available);
+        return applySelection(available).deviceId;
+      } catch (cause) {
+        if (activeRef.current && accountRevisionRef.current === revision && overviewGenerationRef.current === generation) {
+          setOverviewError(describeMobileApiError(cause));
+        }
+        return selectionRef.current.deviceId;
+      } finally {
+        if (activeRef.current && accountRevisionRef.current === revision && overviewGenerationRef.current === generation) {
+          setOverviewLoading(false);
+        }
+      }
+    })().finally(() => {
+      if (overviewInFlightRef.current === request) overviewInFlightRef.current = null;
+    });
+    overviewInFlightRef.current = request;
+    return request;
+  }, [applySelection, authorized]);
+
+  const refreshSessions = useCallback((targetDeviceId: string): Promise<void> => {
+    if (!targetDeviceId) return Promise.resolve();
+    const targetDesktop = desktopsRef.current?.find((desktop) => desktop.deviceId === targetDeviceId);
+    if (targetDesktop && !hasReadWorkspace(targetDesktop)) {
+      sessionGenerationsRef.current.set(targetDeviceId, (sessionGenerationsRef.current.get(targetDeviceId) ?? 0) + 1);
+      sessionInFlightRef.current.delete(targetDeviceId);
+      freshSessionDevicesRef.current.add(targetDeviceId);
+      patchDeviceData(targetDeviceId, { sessions: undefined, warnings: [], loading: false, error: null });
+      return Promise.resolve();
+    }
+    const existing = sessionInFlightRef.current.get(targetDeviceId);
+    if (existing) return existing;
+    const revision = accountRevisionRef.current;
+    const generation = (sessionGenerationsRef.current.get(targetDeviceId) ?? 0) + 1;
+    sessionGenerationsRef.current.set(targetDeviceId, generation);
+    patchDeviceData(targetDeviceId, { loading: true, error: null });
+    const isCurrent = () => activeRef.current
+      && accountRevisionRef.current === revision
+      && sessionGenerationsRef.current.get(targetDeviceId) === generation;
+    const request = (async () => {
+      let applied = false;
+      try {
+        const list = await authorized((server, token) => getMobileSessions(server, token, { deviceId: targetDeviceId }));
+        if (!isCurrent()) return;
+        if (list.warnings.length === 0) freshSessionDevicesRef.current.add(targetDeviceId);
+        setDeviceData((current) => ({
+          ...current,
+          [targetDeviceId]: applySessionListResult(current[targetDeviceId], list),
+        }));
+        applied = true;
+      } catch (cause) {
+        if (isCurrent()) patchDeviceData(targetDeviceId, { error: describeMobileApiError(cause) });
+      } finally {
+        if (!applied && isCurrent()) patchDeviceData(targetDeviceId, { loading: false });
+      }
+    })().finally(() => {
+      if (sessionInFlightRef.current.get(targetDeviceId) === request) {
+        sessionInFlightRef.current.delete(targetDeviceId);
+      }
+    });
+    sessionInFlightRef.current.set(targetDeviceId, request);
+    return request;
+  }, [authorized, patchDeviceData]);
+
+  const refreshAll = useCallback(async () => {
+    // Resolve access first: the route device may have been revoked, and an
+    // empty route may need the first authorized device. Never query the stale id.
+    await refreshOverview();
+    const selectedDeviceId = selectionRef.current.deviceId;
+    if (selectedDeviceId) await refreshSessions(selectedDeviceId);
+  }, [refreshOverview, refreshSessions]);
+  const refreshAllRef = useRef(refreshAll);
+  useEffect(() => {
+    refreshAllRef.current = refreshAll;
+  }, [refreshAll]);
 
   useEffect(() => {
     if (!visible) return;
     slide.setValue(0);
     Animated.timing(slide, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    const timer = setTimeout(() => void load(), 0);
-    return () => clearTimeout(timer);
-  }, [load, slide, visible]);
+  }, [slide, visible]);
 
-  const desktop = desktops.find((item) => item.deviceId === deviceId) ?? desktops[0];
+  useEffect(() => {
+    if (!visible) return;
+    const timer = setTimeout(() => {
+      void refreshAllRef.current();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [currentDeviceId, visible]);
+
+  const desktop = desktops?.find((item) => item.deviceId === deviceId);
   const authorizedWorkspaces = desktop?.grant?.workspaces ?? [];
   const sorting = desktop !== undefined && sortingDeviceId === desktop.deviceId && authorizedWorkspaces.length > 1;
   const { order: workspaceOrder, setOrder: setWorkspaceOrder } = useWorkspaceOrder(desktop?.deviceId);
@@ -109,11 +264,22 @@ export function SessionDrawer({
   const reorderWorkspace = (workspaceIdToMove: string, targetIndex: number) => {
     setWorkspaceOrder(moveWorkspaceId(workspaces.map((item) => item.id), workspaceIdToMove, targetIndex));
   };
-  const translateX = slide.interpolate({ inputRange: [0, 1], outputRange: [-340, 0] });
-  const deviceSessions = useMemo(
-    () => sessions.filter((session) => session.deviceId === desktop?.deviceId),
-    [desktop?.deviceId, sessions],
-  );
+  const translateX = useMemo(() => slide.interpolate({ inputRange: [0, 1], outputRange: [-340, 0] }), [slide]);
+  const selectedDeviceData = deviceData[deviceId];
+  const deviceSessions = selectedDeviceData?.sessions;
+  const workspaceSessions = useMemo(() => {
+    if (!deviceSessions) return null;
+    const grouped = new Map<string, MobileSession[]>();
+    for (const session of deviceSessions) {
+      const items = grouped.get(session.workspaceId) ?? [];
+      items.push(session);
+      grouped.set(session.workspaceId, items);
+    }
+    return grouped;
+  }, [deviceSessions]);
+  const loading = overviewLoading || selectedDeviceData?.loading === true;
+  const error = overviewError ?? selectedDeviceData?.error ?? null;
+  const warnings = selectedDeviceData?.warnings ?? [];
   const canCreateInWorkspace = (id: string) => {
     const workspace = desktop?.grant?.workspaces.find((item) => item.id === id);
     return Boolean(
@@ -132,15 +298,17 @@ export function SessionDrawer({
     setDeviceMenu(false);
     if (next.deviceId === desktop?.deviceId) return;
     const firstWorkspace = next.grant?.workspaces[0]?.id ?? '';
+    selectionRef.current = { deviceId: next.deviceId, workspaceId: firstWorkspace };
     setDeviceId(next.deviceId);
     setWorkspaceId(firstWorkspace);
     setExpandedWorkspace(firstWorkspace);
     setSessionLimit(5);
+    void refreshSessions(next.deviceId);
   };
   const closePicker = () => setDeviceMenu(false);
   const picker = deviceMenu && (
     <DevicePickerSheet
-      devices={desktops}
+      devices={desktops ?? []}
       selectedId={desktop?.deviceId}
       loading={loading}
       error={error}
@@ -209,19 +377,26 @@ export function SessionDrawer({
               accessibilityRole="button"
               accessibilityLabel="同步会话"
               disabled={loading}
-              onPress={() => void load()}
+              onPress={() => void refreshAll()}
               style={[styles.syncButton, { borderColor: theme.border, backgroundColor: theme.surface }]}
             >
               {loading ? <ActivityIndicator color={theme.accent} size="small" /> : <Text style={[styles.syncIcon, { color: theme.accent }]}>↻</Text>}
             </Pressable>
           </View>
 
-          {error ? <Pressable onPress={() => void load()} style={[styles.error, { backgroundColor: theme.warningSoft }]}><Text style={[styles.errorText, { color: theme.warning }]}>{error} · 点击重试</Text></Pressable> : null}
+          {error ? <Pressable onPress={() => void refreshAll()} style={[styles.error, { backgroundColor: theme.warningSoft }]}><Text style={[styles.errorText, { color: theme.warning }]}>{error} · 点击重试</Text></Pressable> : null}
+          {warnings.length > 0 ? (
+            <View style={[styles.error, { backgroundColor: theme.warningSoft }]}>
+              <Text style={[styles.errorText, { color: theme.warning }]}>
+                部分会话暂不可用：{warnings.map((warning) => warning.code === 'device_offline' ? `${warning.deviceName}离线` : warning.message).join('；')}
+              </Text>
+            </View>
+          ) : null}
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
             <View style={styles.sectionHead}>
               <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>工作区</Text>
-              <Text style={[styles.sectionMeta, { color: theme.textSecondary }]}>{sorting ? `${workspaces.length} 个 · 本机排序` : `${workspaces.length} 个 · 展开查看会话`}</Text>
+              <Text style={[styles.sectionMeta, { color: theme.textSecondary }]}>{desktops === null ? '正在读取…' : sorting ? `${workspaces.length} 个 · 本机排序` : `${workspaces.length} 个 · 展开查看会话`}</Text>
               {workspaces.length > 1 ? (
                 <Pressable
                   accessibilityRole="button"
@@ -235,6 +410,11 @@ export function SessionDrawer({
               ) : null}
             </View>
             {sorting ? <Text style={[styles.sortHint, { color: theme.textSecondary }]}>拖动手柄或用 ↑ ↓ 调整；顺序仅保存在本机</Text> : null}
+            {desktops === null ? (
+              <Text style={[styles.empty, { color: theme.textSecondary }]}>{overviewError ? '设备与工作区尚未加载' : '正在读取设备与工作区…'}</Text>
+            ) : desktops.length === 0 ? (
+              <Text style={[styles.empty, { color: theme.textSecondary }]}>暂无已授权工作区</Text>
+            ) : null}
             {workspaces.map((workspace, index) => {
               if (sorting) {
                 return (
@@ -248,9 +428,10 @@ export function SessionDrawer({
                   />
                 );
               }
-              const items = deviceSessions.filter((session) => session.workspaceId === workspace.id);
+              const items = sessionsForWorkspace(workspaceSessions, workspace);
               const open = expandedWorkspace === workspace.id;
               const canCreate = canCreateInWorkspace(workspace.id);
+              const canRead = workspace.scopes?.includes('read') === true;
               const shown = open ? items.slice(0, sessionLimit) : [];
               const remaining = Math.max(0, items.length - shown.length);
               return (
@@ -260,6 +441,7 @@ export function SessionDrawer({
                       accessibilityRole="button"
                       accessibilityState={{ expanded: open }}
                       onPress={() => {
+                        selectionRef.current = { deviceId, workspaceId: workspace.id };
                         setWorkspaceId(workspace.id);
                         setExpandedWorkspace(open ? '' : workspace.id);
                         setSessionLimit(5);
@@ -268,7 +450,7 @@ export function SessionDrawer({
                     >
                       <Text style={[styles.workspaceIcon, { color: workspace.id === workspaceId ? theme.accent : theme.textSecondary }]}>▱</Text>
                       <Text numberOfLines={1} style={[styles.workspaceName, { color: workspace.id === workspaceId ? theme.accent : theme.textSecondary }]}>{workspace.name}</Text>
-                      <Text style={[styles.workspaceCount, { color: theme.textSecondary }]}>{items.length}</Text>
+                      <Text style={[styles.workspaceCount, { color: theme.textSecondary }]}>{!canRead ? '—' : deviceSessions === undefined ? (selectedDeviceData?.loading ? '…' : '—') : items.length}</Text>
                       <WorkspaceDisclosureChevron expanded={open} color={theme.textSecondary} />
                     </Pressable>
                     <Pressable
@@ -284,7 +466,13 @@ export function SessionDrawer({
                   </View>
                   {open ? (
                     <View style={styles.sessionGroup}>
-                      {items.length === 0 ? <Text style={[styles.empty, { color: theme.textSecondary }]}>这个工作区还没有会话</Text> : null}
+                      {!canRead ? (
+                        <Text style={[styles.empty, { color: theme.textSecondary }]}>没有会话查看权限</Text>
+                      ) : deviceSessions === undefined ? (
+                        <Text style={[styles.empty, { color: theme.textSecondary }]}>{selectedDeviceData?.loading ? '正在读取会话…' : warnings.length > 0 ? '会话暂不可用，请稍后重试' : selectedDeviceData?.error ? '会话加载失败，点击上方重试' : '会话尚未加载，点击同步重试'}</Text>
+                      ) : items.length === 0 ? (
+                        <Text style={[styles.empty, { color: theme.textSecondary }]}>{warnings.length > 0 ? '会话暂不可用，请稍后重试' : selectedDeviceData?.error ? '会话加载失败，点击上方重试' : '这个工作区还没有会话'}</Text>
+                      ) : null}
                       {shown.map((session) => (
                         <Pressable
                           key={session.sessionId}
@@ -319,7 +507,7 @@ export function SessionDrawer({
           </ScrollView>
           <View style={[styles.footer, { borderTopColor: theme.border }]}>
             <View style={[styles.smallDot, { backgroundColor: desktop?.online ? theme.success : theme.textSecondary }]} />
-            <Text style={[styles.footerText, { color: theme.textSecondary }]}>{desktop?.online ? '设备在线' : '设备离线'} · 每个工作区默认展示 5 条会话</Text>
+            <Text style={[styles.footerText, { color: theme.textSecondary }]}>{desktop ? (desktop.online ? '设备在线' : '设备离线') : desktops === null ? '正在读取设备状态' : '未选择设备'} · 每个工作区默认展示 5 条会话</Text>
           </View>
         </Animated.View>
         {picker}

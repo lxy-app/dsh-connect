@@ -21,6 +21,7 @@ import {
 import { InteractionsScreen } from '@/features/interactions/interactions-screen';
 import { useInteractions } from '@/providers/interactions-provider';
 import { mobileCache } from '@/lib/mobile-cache';
+import { shouldPersistMobileHomeSnapshot } from '@/lib/mobile-home-cache-policy';
 import { mobileAccountScope } from '@shared/lib/mobile-cache';
 import { settleMobileOverviewAndSessions } from '@shared/lib/mobile-overview-and-sessions';
 import { mergeMobileHomeDevices, resolveMobileNewSessionAction } from '@shared/lib/mobile-home';
@@ -84,7 +85,7 @@ export function HomeScreen() {
         } else {
           setError(null);
         }
-        if (cacheScope && result.overview.status === 'fulfilled' && result.ownedDevices.status === 'fulfilled' && result.sessions.status === 'fulfilled') {
+        if (cacheScope && shouldPersistMobileHomeSnapshot(result)) {
           void mobileCache.writeHome(cacheScope, {
             overview: result.overview.value,
             ownedDevices: result.ownedDevices.value,
