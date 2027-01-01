@@ -45,6 +45,7 @@ interface Harness {
   api: DesktopShellApi
   connect: ReturnType<typeof vi.fn>
   closeInstanceView: ReturnType<typeof vi.fn>
+  reloadView: ReturnType<typeof vi.fn>
   setPresentation: ReturnType<typeof vi.fn>
   focusedViews: string[]
   emitConnection(snapshot: ShellConnectionSnapshot): void
@@ -56,6 +57,7 @@ function installApi(items: ShellConnectionSnapshot[]): Harness {
   let promptListener: ((prompt: ShellInteractionPrompt) => void) | undefined
   const connect = vi.fn().mockResolvedValue(undefined)
   const closeInstanceView = vi.fn().mockResolvedValue(undefined)
+  const reloadView = vi.fn().mockResolvedValue(undefined)
   const setPresentation = vi.fn((state) => Promise.resolve(state))
   let activeViewId: string | null = null
   const focusedViews: string[] = []
@@ -72,6 +74,7 @@ function installApi(items: ShellConnectionSnapshot[]): Harness {
       return Promise.resolve()
     }),
     closeInstanceView,
+    reloadView,
     setPresentation,
     saveProfile: vi.fn(),
     deleteProfile: vi.fn(),
@@ -95,6 +98,7 @@ function installApi(items: ShellConnectionSnapshot[]): Harness {
     api,
     connect,
     closeInstanceView,
+    reloadView,
     setPresentation,
     focusedViews,
     emitConnection: (value) => connectionListener?.(value),
@@ -186,6 +190,23 @@ describe('workspace tabs and presentation', () => {
     fireEvent.click(screen.getByRole('button', { name: '退出沉浸' }))
     await screen.findByRole('tab', { name: /Remote B/ })
     expect(harness.setPresentation).toHaveBeenLastCalledWith({ mode: 'normal', controls: 'collapsed' })
+  })
+
+  it('reloads from the always-visible instance menu without reconnecting or clearing Web data', async () => {
+    const active = snapshot(A, 'Home')
+    active.runtime.viewState = 'active'
+    active.runtime.webContentsId = 101
+    restoreTabs([A], A)
+    const harness = installApi([active])
+    render(<App />)
+    const topbar = document.querySelector('.topbar') as HTMLElement
+    fireEvent.click(await within(topbar).findByRole('button', { name: '管理实例 Home' }))
+    const menu = await screen.findByRole('menu', { name: '管理实例 Home' })
+    const reload = within(menu).getByRole('menuitem', { name: '重新加载页面' })
+    fireEvent.click(reload)
+    await waitFor(() => expect(harness.reloadView).toHaveBeenCalledWith(A))
+    expect(harness.connect).not.toHaveBeenCalled()
+    expect(harness.api.clearWebData).not.toHaveBeenCalled()
   })
 
   it('routes a background prompt only after the user selects that instance', async () => {

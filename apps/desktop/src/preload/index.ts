@@ -13,6 +13,7 @@ const api: DesktopShellApi = {
   openWindow: (connectionId) => ipcRenderer.invoke('window.open', connectionId ?? null),
   getWindowContext: () => ipcRenderer.invoke('window.get-context'),
   closeInstanceView: (connectionId) => ipcRenderer.invoke('connection.close-view', connectionId),
+  reloadView: (connectionId) => ipcRenderer.invoke('connection.reload-view', connectionId),
   setPresentation: (state) => ipcRenderer.invoke('presentation.set', state),
   hibernateView: (connectionId) => ipcRenderer.invoke('connection.hibernate-view', connectionId),
   wakeView: (connectionId) => ipcRenderer.invoke('connection.wake-view', connectionId),

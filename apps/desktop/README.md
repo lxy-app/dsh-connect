@@ -29,6 +29,7 @@
 - 无秘密配置包导出/导入、同 ID/同地址/端口冲突预览与原子合并；变化的本地文件引用需通过 Main 重新授权，导入更新不会自动重连活动实例。
 - 模型 A 多窗口：不同实例可分窗口显示，同一实例不复制远程 WebContents；窗口级 IPC sender、身份、提示路由和关闭清理。
 - 手动/自动后台页面休眠与唤醒：保留 SSH 和远端任务，原 Origin/partition/generation 恢复，重连不自动复活；自动休眠默认关闭。
+- 原实例页面恢复：当前实例可显式“重新加载页面”，保留 SSH、generation、固定 Origin、partition 和 Web 数据；运行期 API 返回 401 时，当前精确 WebContents 自动回到该 Origin 的 DSH 原生登录页，避免空白列表和重复恢复循环。
 - Prompt 代次隔离、重载恢复、HostKey 失败重试、Escape/焦点圈定和 Shell/远程视图焦点交接。
 
 当前边界：
@@ -67,6 +68,8 @@ make run-desktop
 ```
 
 本地 Profile 位于 Electron `app.getPath('userData')` 下的 `profiles.json`，自动休眠设置位于同目录 `settings.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理。删除实例使用带实例名称和影响说明的确认弹窗，依次断开、清除该实例 Web 数据并删除 Profile；三个阶段分别以 `profile_disconnect_failed`、`profile_web_data_clear_failed`、`profile_store_delete_failed` 失败关闭。删除前在连接串行队列内复核 listener 已释放，并发重复删除按幂等成功处理；不停止远端 DSH/Agent，也不删除远端会话或文件。配置包导出只含非秘密连接字段，可能包含本机 `configPath`/私钥路径引用，导入这些引用时需要重新选择授权。
+
+DSH 重启后如果工作区会话列表没有恢复，在当前实例的 `⋯` / 侧栏右键菜单选择“重新加载页面”，即可重建前端列表和流，无需删除实例或清空 Web 数据；未提交草稿可能丢失。若出现 DSH 登录页，直接在其 Token 输入框粘贴**本次启动最新打印的完整 DSH 链接**即可在原实例内换 Cookie。Desktop 不接收或保存该 Token，旧启动 Token 也不要跨进程复用。
 
 需要隔离开发或验收数据时，可显式设置 `DSHC_DESKTOP_USER_DATA=/绝对路径`；该路径会在非打包运行和 smoke 模式下生效。不要把它指向日常配置目录。页签、活动页签和窄栏偏好只保存非敏感实例 ID 与布局状态。
 

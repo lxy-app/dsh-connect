@@ -76,6 +76,8 @@ class LiveViews implements InstanceViewManager {
     if (webContentsId !== undefined) this.live.delete(webContentsId)
   }
 
+  async reload(_connectionId: string, _webContentsId: number, _generation: number): Promise<void> {}
+
   async clearWebData(_profile: ConnectionProfileV1): Promise<void> {}
   async setActive(_id: string | null, _bounds: ShellRect): Promise<void> {}
 }

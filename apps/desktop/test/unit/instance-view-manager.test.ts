@@ -5,6 +5,7 @@ import type { InstanceWebPolicyOwner } from '../../src/main/web/web-request-poli
 
 const h = vi.hoisted(() => {
   type Listener = (...args: never[]) => void
+  type ResponseStartedDetails = { url: string; statusCode: number; webContentsId?: number }
 
   class MiniEmitter {
     private readonly listeners = new Map<string, Set<Listener>>()
@@ -46,7 +47,11 @@ const h = vi.hoisted(() => {
       beforeRequestHandlers: Array<(details: { url: string }, cb: (r: { cancel: boolean }) => void) => void>
       clearStorageCalls: number
       clearCacheCalls: number
-      webRequest: { onBeforeRequest: (fn: (details: { url: string }, cb: (r: { cancel: boolean }) => void) => void) => void }
+      responseStartedHandlers: Array<(details: ResponseStartedDetails) => void>
+      webRequest: {
+        onBeforeRequest: (fn: (details: { url: string }, cb: (r: { cancel: boolean }) => void) => void) => void
+        onResponseStarted: (fn: (details: ResponseStartedDetails) => void) => void
+      }
       setPermissionCheckHandler: () => void
       setPermissionRequestHandler: () => void
       setDevicePermissionHandler: () => void
@@ -57,11 +62,13 @@ const h = vi.hoisted(() => {
     s.beforeRequestHandlers = []
     s.clearStorageCalls = 0
     s.clearCacheCalls = 0
+    s.responseStartedHandlers = []
     s.setPermissionCheckHandler = () => { s.permissionSetCount += 1 }
     s.setPermissionRequestHandler = () => { s.permissionSetCount += 1 }
     s.setDevicePermissionHandler = () => { s.permissionSetCount += 1 }
     s.webRequest = {
       onBeforeRequest: (fn) => { s.beforeRequestHandlers.push(fn) },
+      onResponseStarted: (fn) => { s.responseStartedHandlers.push(fn) },
     }
     s.clearStorageData = async () => { s.clearStorageCalls += 1 }
     s.clearCache = async () => { s.clearCacheCalls += 1 }
@@ -74,6 +81,7 @@ const h = vi.hoisted(() => {
     readonly session: FakeSession
     destroyed = false
     closeCalls: Array<{ waitForBeforeUnload: boolean }> = []
+    reloadCalls = 0
     loadedUrls: string[] = []
     loadImpl: (() => Promise<void>) | undefined
 
@@ -90,6 +98,7 @@ const h = vi.hoisted(() => {
     }
 
     isDestroyed(): boolean { return this.destroyed }
+    reload(): void { this.reloadCalls += 1 }
 
     close(opts?: { waitForBeforeUnload: boolean }): void {
       this.closeCalls.push(opts ?? { waitForBeforeUnload: true })
@@ -221,6 +230,7 @@ describe('configureInstanceSession listener idempotency', () => {
     expect(s.listenerCount('select-serial-port')).toBe(1)
     expect(s.listenerCount('will-download')).toBe(1)
     expect(s.beforeRequestHandlers).toHaveLength(1)
+    expect(s.responseStartedHandlers).toHaveLength(1)
     expect(s.permissionSetCount).toBe(30 * 3)
 
     const beforeRequest = s.beforeRequestHandlers[0]
@@ -233,6 +243,7 @@ describe('configureInstanceSession listener idempotency', () => {
     configureInstanceSession(s as unknown as Session, owner(true))
     expect(s.listenerCount('will-download')).toBe(1)
     expect(s.beforeRequestHandlers).toHaveLength(1)
+    expect(s.responseStartedHandlers).toHaveLength(1)
     beforeRequest({ url: `${ORIGIN}/api` }, (result) => { latestResult = result })
     expect(latestResult).toEqual({ cancel: false })
     beforeRequest({ url: 'http://127.0.0.1:24999/api' }, (result) => { latestResult = result })
@@ -252,6 +263,107 @@ describe('configureInstanceSession listener idempotency', () => {
     expect(s.listenerCount('will-download')).toBe(1)
     expect(s.listenerCount('select-usb-device')).toBe(1)
     expect(s.beforeRequestHandlers).toHaveLength(1)
+    expect(s.responseStartedHandlers).toHaveLength(1)
+  })
+
+  it('reloads only the exact active view without clearing its persistent session', async () => {
+    h.reset()
+    const win = new h.FakeBaseWindow()
+    const manager = new ElectronInstanceViewManager({ window: win as never, ownerFor: () => owner(true) })
+    const id = await manager.create(profile(), 5, `${ORIGIN}/`)
+    const view = h.views[0]
+    if (view === undefined) throw new Error('view_missing')
+
+    await manager.reload(CONN_ID, id, 5)
+    expect(view.webContents.reloadCalls).toBe(1)
+    expect(view.webContents.loadedUrls).toEqual([`${ORIGIN}/`])
+    expect(view.webContents.session.clearStorageCalls).toBe(0)
+    expect(view.webContents.session.clearCacheCalls).toBe(0)
+    await expect(manager.reload(CONN_ID, id + 1, 5)).rejects.toThrow('web_view_not_active')
+    await expect(manager.reload(CONN_ID, id, 6)).rejects.toThrow('web_view_not_active')
+    expect(view.webContents.reloadCalls).toBe(1)
+  })
+
+  it('returns an API 401 to the clean DSH login root once, without cross-origin or reload loops', async () => {
+    h.reset()
+    const win = new h.FakeBaseWindow()
+    const manager = new ElectronInstanceViewManager({ window: win as never, ownerFor: () => owner(true) })
+    const id = await manager.create(profile(), 5, `${ORIGIN}/`)
+    const view = h.views[0]
+    if (view === undefined) throw new Error('view_missing')
+    const responseStarted = view.webContents.session.responseStartedHandlers[0]
+    if (responseStarted === undefined) throw new Error('response_handler_missing')
+    // Updating only the owner must not silently unregister the active recovery hooks.
+    configureInstanceSession(view.webContents.session as unknown as Session, owner(true))
+    expect(view.webContents.session.responseStartedHandlers).toHaveLength(1)
+
+    responseStarted({ url: `${ORIGIN}/`, statusCode: 401, webContentsId: id })
+    responseStarted({ url: 'http://127.0.0.1:24999/api/session/list', statusCode: 401, webContentsId: id })
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id + 1 })
+    expect(view.webContents.loadedUrls).toEqual([`${ORIGIN}/`])
+
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    await vi.waitFor(() => expect(view.webContents.loadedUrls).toEqual([`${ORIGIN}/`, ORIGIN]))
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    responseStarted({ url: `${ORIGIN}/api/remote.mux`, statusCode: 401, webContentsId: id })
+    expect(view.webContents.loadedUrls).toEqual([`${ORIGIN}/`, ORIGIN])
+
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 200, webContentsId: id })
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    await vi.waitFor(() => expect(view.webContents.loadedUrls).toEqual([`${ORIGIN}/`, ORIGIN, ORIGIN]))
+    expect(view.webContents.loadedUrls.every((url) => !url.includes('token='))).toBe(true)
+
+    const nextId = await manager.create(profile(), 6, `${ORIGIN}/`)
+    const nextView = h.views[1]
+    if (nextView === undefined) throw new Error('next_view_missing')
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    expect(nextView.webContents.loadedUrls).toEqual([`${ORIGIN}/`])
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: nextId })
+    await vi.waitFor(() => expect(nextView.webContents.loadedUrls).toEqual([`${ORIGIN}/`, ORIGIN]))
+    await manager.destroy(CONN_ID, nextId, 6)
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: nextId })
+    expect(nextView.webContents.loadedUrls).toEqual([`${ORIGIN}/`, ORIGIN])
+  })
+
+  it('isolates overlapping recovery loads and ignores stale list successes while navigation is pending', async () => {
+    h.reset()
+    const win = new h.FakeBaseWindow()
+    const manager = new ElectronInstanceViewManager({ window: win as never, ownerFor: () => owner(true) })
+    const id = await manager.create(profile(), 5, `${ORIGIN}/`)
+    const view = h.views[0]
+    if (view === undefined) throw new Error('view_missing')
+    const responseStarted = view.webContents.session.responseStartedHandlers[0]
+    if (responseStarted === undefined) throw new Error('response_handler_missing')
+
+    let rejectOld!: (error: Error) => void
+    const oldLoad = new Promise<void>((_resolve, reject) => { rejectOld = reject })
+    view.webContents.loadImpl = () => oldLoad
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    expect(view.webContents.loadedUrls).toHaveLength(2)
+
+    // Manual recovery supersedes the old navigation. Its late rejection must not unlock a newer attempt.
+    await manager.reload(CONN_ID, id, 5)
+    let resolveCurrent!: () => void
+    const currentLoad = new Promise<void>((resolve) => { resolveCurrent = resolve })
+    view.webContents.loadImpl = () => currentLoad
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    expect(view.webContents.loadedUrls).toHaveLength(3)
+    rejectOld(new Error('old_navigation_aborted'))
+    await Promise.resolve()
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    expect(view.webContents.loadedUrls).toHaveLength(3)
+
+    // A response from the old page cannot unlock recovery before the clean-root navigation completes.
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 200, webContentsId: id })
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    expect(view.webContents.loadedUrls).toHaveLength(3)
+
+    resolveCurrent()
+    await currentLoad
+    view.webContents.loadImpl = () => Promise.resolve()
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 200, webContentsId: id })
+    responseStarted({ url: `${ORIGIN}/api/session/list`, statusCode: 401, webContentsId: id })
+    await vi.waitFor(() => expect(view.webContents.loadedUrls).toHaveLength(4))
   })
 })
 

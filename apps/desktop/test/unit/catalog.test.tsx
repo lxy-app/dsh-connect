@@ -122,6 +122,7 @@ function setupDesktop(initial: ShellConnectionSnapshot[], initialPrompts: ShellI
     reconnectAll: vi.fn(async (): Promise<BatchConnectionResult[]> => []),
     setActiveView: vi.fn(async () => undefined),
     closeInstanceView: vi.fn(async () => undefined),
+    reloadView: vi.fn(async () => undefined),
     hibernateView: vi.fn(async () => undefined),
     wakeView: vi.fn(async () => undefined),
     getAutoHibernationTimeout: vi.fn(async () => 0),
@@ -983,8 +984,11 @@ describe('App P1 instance catalog', () => {
 
     fireEvent.contextMenu(item, { clientX: 80, clientY: 120 })
     const menu = screen.getByRole('menu', { name: '管理实例 训练平台' })
+    const reload = within(menu).getByRole('menuitem', { name: '重新加载页面' })
     const edit = within(menu).getByRole('menuitem', { name: '编辑实例' })
     const remove = within(menu).getByRole('menuitem', { name: '删除实例' })
+    expect(document.activeElement).toBe(reload)
+    fireEvent.keyDown(menu, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(edit)
     fireEvent.keyDown(menu, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(remove)

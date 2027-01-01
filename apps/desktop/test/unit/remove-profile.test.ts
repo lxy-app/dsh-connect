@@ -34,6 +34,7 @@ async function createHarness(options: { withViews?: boolean } = {}) {
   const clearWebData = vi.fn(async (_profile: ConnectionProfileV1): Promise<void> => undefined)
   const views: InstanceViewManager = {
     create: vi.fn(async () => 101),
+    reload: vi.fn(async () => undefined),
     destroy: vi.fn(async () => undefined),
     clearWebData,
     setActive: vi.fn(async () => undefined),

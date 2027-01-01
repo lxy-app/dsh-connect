@@ -652,6 +652,7 @@ async function createDesktopApplication(): Promise<void> {
   }))
   handle('window.open', (_event, connectionId) => openWindowNarrow(connectionId))
   handle('connection.close-view', (_event, connectionId) => service.closeInstanceView(connectionId as string))
+  handle('connection.reload-view', (_event, connectionId) => service.reloadView(connectionId as string))
   handle('connection.hibernate-view', (_event, connectionId) => {
     const id = connectionId as string
     autoHibernation?.cancel(id)
