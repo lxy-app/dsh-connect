@@ -374,6 +374,7 @@ dsh-connect/
 | [apps/mobile/README.md](apps/mobile/README.md) | iOS/Android Expo 工程、Development Build、模块与安全边界 |
 | [apps/mobile-harmony/README.md](apps/mobile-harmony/README.md) | 鸿蒙 SDK 55 + RNOH 壳、HAP 构建、签名与真机验证 |
 | [connector/dsh-plugin/README.md](connector/dsh-plugin/README.md) | 实际 Connector、桌面 RPC、调试与限制 |
+| [40-connector-dsh-0.4.1-upgrade-plan.md](docs/40-connector-dsh-0.4.1-upgrade-plan.md) | Connector 适配 DSH 0.4.1-alpha.1 的升级方案与验收清单 |
 | [protocol/README.md](protocol/README.md) | v1 契约与恢复语义 |
 
 ## 查看交互原型
