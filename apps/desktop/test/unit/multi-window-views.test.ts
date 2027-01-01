@@ -38,14 +38,23 @@ const h = vi.hoisted(() => {
   }
   class FakeWebContents extends MiniEmitter {
     readonly id: number
-    readonly session = makeSession()
+    private readonly sessionValue = makeSession()
     destroyed = false
     focusCalls = 0
     constructor(id: number) { super(); this.id = id }
+    get session(): ReturnType<typeof makeSession> {
+      if (this.destroyed) throw new Error('Object has been destroyed')
+      return this.sessionValue
+    }
     loadURL(_url: string): Promise<void> { return Promise.resolve() }
     reload(): void {}
     isDestroyed(): boolean { return this.destroyed }
     close(_opts?: { waitForBeforeUnload: boolean }): void {
+      if (this.destroyed) return
+      queueMicrotask(() => { this.destroyNow() })
+    }
+    destroyNow(): void {
+      if (this.destroyed) return
       this.destroyed = true
       this.emit('destroyed')
     }
@@ -72,6 +81,8 @@ const h = vi.hoisted(() => {
     constructor(id: number) { super(); this.id = id }
     isDestroyed(): boolean { return this.destroyed }
     close(): void {
+      for (const child of [...this.contentView.children]) child.webContents.destroyNow()
+      this.contentView.children = []
       this.destroyed = true
       this.emit('closed')
     }
