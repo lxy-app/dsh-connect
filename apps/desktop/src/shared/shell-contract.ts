@@ -41,6 +41,8 @@ export type WorkspaceCommand =
   | { type: 'toggle-sidebar' | 'toggle-immersive' | 'next-tab' | 'previous-tab' | 'open-tab-picker' }
   /** Zero-based index into the ordered visible workspace tabs. */
   | { type: 'select-tab'; index: number }
+  /** A Profile was deleted in another window; remove its local projection everywhere. */
+  | { type: 'profile-deleted'; connectionId: string }
 
 export interface ShellConnectionSnapshot {
   profile: ConnectionProfileV1

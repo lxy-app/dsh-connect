@@ -682,6 +682,7 @@ async function createDesktopApplication(): Promise<void> {
     autoHibernation?.cancel(id)
     await service.removeProfile(id)
     for (const ctx of registry.list()) {
+      sendWorkspaceCommand(ctx, { type: 'profile-deleted', connectionId: id })
       if (ctx.activeConnectionId === id || ctx.displayedConnectionId === id) {
         registry.setWindowSelection(ctx.windowId, { activeConnectionId: null, displayedConnectionId: null })
       }

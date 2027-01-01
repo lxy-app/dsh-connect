@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/renderer/App.js'
 import type { ConnectionPhase, DesiredState, RuntimeConnection, ViewState } from '../../src/shared/connection.js'
 import type { ConnectionProfileV1 } from '../../src/shared/profile.js'
-import type { DesktopShellApi, ShellCommand, ShellConnectionSnapshot, ShellWindowContextInfo } from '../../src/shared/shell-contract.js'
+import type { DesktopShellApi, ShellCommand, ShellConnectionSnapshot, ShellWindowContextInfo, WorkspaceCommand } from '../../src/shared/shell-contract.js'
 
 const NOW = '2026-12-31T12:00:00.000Z'
 const CONN_A = '123e4567-e89b-42d3-a456-4266141700a1'
@@ -60,6 +60,7 @@ function makeSnapshot(profile: ConnectionProfileV1, phase: ConnectionPhase, view
 
 function setupWindowApp(windowContext: ShellWindowContextInfo | undefined, items: ShellConnectionSnapshot[]) {
   let commandListener: ((command: ShellCommand) => void) | undefined
+  let workspaceListener: ((command: WorkspaceCommand) => void) | undefined
   const openWindow = vi.fn(async () => 999)
   const api = {
     listConnections: vi.fn(async () => items),
@@ -86,6 +87,10 @@ function setupWindowApp(windowContext: ShellWindowContextInfo | undefined, items
       commandListener = listener
       return () => { commandListener = undefined }
     }),
+    onWorkspaceCommand: vi.fn((listener: (command: WorkspaceCommand) => void) => {
+      workspaceListener = listener
+      return () => { workspaceListener = undefined }
+    }),
     ...(windowContext !== undefined ? { getWindowContext: vi.fn(async () => windowContext) } : {}),
     openWindow,
   } as unknown as DesktopShellApi
@@ -94,6 +99,7 @@ function setupWindowApp(windowContext: ShellWindowContextInfo | undefined, items
     api,
     openWindow,
     emitCommand: (command: ShellCommand) => { commandListener?.(command) },
+    emitWorkspace: (command: WorkspaceCommand) => { workspaceListener?.(command) },
   }
 }
 
@@ -243,5 +249,27 @@ describe('App multi-window identity and owner-redirect commands', () => {
       const calls = (api.setActiveView as ReturnType<typeof vi.fn>).mock.calls
       expect(calls.at(-1)?.[0]).toBe(a.profile.connectionId)
     })
+  })
+
+  it('removes a deleted profile, its tab and stale editor when another window broadcasts deletion', async () => {
+    const a = makeSnapshot(makeProfile(1, '待删除A'), 'ready', 'active')
+    const b = makeSnapshot(makeProfile(2, '保留B'), 'ready', 'active')
+    const { emitWorkspace } = setupWindowApp(
+      { windowId: 2, initialConnectionId: a.profile.connectionId, autoSelectOpen: true },
+      [a, b],
+    )
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('待删除A'))
+    fireEvent.click(screen.getByTitle('编辑或删除当前实例'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '编辑实例' }))
+    await screen.findByRole('dialog', { name: '编辑实例' })
+
+    act(() => emitWorkspace({ type: 'profile-deleted', connectionId: a.profile.connectionId }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑实例' })).toBeNull())
+    expect(screen.queryByText('待删除A')).toBeNull()
+    expect(screen.queryByRole('tab', { name: /待删除A/u })).toBeNull()
+    expect(screen.getAllByText('保留B').length).toBeGreaterThan(0)
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('连接你的 DSH')
   })
 })
