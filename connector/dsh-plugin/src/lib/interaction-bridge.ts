@@ -129,10 +129,20 @@ export class InteractionBridge {
       return;
     }
     this.#attached = true;
-    this.#disposers.push(this.#ctx.on!('approval/request', ((request: ApprovalRequest, next: () => Promise<unknown>) =>
-      this.#relayApproval(request, next)) as never, { prepend: true }));
-    this.#disposers.push(this.#ctx.on!('user-questions/request', ((request: AskUserQuestionRequest, next: () => Promise<unknown>) =>
-      this.#relayQuestion(request, next)) as never, { prepend: true }));
+    try {
+      this.#disposers.push(this.#ctx.on!('approval/request', ((request: ApprovalRequest, next: () => Promise<unknown>) =>
+        this.#relayApproval(request, next)) as never, { prepend: true }));
+      this.#disposers.push(this.#ctx.on!('user-questions/request', ((request: AskUserQuestionRequest, next: () => Promise<unknown>) =>
+        this.#relayQuestion(request, next)) as never, { prepend: true }));
+    } catch {
+      // Cordis 0.4.1 throws FiberError('NOT_LIVE') when the Host fiber is unloading.
+      // Remote approval is optional; never break plugin teardown or startup for it.
+      for (const dispose of this.#disposers.splice(0)) {
+        try { dispose(); } catch { /* already unloading */ }
+      }
+      this.#attached = false;
+      this.#logger.info?.('DSH Connect: interaction listeners unavailable; remote approval stays on the desktop');
+    }
   }
 
   /** Server-authenticated phone response; local Owner uses decideOnDesktop. */
@@ -252,6 +262,15 @@ export class InteractionBridge {
       return next() as Promise<AskUserQuestionAnswer>;
     }
     const questions = this.#questionsOf(request.questions);
+    // DSH 0.4.1 adds a timed `timeout: { id }` variant (exclusive with `wait`). The
+    // phone protocol has no deadline semantics for it, so fail closed to the desktop.
+    if (request.timeout !== undefined || (request.wait !== undefined && typeof request.wait.callId !== 'string')) {
+      this.#skip('question', 'unsupported-question-shape', {
+        sessionId: target.sessionId,
+        workspaceId: target.workspaceId,
+      });
+      return next() as Promise<AskUserQuestionAnswer>;
+    }
     if (!questions || questions.length === 0) {
       if (Array.isArray(request.questions) && request.questions.length > 0) {
         this.#skip('question', 'unsafe-question-shape', {

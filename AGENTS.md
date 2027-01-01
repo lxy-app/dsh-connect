@@ -32,7 +32,7 @@ prototype/                   独立 HTML 交互原型（产品 + 官网），不
 - 使用 **Node.js 24**；Connector 的 `engines.node` 明确要求 `^24.22.3 || >=26.13.1`。
 - 数据库只支持 **PostgreSQL 18**；PostgreSQL 集成测试需要 Docker 或显式配置的独立测试实例。
 - Rust 工具链固定在 `server-rs/rust-toolchain.toml`；Server 主二进制默认仅健康模式，业务 API 和 migration 需在 TOML 中分别显式启用。
-- Connector 通过 `engines.dsh` 声明兼容 **DSH `^0.4.0-alpha.1`**，不再支持 0.3.x 或 0.2.x。升级 DSH 到未验证版本后必须核对 Host 方法签名、事件 DTO、插件生命周期和真实 Agent 闭环，不能只改版本范围。
+- Connector 通过 `engines.dsh` 声明兼容 **DSH `^0.4.1-alpha.1`**，不再支持 0.4.0、0.3.x 或 0.2.x。升级 DSH 到未验证版本后必须核对 Host 方法签名、事件 DTO、插件生命周期和真实 Agent 闭环，不能只改版本范围。
 - 各 npm 工程有独立 `package-lock.json`。在对应目录使用 `npm ci` 或 `npm install`，不要假设根目录能执行 npm 脚本。
 - 新增或升级 Expo 原生模块时，在对应 App 目录使用 `npx expo install <package>`，不要直接用普通 `npm install <package>` 选择版本。
 - 主线 Mobile 当前为 **Expo SDK 58**，鸿蒙壳固定为 **Expo SDK 55 + RNOH 0.84.1**。两端独立 lockfile；不要为对齐版本让主线降级，也不要让鸿蒙壳自动跟随主线升级。

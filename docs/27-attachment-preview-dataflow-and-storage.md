@@ -23,7 +23,7 @@
 
 | 角色 | 代码位置 | 在附件链路里的职责 | 当前默认形态 |
 |---|---|---|---|
-| **DSH 会话事实源** | 桌面 DSH Host（Session Log、`ctx.workspaceFiles`、`ctx.attachments`、`ctx.fileUploads`） | 保存会话事件与原始文件；提供受控读文件/读消息附件接口 | 桌面 DSH `^0.4.0-alpha.1` |
+| **DSH 会话事实源** | 桌面 DSH Host（Session Log、`ctx.workspaceFiles`、`ctx.attachments`、`ctx.fileUploads`） | 保存会话事件与原始文件；提供受控读文件/读消息附件接口 | 桌面 DSH `^0.4.1-alpha.1` |
 | **桌面 Connector 插件** | `connector/dsh-plugin/`（npm 包 `@lxyapp/dsh-connect`） | 从会话事件提取附件声明（不含路径下发）、维护内存索引、鉴权、按命令读字节并通过 HTTPS 上传/下载主 Server | TypeScript 插件，随桌面 DSH 加载，主动出站 WSS + HTTPS |
 | **主 Server** | `server-rs/crates/adapter/src/attachments.rs`、`attachment_preview.rs` | 元数据学习入库、鉴权与状态机、下发 `session.attachment.fetch`、接收/存储 blob、直出 PDF/原件、调用 Worker 并缓存派生 PDF | Rust Server + PG 18 |
 | **预览 Worker** | `server-rs/crates/preview-worker` | 仅做 Office → PDF 转换（LibreOffice Headless），无状态、无 DB、不持久化 | Rust 二进制 `dsh-connect-preview-worker`；可选 Compose profile `office-preview` |

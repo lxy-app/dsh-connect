@@ -128,7 +128,7 @@ export type MobileSessionList = {
 };
 
 /** Omitted means follow the selected desktop's default; never normalize it to standard. */
-export type MobileAgentPreset = 'standard' | 'cordis';
+export type MobileAgentPreset = 'standard' | 'ptc';
 
 export type MobileSessionCreateResult = {
   sessionId: string;
@@ -140,7 +140,8 @@ export type MobileSessionCreateResult = {
 export type MobileSessionPreset = {
   sessionId: string;
   workspaceId: string;
-  agentPreset?: 'standard' | 'cordis';
+  /** `cordis` only appears on Sessions logged before DSH 0.4.1 retired the preset. */
+  agentPreset?: 'standard' | 'cordis' | 'ptc';
   status: 'ready' | 'unknown';
 };
 

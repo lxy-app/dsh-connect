@@ -1312,12 +1312,12 @@ async fn create_session(
     };
     let agent_preset = match request.agent_preset {
         Some(raw) => match serde_json::from_str::<String>(raw.get()) {
-            Ok(preset) if matches!(preset.as_str(), "standard" | "cordis") => Some(preset),
+            Ok(preset) if matches!(preset.as_str(), "standard" | "ptc") => Some(preset),
             _ => {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
-                    "agentPreset must be standard or cordis",
+                    "agentPreset must be standard or ptc",
                     false,
                 );
             }

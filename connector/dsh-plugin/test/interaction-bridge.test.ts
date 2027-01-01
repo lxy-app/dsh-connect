@@ -700,6 +700,38 @@ function questionRequest(questions: unknown[]) {
   return { agent: { id: 'sess-1' }, questions };
 }
 
+test('DSH 0.4.1 timed questions stay on the desktop', async () => {
+  const { bridge, cordis, transport, state, logs } = build();
+  const desktopAnswer = { answers: [{ id: 'q1', selected: [] }] };
+  let nextCalls = 0;
+  const request = { ...questionRequest([{ id: 'q1', question: 'Pick?' }]), timeout: { id: 'qt-1' } };
+  const result = await cordis.fire('user-questions/request', request, () => {
+    nextCalls += 1;
+    return Promise.resolve(desktopAnswer);
+  });
+  assert.deepEqual(result, desktopAnswer);
+  assert.equal(nextCalls, 1);
+  assert.equal(state.audienceCalls, 0);
+  assert.deepEqual(bridge.pendingForDesktop(), []);
+  assert.equal(transport.sent.some((message) => message.kind === 'interaction.request'), false);
+  assert.ok(logs.some((line) => line.includes('unsupported-question-shape')));
+});
+
+test('Host unloading during attach keeps the desktop chain without throwing', () => {
+  const logs: string[] = [];
+  const bridge = new InteractionBridge({
+    ctx: { on: () => { throw new Error('fiber is not live'); } },
+    workspaceRegistry: registry,
+    policy: policy(),
+    deviceId: 'dev-1',
+    emit: () => undefined,
+    logger: { info: (message) => logs.push(message) },
+  });
+  assert.doesNotThrow(() => bridge.attach());
+  assert.deepEqual(bridge.pendingForDesktop(), []);
+  assert.ok(logs.some((line) => line.includes('interaction listeners unavailable')));
+});
+
 async function expectQuestionOnDesktop(label: string, questions: unknown[]) {
   await test(label, async () => {
     const { bridge, cordis, transport, state } = build();

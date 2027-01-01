@@ -1,6 +1,6 @@
 {
   "name": "@lxyapp/dsh-connect",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": false,
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -44,10 +44,10 @@
   },
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": "^0.4.0-alpha.1"
+    "dsh": "^0.4.1-alpha.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.2-alpha.3"
+    "@deepseek-ai/cordis": "~4.3.1-alpha.1"
   },
   "dependencies": {
     "ws": "^8.22.0"
@@ -76,10 +76,10 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-api-session-controller": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-api-settings-controller": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-system-prompt": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-workspace": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-api-session-controller": "0.4.1-alpha.1",
+    "@deepseek-ai/dsh-api-settings-controller": "0.4.1-alpha.1",
+    "@deepseek-ai/dsh-system-prompt": "0.4.1-alpha.1",
+    "@deepseek-ai/dsh-workspace": "0.4.1-alpha.1",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/ws": "^8.18.2",

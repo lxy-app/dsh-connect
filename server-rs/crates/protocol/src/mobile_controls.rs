@@ -51,7 +51,7 @@ pub struct SessionPresetGetParams {
     pub workspace_id: String,
 }
 
-/// Exact sequenced preset (`ready` with `standard|cordis`) or an explicit `unknown` state
+/// Exact sequenced preset (`ready` with `standard|cordis|ptc`) or an explicit `unknown` state
 /// without `agentPreset`. Unknown never implies `standard`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,8 +75,10 @@ impl MobileSessionPresetResponse {
         if self.session_id != session_id || self.workspace_id != workspace_id {
             return false;
         }
-        let valid_ready =
-            self.status == "ready" && matches!(self.agent_preset.as_str(), "standard" | "cordis");
+        // `cordis` remains readable for Sessions logged before DSH 0.4.1 retired it;
+        // only `standard` and `ptc` may be requested for new Sessions.
+        let valid_ready = self.status == "ready"
+            && matches!(self.agent_preset.as_str(), "standard" | "cordis" | "ptc");
         let valid_unknown = self.status == "unknown" && self.agent_preset.is_empty();
         valid_ready || valid_unknown
     }
@@ -159,6 +161,7 @@ mod tests {
         for value in [
             json!({"sessionId": "s1", "workspaceId": "w1", "status": "ready", "agentPreset": "standard"}),
             json!({"sessionId": "s1", "workspaceId": "w1", "status": "ready", "agentPreset": "cordis"}),
+            json!({"sessionId": "s1", "workspaceId": "w1", "status": "ready", "agentPreset": "ptc"}),
             json!({"sessionId": "s1", "workspaceId": "w1", "status": "unknown"}),
         ] {
             let preset: MobileSessionPresetResponse =

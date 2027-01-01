@@ -1180,7 +1180,8 @@ function parseSessionPreset(value: unknown, expectedSessionId: string, expectedW
   const status = value.status;
   if (status !== 'ready' && status !== 'unknown') throw invalidResponse();
   const agentPreset = value.agentPreset;
-  if (agentPreset !== undefined && agentPreset !== 'standard' && agentPreset !== 'cordis') {
+  // cordis stays readable for pre-DSH-0.4.1 Sessions; only standard/ptc are creatable.
+  if (agentPreset !== undefined && agentPreset !== 'standard' && agentPreset !== 'cordis' && agentPreset !== 'ptc') {
     throw invalidResponse();
   }
   if ((status === 'ready') !== (agentPreset !== undefined)) throw invalidResponse();

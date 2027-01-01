@@ -50,16 +50,31 @@ test('mobile session create includes an explicit preset without changing request
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
   const bodies: unknown[] = [];
+  let agentPreset: 'standard' | 'ptc' = 'standard';
   globalThis.fetch = async (_input, init) => {
     bodies.push(JSON.parse(String(init?.body)));
-    return new Response(JSON.stringify({ sessionId: 'sess-created', workspaceId: 'ws-1', agentPreset: 'standard' }), {
+    return new Response(JSON.stringify({ sessionId: 'sess-created', workspaceId: 'ws-1', agentPreset }), {
       status: 201, headers: { 'Content-Type': 'application/json' },
     });
   };
-  const request = { requestId: 'mcr-stable', deviceId: 'dev-1', workspaceId: 'ws-1', agentPreset: 'standard' as const };
-  await createMobileSession('https://connect.example.com', 'mobile-token', request);
-  await createMobileSession('https://connect.example.com', 'mobile-token', request);
-  assert.deepEqual(bodies, [request, request]);
+  for (const selected of ['standard', 'ptc'] as const) {
+    agentPreset = selected;
+    const request = { requestId: 'mcr-stable', deviceId: 'dev-1', workspaceId: 'ws-1', agentPreset: selected };
+    await createMobileSession('https://connect.example.com', 'mobile-token', request);
+    await createMobileSession('https://connect.example.com', 'mobile-token', request);
+    assert.deepEqual(bodies.splice(0), [request, request]);
+  }
+});
+
+test('session preset query accepts standard, readable cordis and ptc', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  for (const agentPreset of ['standard', 'cordis', 'ptc'] as const) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ sessionId: 'sess-1', workspaceId: 'ws-1', status: 'ready', agentPreset }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+    assert.equal((await getSessionPreset('https://connect.example.com', 'mobile-token', 'sess-1', { deviceId: 'dev-1', workspaceId: 'ws-1' })).agentPreset, agentPreset);
+  }
 });
 
 test('mobile session create rejects an incomplete desktop result', async (t) => {

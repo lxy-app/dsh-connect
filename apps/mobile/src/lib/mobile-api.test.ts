@@ -154,11 +154,11 @@ test('mobile session create includes an explicit preset without changing request
   const bodies: unknown[] = [];
   globalThis.fetch = async (_input, init) => {
     bodies.push(JSON.parse(String(init?.body)));
-    return new Response(JSON.stringify({ sessionId: 'sess-created', workspaceId: 'ws-1', agentPreset: 'cordis' }), {
+    return new Response(JSON.stringify({ sessionId: 'sess-created', workspaceId: 'ws-1', agentPreset: 'ptc' }), {
       status: 201, headers: { 'Content-Type': 'application/json' },
     });
   };
-  const request = { requestId: 'mcr-stable', deviceId: 'dev-1', workspaceId: 'ws-1', agentPreset: 'cordis' as const };
+  const request = { requestId: 'mcr-stable', deviceId: 'dev-1', workspaceId: 'ws-1', agentPreset: 'ptc' as const };
   await createMobileSession('https://connect.example.com', 'mobile-token', request);
   await createMobileSession('https://connect.example.com', 'mobile-token', request);
   assert.deepEqual(bodies, [request, request]);
@@ -203,10 +203,10 @@ test('session preset query validates identity and keeps unknown distinct from st
   );
 });
 
-test('session preset query accepts only the two known ready presets', async (t) => {
+test('session preset query accepts the known ready presets including readable cordis', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
-  for (const agentPreset of ['standard', 'cordis'] as const) {
+  for (const agentPreset of ['standard', 'cordis', 'ptc'] as const) {
     globalThis.fetch = async () => new Response(JSON.stringify({ sessionId: 'sess-1', workspaceId: 'ws-1', status: 'ready', agentPreset }), {
       status: 200, headers: { 'Content-Type': 'application/json' },
     });

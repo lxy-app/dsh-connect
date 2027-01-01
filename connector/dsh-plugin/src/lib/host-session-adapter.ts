@@ -439,8 +439,11 @@ export class HostSessionAdapter {
   }
 
   async create(params: SessionCreateParams): Promise<TransportEnvelope> {
-    if (params.agentPreset !== undefined && params.agentPreset !== 'standard' && params.agentPreset !== 'cordis') {
-      throw protocolError('unsupported_parameter', 'Only the standard and cordis Session presets are available remotely');
+    // DSH 0.4.1 removed the built-in cordis preset and resolves it to standard, so the
+    // Host would echo a different id than requested. Refuse before touching the Host:
+    // no orphan Session, no silent mode downgrade.
+    if (params.agentPreset !== undefined && params.agentPreset !== 'standard' && params.agentPreset !== 'ptc') {
+      throw protocolError('unsupported_parameter', 'Only the standard and ptc Session presets are available remotely; cordis was retired by DSH 0.4.1');
     }
     if (params.title !== undefined) {
       throw protocolError('unsupported_parameter', 'DSH session.create does not accept a title');
@@ -1061,7 +1064,8 @@ export class HostSessionAdapter {
     const projections = await this.#controller.projections({ sessionId: input.sessionId }, signal);
     if (projections === null) throw protocolError('not_found', `Session "${input.sessionId}" was not found`);
     const agentPreset = projections.values.agentPreset;
-    if (projections.kind !== 'sequenced' || (agentPreset !== 'standard' && agentPreset !== 'cordis')) {
+    // cordis is read-only here: pre-0.4.1 Sessions keep their logged preset id.
+    if (projections.kind !== 'sequenced' || (agentPreset !== 'standard' && agentPreset !== 'cordis' && agentPreset !== 'ptc')) {
       return { sessionId: input.sessionId, workspaceId, status: 'unknown' };
     }
     return { sessionId: input.sessionId, workspaceId, agentPreset, status: 'ready' };

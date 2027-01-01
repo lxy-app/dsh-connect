@@ -118,11 +118,11 @@ impl PromptService {
         if request
             .agent_preset
             .as_deref()
-            .is_some_and(|preset| !matches!(preset, "standard" | "cordis"))
+            .is_some_and(|preset| !matches!(preset, "standard" | "ptc"))
         {
             return Ok(command_error(
                 "invalid_request",
-                "agentPreset must be standard or cordis",
+                "agentPreset must be standard or ptc",
                 false,
             ));
         }

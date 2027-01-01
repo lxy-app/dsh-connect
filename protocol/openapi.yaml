@@ -1909,7 +1909,8 @@ paths:
         Requires an effective user-policy `prompt` scope for the desktop and workspace. The
         create requestId is durable and idempotent; send the first prompt with
         a separate requestId through the existing prompt endpoint. Optional
-        `agentPreset` accepts `standard` or `cordis`; omission follows the
+        `agentPreset` accepts `standard` (legacy) or `ptc` (agent mode); the
+        retired `cordis` preset is rejected with `invalid_request`. Omission follows the
         Host-configured default and does not imply `standard`. Explicit preset
         participates in the idempotency input; the response `agentPreset` is
         the actual preset reported by the desktop. If an explicit preset is
@@ -2262,8 +2263,9 @@ paths:
         Requires an effective user-policy `read` scope for the device, workspace and
         Session. The Connector revalidates Session ownership, then reads the Host
         `agentPreset` projection without creating a Session, resolving an Agent or
-        changing desktop defaults. `status=ready` returns `agentPreset=standard|cordis`
-        only for a sequenced projection. Migration-required, missing, empty or
+        changing desktop defaults. `status=ready` returns
+        `agentPreset=standard|cordis|ptc` (`cordis` only on Sessions created before the
+        DSH 0.4.1 upgrade) only for a sequenced projection. Migration-required, missing, empty or
         unsupported values return `status=unknown` and omit `agentPreset`; unknown
         never implies `standard`. A missing Session returns 404.
       security:

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Logger, UnknownRecord } from './types.js';
 
-/** The DSH 0.4.0-alpha.1 Host surface consumed by this connector. */
+/** The DSH 0.4.1-alpha.1 Host surface consumed by this connector. */
 export interface SessionAddress {
   readonly kind: 'session';
   readonly sessionId: string;
@@ -575,6 +575,8 @@ export interface AskUserQuestionRequest {
   readonly agent?: InteractionAgent;
   readonly signal?: AbortSignal;
   readonly wait?: { readonly callId: string; readonly timed?: boolean };
+  /** DSH 0.4.1 timed variant; mutually exclusive with `wait`. Stays on the desktop. */
+  readonly timeout?: { readonly id: string };
 }
 
 export interface AskUserQuestionAnswerItem {

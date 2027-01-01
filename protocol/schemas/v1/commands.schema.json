@@ -148,8 +148,8 @@
         },
         "agentPreset": {
           "type": "string",
-          "enum": ["standard", "cordis"],
-          "description": "Optional explicit DSH Agent preset; omit to follow the Host-configured default."
+          "enum": ["standard", "ptc"],
+          "description": "Optional explicit DSH Agent preset: standard (legacy) or ptc (agent mode). Omit to follow the Host-configured default. The retired cordis preset is rejected."
         }
       },
       "additionalProperties": false
