@@ -26,7 +26,8 @@
     "test:packaged-helpers": "DSHC_TEST_PACKAGED_HELPERS=1 vitest run test/integration/real-sshd.test.ts --testTimeout=240000 --hookTimeout=180000",
     "test:real-dsh": "DSHC_TEST_REAL_DSH=1 vitest run test/integration/real-dsh.test.ts --testTimeout=180000 --hookTimeout=180000 && npm run test:real-dsh-webview",
     "test:real-dsh-webview": "DSHC_TEST_REAL_DSH=1 electron scripts/real-dsh-webview.mjs",
-    "test:smoke": "npm run build && DSHC_DESKTOP_SMOKE=1 electron ."
+    "test:smoke": "npm run build && DSHC_DESKTOP_SMOKE=1 electron .",
+    "test:workspace-smoke": "npm run build && node scripts/workspace-visual-smoke.mjs"
   },
   "engines": {
     "node": ">=24"

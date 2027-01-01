@@ -733,8 +733,10 @@ interface DesktopShellApi {
   listConnections(): Promise<ShellConnectionSnapshot[]>
   connect(connectionId: string): Promise<void>
   disconnect(connectionId: string): Promise<void>
-  setActiveView(connectionId: string | null, bounds: Rect): Promise<void>
+  setActiveView(connectionId: string | null, bounds: Rect, options?: { preserveIdentity?: boolean }): Promise<void>
+  focusView(connectionId: string): Promise<void>
   closeInstanceView(connectionId: string): Promise<void>
+  setPresentation(state: ShellPresentationState): Promise<ShellPresentationState>
   saveProfile(input: SaveProfileInput): Promise<ConnectionProfileV1>
   deleteProfile(connectionId: string): Promise<void>
   clearWebData(connectionId: string): Promise<void>
@@ -744,11 +746,14 @@ interface DesktopShellApi {
   exportDiagnostics(): Promise<DiagnosticExportResult>
   onConnectionChanged(listener: (snapshot: ShellConnectionSnapshot) => void): () => void
   onInteractionRequired(listener: (prompt: ShellInteractionPrompt) => void): () => void
+  onWorkspaceCommand(listener: (command: WorkspaceCommand) => void): () => void
 }
 ```
 
 - 不提供通用 `invoke(channel, args)`、任意命令、任意路径、任意 URL 或 secret 读取接口。
 - `connect` 幂等：同一 profileRevision 已在连接或已连接时只返回现状 / 置前台，不递增 generation、不重启 Master。`setActiveView` 只改变可见性和 bounds；`closeInstanceView` 才执行完整断开。
+- 多连接页签由本地壳的 `openTabs + activeTabId` 表达，每个 Profile 最多一个页签；`setActiveView` 只切换活动视图，后台 `WebContentsView` 默认保留。`preserveIdentity` 仅用于本地弹窗临时隐藏远端视图，不能把活动实例身份和窗口标题清成另一状态。
+- 沉浸模式由 Renderer 请求、Main 返回实际生效状态。Main 仅在活动实例为 `ready/degraded` 时接受进入，壳视图通过原地 `addChildView` 调整 z 序，禁止先 remove 再 add 以免丢失焦点；远端视图在沉浸时使用完整 content bounds，退出恢复普通 workspace bounds。远端 DSH 仍无 Preload，不通过 CSS / DOM 注入实现。
 - `disconnect` 销毁远程 DSH 视图，重连入口由**壳层错误卡片**提供，不保留可继续发请求的远端错误页。
 - HostKey / Askpass prompt 都由 Main 下发一次性 `promptId`，绑定 generation、attemptId、phase 和有效期；回传时再次核对。秘密只存在于本次壳输入和 Main 处理路径，settle 后立即清空引用，不进入快照或日志。
 - 外部链接确认由 Main 原生对话框完成，避免为此增加通用 URL 回传 IPC。
