@@ -652,7 +652,8 @@ sequenceDiagram
 
 ### 6.5 Web 降级与页面崩溃
 
-- **Web 检查失败但固定 listener 与 Master 仍归当前 attempt**：进入 `degraded`，可保留页面，显示非阻塞错误；不自动连续刷新。恢复后由页面自身重连，必要时由用户手动刷新。
+- **Web 检查失败但固定 listener 与 Master 仍归当前 attempt**：进入 `degraded`，可保留页面，显示非阻塞错误；不自动连续刷新。恢复后由页面自身重连，必要时由用户在当前实例手动重载页面，保留 SSH、generation、Origin、partition 与 Web 数据。
+- **运行期鉴权失效**：当前精确 Origin 的 `/api/*` 返回 401 时，Main 只让匹配的当前 WebContents 单次导航到该实例的裸 Origin 登录页；`session/list` 成功后才复位防循环标记。不得读取或持久化 Token/Cookie，不得把导航目标改为远端输入或其他 Origin。
 - **返回内容不符合 DSH Web 适配**：不进入 `ready`，不加载该内容到远程视图；报告 `web_identity_mismatch`。
 - **WebContents crash / killed**：只销毁和重建页面，listener 与 Master 可保留；重建前重新验证代次、listener 和 Master 状态。安全销毁统一使用 `contentView.removeChildView(view)` + `webContents.close({ waitForBeforeUnload: false })`，不依赖会等待 `beforeunload` 的 `close()`。
 - **证书错误**：不监听并强制放行，不启用 `ignore-certificate-errors`；MVP 回环 HTTP 以外组合另行验收。

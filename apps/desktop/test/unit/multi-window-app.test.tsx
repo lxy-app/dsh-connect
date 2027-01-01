@@ -71,6 +71,7 @@ function setupWindowApp(windowContext: ShellWindowContextInfo | undefined, items
     reconnectAll: vi.fn(async () => []),
     setActiveView: vi.fn(async () => undefined),
     closeInstanceView: vi.fn(async () => undefined),
+    reloadView: vi.fn(async () => undefined),
     hibernateView: vi.fn(async () => undefined),
     wakeView: vi.fn(async () => undefined),
     getAutoHibernationTimeout: vi.fn(async () => 0),

@@ -118,6 +118,8 @@ class WindowAwareViews implements InstanceViewManager {
     this.removeMatching(connectionId, webContentsId, generation)
   }
 
+  async reload(_connectionId: string, _webContentsId: number, _generation: number): Promise<void> {}
+
   async clearWebData(_profile: ConnectionProfileV1): Promise<void> {}
 
   async setActive(connectionId: string | null, _bounds: ShellRect): Promise<void> {

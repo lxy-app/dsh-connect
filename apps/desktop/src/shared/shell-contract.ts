@@ -110,6 +110,7 @@ export interface DesktopShellApi {
   /** Returns Main-resolved context for THIS shell's window; Renderer never supplies windowId. */
   getWindowContext?(): Promise<ShellWindowContextInfo>
   closeInstanceView(connectionId: string): Promise<void>
+  reloadView(connectionId: string): Promise<void>
   setPresentation(state: ShellPresentationState): Promise<ShellPresentationState>
   hibernateView(connectionId: string): Promise<void>
   wakeView(connectionId: string): Promise<void>

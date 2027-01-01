@@ -3,10 +3,12 @@ import type { ConnectionProfileV1 } from '../../shared/profile.js'
 import type { ShellRect } from '../../shared/shell-contract.js'
 import type { InstanceViewManager } from '../connection/connection-service.js'
 import {
+  clearInstanceSessionRecovery,
   configureInstanceSession,
   configureRemoteWebContents,
   remoteWebPreferences,
   type InstanceWebPolicyOwner,
+  type InstanceWebRecoveryHooks,
 } from './web-request-policy.js'
 
 interface InstanceViewRecord {
@@ -17,6 +19,10 @@ interface InstanceViewRecord {
   connectionId: string
   generation: number
   webContentsId: number
+  recoveryHooks: InstanceWebRecoveryHooks
+  authenticationRecoveryPending: boolean
+  authenticationRecoveryEpoch: number
+  authenticationRecoveryLoadInFlight: boolean
   intentionalClose: boolean
   closed: boolean
 }
@@ -95,6 +101,39 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     const owner = this.ownerFor(profile.connectionId)
     const view = new WebContentsView({ webPreferences: remoteWebPreferences(profile.partitionKey, !app.isPackaged) })
     const contents = view.webContents
+    const recoveryHooks: InstanceWebRecoveryHooks = {
+      authenticationRequired: (webContentsId) => {
+        if (
+          webContentsId !== record.webContentsId ||
+          record.closed || record.intentionalClose || contents.isDestroyed() ||
+          this.views.get(record.connectionId) !== record ||
+          record.authenticationRecoveryPending || !owner.isNetworkAllowed()
+        ) return
+        // A runtime API 401 means the current page cannot recover its data by retrying alone.
+        // Navigate this exact view to its clean, fixed Origin; DSH owns Token -> Cookie exchange.
+        const epoch = ++record.authenticationRecoveryEpoch
+        record.authenticationRecoveryPending = true
+        record.authenticationRecoveryLoadInFlight = true
+        void contents.loadURL(owner.localOrigin()).then(
+          () => {
+            if (record.authenticationRecoveryEpoch !== epoch || this.views.get(record.connectionId) !== record) return
+            record.authenticationRecoveryLoadInFlight = false
+          },
+          () => {
+            if (record.authenticationRecoveryEpoch !== epoch || this.views.get(record.connectionId) !== record) return
+            record.authenticationRecoveryLoadInFlight = false
+            record.authenticationRecoveryPending = false
+          },
+        )
+      },
+      authenticationRecovered: (webContentsId) => {
+        if (
+          webContentsId === record.webContentsId &&
+          this.views.get(record.connectionId) === record &&
+          !record.authenticationRecoveryLoadInFlight
+        ) record.authenticationRecoveryPending = false
+      },
+    }
     const record: InstanceViewRecord = {
       view,
       contents,
@@ -103,10 +142,14 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
       connectionId: profile.connectionId,
       generation,
       webContentsId: contents.id,
+      recoveryHooks,
+      authenticationRecoveryPending: false,
+      authenticationRecoveryEpoch: 0,
+      authenticationRecoveryLoadInFlight: false,
       intentionalClose: false,
       closed: false,
     }
-    configureInstanceSession(contents.session, owner)
+    configureInstanceSession(contents.session, owner, recoveryHooks)
     configureRemoteWebContents(contents, owner)
     contents.on('render-process-gone', (_event, details) => {
       if (record.intentionalClose || record.closed) return
@@ -116,6 +159,9 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     })
     contents.on('destroyed', () => {
       record.closed = true
+      record.authenticationRecoveryEpoch += 1
+      record.authenticationRecoveryLoadInFlight = false
+      clearInstanceSessionRecovery(contents.session, record.recoveryHooks)
       if (this.views.get(record.connectionId) === record) this.views.delete(record.connectionId)
     })
     view.setBackgroundColor('#151517')
@@ -149,6 +195,18 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
       return
     }
     this.closeRecord(record)
+  }
+
+  async reload(connectionId: string, webContentsId: number, generation: number): Promise<void> {
+    const record = this.views.get(connectionId)
+    if (
+      record === undefined || record.closed || record.contents.isDestroyed() ||
+      record.webContentsId !== webContentsId || record.generation !== generation
+    ) throw new Error('web_view_not_active')
+    record.authenticationRecoveryEpoch += 1
+    record.authenticationRecoveryPending = false
+    record.authenticationRecoveryLoadInFlight = false
+    record.contents.reload()
   }
 
   async hibernate(connectionId: string, webContentsId?: number, generation?: number): Promise<void> {
@@ -213,6 +271,9 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     if (record.closed) return
     record.closed = true
     record.intentionalClose = true
+    record.authenticationRecoveryEpoch += 1
+    record.authenticationRecoveryLoadInFlight = false
+    clearInstanceSessionRecovery(record.contents.session, record.recoveryHooks)
     if (this.views.get(record.connectionId) === record) this.views.delete(record.connectionId)
     const layout = this.layouts.get(record.ownerWindowId)
     if (layout !== undefined && layout.focusedId === record.connectionId) layout.focusedId = null

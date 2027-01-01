@@ -21,14 +21,14 @@ const h = vi.hoisted(() => {
   }
   const makeSession = () => {
     const s = new MiniEmitter() as MiniEmitter & {
-      webRequest: { onBeforeRequest: () => void }
+      webRequest: { onBeforeRequest: () => void; onResponseStarted: () => void }
       setPermissionCheckHandler: () => void
       setPermissionRequestHandler: () => void
       setDevicePermissionHandler: () => void
       clearStorageData: () => Promise<void>
       clearCache: () => Promise<void>
     }
-    s.webRequest = { onBeforeRequest: () => undefined }
+    s.webRequest = { onBeforeRequest: () => undefined, onResponseStarted: () => undefined }
     s.setPermissionCheckHandler = () => undefined
     s.setPermissionRequestHandler = () => undefined
     s.setDevicePermissionHandler = () => undefined
@@ -43,6 +43,7 @@ const h = vi.hoisted(() => {
     focusCalls = 0
     constructor(id: number) { super(); this.id = id }
     loadURL(_url: string): Promise<void> { return Promise.resolve() }
+    reload(): void {}
     isDestroyed(): boolean { return this.destroyed }
     close(_opts?: { waitForBeforeUnload: boolean }): void {
       this.destroyed = true

@@ -43,6 +43,7 @@ export interface MasterAdapter {
 export interface InstanceViewManager {
   create(profile: ConnectionProfileV1, generation: number, url: string): Promise<number>
   createForWindow?(profile: ConnectionProfileV1, generation: number, url: string, windowId: number): Promise<number>
+  reload(connectionId: string, webContentsId: number, generation: number): Promise<void>
   destroy(connectionId: string, webContentsId?: number, generation?: number): Promise<void>
   hibernate?(connectionId: string, webContentsId?: number, generation?: number): Promise<void>
   clearWebData(profile: ConnectionProfileV1): Promise<void>
@@ -274,6 +275,18 @@ export class ConnectionService {
     await this.enqueue(connectionId, async () => {
       if (!this.runtimes.has(connectionId)) throw new Error('profile_not_found')
       await this.dispatch({ type: 'wake_view', connectionId })
+    })
+  }
+
+  /** Reload only the current remote page; keep SSH, generation, Origin, partition and Web data. */
+  async reloadView(connectionId: string): Promise<void> {
+    await this.enqueue(connectionId, async () => {
+      const runtime = this.runtimes.get(connectionId)
+      if (
+        runtime === undefined || runtime.webContentsId === undefined ||
+        runtime.viewState !== 'active' || !['ready', 'degraded'].includes(runtime.phase)
+      ) throw new Error('web_view_not_active')
+      await this.options.views?.reload(connectionId, runtime.webContentsId, runtime.generation)
     })
   }
 

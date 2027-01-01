@@ -411,6 +411,7 @@ function fakeMaster(port: number): CountingMaster {
 class FakeViews implements InstanceViewManager {
   readonly createCalls: Array<{ connectionId: string; generation: number; url: string; partitionKey: string }> = []
   readonly hibernateCalls: Array<{ connectionId: string; webContentsId?: number; generation?: number }> = []
+  readonly reloadCalls: Array<{ connectionId: string; webContentsId: number; generation: number }> = []
   readonly destroyCalls: Array<{ connectionId: string; webContentsId?: number; generation?: number }> = []
   readonly live = new Map<number, { generation: number; connectionId: string }>()
   nextId = 700
@@ -447,6 +448,11 @@ class FakeViews implements InstanceViewManager {
   async hibernate(connectionId: string, webContentsId?: number, generation?: number): Promise<void> {
     this.hibernateCalls.push({ connectionId, webContentsId, generation })
     this.removeMatching(connectionId, webContentsId, generation)
+  }
+
+  async reload(connectionId: string, webContentsId: number, generation: number): Promise<void> {
+    if (this.live.get(webContentsId)?.generation !== generation) throw new Error('web_view_not_active')
+    this.reloadCalls.push({ connectionId, webContentsId, generation })
   }
 
   async clearWebData(_profile: ConnectionProfileV1): Promise<void> {}
@@ -494,6 +500,14 @@ describe('ConnectionService hibernation/wake vertical slice (real listener + fix
     const generation = before.generation
     await assertPortHeld(profile.local.port)
 
+    await service.reloadView(profile.connectionId)
+    expect(views.reloadCalls).toEqual([
+      { connectionId: profile.connectionId, webContentsId: initialWebContentsId, generation },
+    ])
+    expect(service.list()[0]?.runtime.generation).toBe(generation)
+    expect(master.startCalls).toBe(1)
+    expect(master.stopCalls).toBe(0)
+
     await service.hibernateView(profile.connectionId)
     const hibernated = service.list()[0]?.runtime
     expect(hibernated?.phase).toBe('ready')
@@ -506,6 +520,8 @@ describe('ConnectionService hibernation/wake vertical slice (real listener + fix
     expect(master.startCalls).toBe(1)
     expect(master.stopCalls).toBe(0)
     expect(views.live.size).toBe(0)
+    await expect(service.reloadView(profile.connectionId)).rejects.toThrow('web_view_not_active')
+    expect(views.reloadCalls).toHaveLength(1)
     expect(views.hibernateCalls).toEqual([
       { connectionId: profile.connectionId, webContentsId: initialWebContentsId, generation },
     ])

@@ -332,9 +332,11 @@ interface InstanceMenuState {
   y: number
 }
 
-function InstanceActionMenu({ state, onClose, onEdit, onDelete }: {
+function InstanceActionMenu({ state, canReload, onClose, onReload, onEdit, onDelete }: {
   state: InstanceMenuState
+  canReload: boolean
   onClose: () => void
+  onReload: (profile: ConnectionProfileV1) => void
   onEdit: (profile: ConnectionProfileV1) => void
   onDelete: (profile: ConnectionProfileV1) => void
 }) {
@@ -365,6 +367,7 @@ function InstanceActionMenu({ state, onClose, onEdit, onDelete }: {
           <strong>{state.profile.displayName}</strong>
           <span>{hostSummary(state.profile)}</span>
         </div>
+        {canReload && <button type="button" role="menuitem" title="保留 SSH、登录状态和页面数据；未提交草稿可能丢失" onClick={() => onReload(state.profile)}>重新加载页面</button>}
         <button type="button" role="menuitem" onClick={() => onEdit(state.profile)}>编辑实例</button>
         <div className="instance-menu-separator" role="separator" />
         <button type="button" role="menuitem" className="danger" onClick={() => onDelete(state.profile)}>删除实例</button>
@@ -1398,7 +1401,7 @@ export function App() {
 
   const openInstanceMenu = (profile: ConnectionProfileV1, x: number, y: number): void => {
     const menuWidth = 196
-    const menuHeight = 156
+    const menuHeight = 196
     setActionMenu({
       profile,
       x: Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8)),
@@ -1966,6 +1969,7 @@ export function App() {
               <div className="stage-actions">
                 {['ready', 'degraded'].includes(selected.runtime.phase) ? <button type="button" className="button secondary" onClick={() => void action(() => desktopApi().disconnect(selected.profile.connectionId))}>断开连接（保留页签）</button> : <button type="button" className="button primary" onClick={() => void action(() => desktopApi().connect(selected.profile.connectionId))}>{selected.runtime.phase === 'disconnected' || selected.runtime.phase === 'error' ? '连接 DSH' : '正在连接…'}</button>}
                 <button type="button" className="button secondary" onClick={() => toggleFavorite(selected)}>{selected.profile.favorite ? '取消收藏' : '收藏实例'}</button>
+                {selected.runtime.viewState === 'active' && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" title="保留 SSH、登录状态和页面数据；未提交草稿可能丢失" onClick={() => void action(() => desktopApi().reloadView(selected.profile.connectionId))}>重新加载页面</button>}
                 {selected.runtime.viewState === 'active' && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" onClick={hibernateSelected}>休眠页面</button>}
                 {['hibernated', 'none'].includes(selected.runtime.viewState ?? 'none') && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" onClick={wakeSelected}>唤醒页面</button>}
                 <button type="button" className="button secondary" onClick={() => openEditor(selected.profile)}>实例设置</button>
@@ -2016,7 +2020,15 @@ export function App() {
         {actionMenu !== null && (
           <InstanceActionMenu
             state={actionMenu}
+            canReload={connections.some((item) =>
+              item.profile.connectionId === actionMenu.profile.connectionId &&
+              item.runtime.viewState === 'active' && ['ready', 'degraded'].includes(item.runtime.phase)
+            )}
             onClose={() => setActionMenu(null)}
+            onReload={(profile) => {
+              setActionMenu(null)
+              void action(() => desktopApi().reloadView(profile.connectionId))
+            }}
             onEdit={(profile) => openEditor(profile)}
             onDelete={(profile) => openDeleteConfirmation(profile)}
           />

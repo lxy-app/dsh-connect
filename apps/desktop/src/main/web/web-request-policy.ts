@@ -11,6 +11,12 @@ export interface InstanceWebPolicyOwner {
   openExternal(url: string): Promise<void>
 }
 
+/** Main-owned recovery hooks; response URLs are inspected only in memory and never logged. */
+export interface InstanceWebRecoveryHooks {
+  authenticationRequired(webContentsId: number): void
+  authenticationRecovered(webContentsId: number): void
+}
+
 function normalizedOrigin(url: URL): string {
   if (url.protocol === 'ws:') return `http://${url.host}`
   if (url.protocol === 'wss:') return `https://${url.host}`
@@ -56,14 +62,21 @@ export function remoteWebPreferences(partition: string, devTools: boolean): WebP
   }
 }
 
-const sessionPolicyRegistrations = new WeakMap<Session, { owner: InstanceWebPolicyOwner }>()
+const sessionPolicyRegistrations = new WeakMap<Session, {
+  owner: InstanceWebPolicyOwner
+  recovery?: InstanceWebRecoveryHooks
+}>()
 
 /**
  * Persistent partitions reuse the same Session across view rebuilds and hibernate/wake cycles.
  * EventEmitter listeners must be registered at most once per Session (reading a live owner cell),
  * otherwise every wake adds another set of listeners and eventually trips MaxListenersExceededWarning.
  */
-export function configureInstanceSession(session: Session, owner: InstanceWebPolicyOwner): void {
+export function configureInstanceSession(
+  session: Session,
+  owner: InstanceWebPolicyOwner,
+  recovery?: InstanceWebRecoveryHooks,
+): void {
   session.setPermissionCheckHandler(() => false)
   session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   session.setDevicePermissionHandler(() => false)
@@ -71,10 +84,11 @@ export function configureInstanceSession(session: Session, owner: InstanceWebPol
   const existing = sessionPolicyRegistrations.get(session)
   if (existing !== undefined) {
     existing.owner = owner
+    if (recovery !== undefined) existing.recovery = recovery
     return
   }
 
-  const entry = { owner }
+  const entry = { owner, recovery }
   sessionPolicyRegistrations.set(session, entry)
   session.on('select-usb-device', (event) => event.preventDefault())
   session.on('select-hid-device', (event) => event.preventDefault())
@@ -83,9 +97,26 @@ export function configureInstanceSession(session: Session, owner: InstanceWebPol
     const allowed = entry.owner.isNetworkAllowed() && isExpectedInstanceUrl(details.url, entry.owner.localOrigin())
     callback({ cancel: !allowed })
   })
+  session.webRequest.onResponseStarted((details) => {
+    const webContentsId = details.webContentsId
+    if (webContentsId === undefined || !isExpectedInstanceUrl(details.url, entry.owner.localOrigin())) return
+    const path = new URL(details.url).pathname
+    if (!path.startsWith('/api/')) return
+    if (details.statusCode === 401) {
+      entry.recovery?.authenticationRequired(webContentsId)
+    } else if (path === '/api/session/list' && details.statusCode >= 200 && details.statusCode < 300) {
+      entry.recovery?.authenticationRecovered(webContentsId)
+    }
+  })
   session.on('will-download', (event) => {
     event.preventDefault()
   })
+}
+
+/** Release only the closing record's hooks; a replacement view may already own this Session. */
+export function clearInstanceSessionRecovery(session: Session, recovery: InstanceWebRecoveryHooks): void {
+  const existing = sessionPolicyRegistrations.get(session)
+  if (existing?.recovery === recovery) existing.recovery = undefined
 }
 
 export function configureRemoteWebContents(contents: WebContents, owner: InstanceWebPolicyOwner): void {
