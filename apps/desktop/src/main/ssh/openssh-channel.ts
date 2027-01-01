@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { PassThrough, Readable, Writable } from 'node:stream'
 import type { MasterAdapter, MasterStartResult } from '../connection/connection-service.js'
-import type { ConnectionProfileV1 } from '../../shared/profile.js'
+import { isValidConfigPath, type ConnectionProfileV1 } from '../../shared/profile.js'
 import { isSafeErrorCode, type SafeErrorCode } from '../../shared/connection.js'
 import type { SupervisorChannel } from './loopback-listener.js'
+import {
+  defaultSystemKnownHostsPath,
+  prepareProxyJumpHome,
+  proxyJumpHomeConfigPath,
+  removeProxyJumpHome,
+} from './proxy-jump.js'
 import {
   FRAME_KIND,
   SupervisorClient,
@@ -465,6 +471,7 @@ export class OpenSshMasterAdapter implements MasterAdapter {
   private primaryMasterExitListener?: (event: MasterExitEvent) => void
   private readonly sessions = new Map<string, MasterSession>()
   private readonly attemptChannels = new Map<string, Set<OpenSshChannel>>()
+  private readonly attemptHomes = new Map<string, { generation: number; homePath: string }>()
   private shutdownPromise: Promise<void> | null = null
 
   constructor(options: OpenSshMasterAdapterOptions = {}) {
@@ -492,51 +499,83 @@ export class OpenSshMasterAdapter implements MasterAdapter {
     this.primaryMasterExitListener = listener
   }
 
-  async startMaster(profile: ConnectionProfileV1, generation: number, attemptId: string): Promise<MasterStartResult> {
+  async startMaster(
+    profile: ConnectionProfileV1,
+    generation: number,
+    attemptId: string,
+    homePath?: string,
+  ): Promise<MasterStartResult> {
     if (!isValidOpaqueId(attemptId) || !Number.isInteger(generation) || generation < 0) {
       throw new SupervisorClientError('profile_invalid', 'profile_invalid')
     }
-    await this.ensureClientStarted()
-    const params = this.buildStartMasterParams(profile, generation, attemptId)
 
-    const previous = this.sessions.get(attemptId)
-    if (previous !== undefined) {
-      for (const ch of this.attemptChannels.get(attemptId) ?? []) void ch.kill()
+    if (homePath !== undefined && (!isValidConfigPath(homePath) || homePath === '/')) {
+      throw new SupervisorClientError('profile_invalid', 'profile_invalid')
     }
 
-    const session: MasterSession = {
-      attemptId,
-      generation,
-      connectionId: profile.connectionId,
-      pid: 0,
-      controlPath: '',
-      stopping: false,
-      exitEvent: null,
+    if (homePath !== undefined) {
+      await this.cleanupAttemptHome(attemptId)
+      const systemKh = this.options.systemKnownHostsPath ?? defaultSystemKnownHostsPath()
+      await prepareProxyJumpHome({
+        homePath,
+        ...(profile.ssh.configPath !== undefined ? { configPath: profile.ssh.configPath } : {}),
+        systemKnownHostsPath: systemKh,
+        ...(this.options.appKnownHostsPath !== undefined && this.options.appKnownHostsPath !== systemKh
+          ? { appKnownHostsPath: this.options.appKnownHostsPath }
+          : {}),
+        ...(this.options.globalKnownHostsPath !== undefined
+          ? { globalKnownHostsPath: this.options.globalKnownHostsPath }
+          : {}),
+      })
+      this.attemptHomes.set(attemptId, { generation, homePath })
     }
-    this.sessions.set(attemptId, session)
 
-    let started: unknown
     try {
-      started = await this.client.sendRequest(
-        'start_master',
-        params,
-        this.options.startCommandTimeoutMs ?? 15_000,
-      )
+      await this.ensureClientStarted()
+      const params = this.buildStartMasterParams(profile, generation, attemptId, homePath)
+
+      const previous = this.sessions.get(attemptId)
+      if (previous !== undefined) {
+        for (const ch of this.attemptChannels.get(attemptId) ?? []) void ch.kill()
+      }
+
+      const session: MasterSession = {
+        attemptId,
+        generation,
+        connectionId: profile.connectionId,
+        pid: 0,
+        controlPath: '',
+        stopping: false,
+        exitEvent: null,
+      }
+      this.sessions.set(attemptId, session)
+
+      let started: unknown
+      try {
+        started = await this.client.sendRequest(
+          'start_master',
+          params,
+          this.options.startCommandTimeoutMs ?? 15_000,
+        )
+      } catch (error) {
+        if (this.sessions.get(attemptId) === session) this.sessions.delete(attemptId)
+        throw remapSupervisorError(error, 'start', 'tunnel_start_failed')
+      }
+
+      const parsed = parseStartMasterResult(started)
+      if (parsed === null) {
+        await this.bestEffortStopAttempt(attemptId, generation)
+        if (this.sessions.get(attemptId) === session) this.sessions.delete(attemptId)
+        throw new SupervisorClientError('tunnel_start_failed', 'protocol_error')
+      }
+      session.pid = parsed.pid
+      session.controlPath = parsed.controlPath
+
+      return await this.waitForMasterReady(session)
     } catch (error) {
-      if (this.sessions.get(attemptId) === session) this.sessions.delete(attemptId)
-      throw remapSupervisorError(error, 'start', 'tunnel_start_failed')
+      if (homePath !== undefined) await this.cleanupAttemptHome(attemptId, generation)
+      throw error
     }
-
-    const parsed = parseStartMasterResult(started)
-    if (parsed === null) {
-      await this.bestEffortStopAttempt(attemptId, generation)
-      if (this.sessions.get(attemptId) === session) this.sessions.delete(attemptId)
-      throw new SupervisorClientError('tunnel_start_failed', 'protocol_error')
-    }
-    session.pid = parsed.pid
-    session.controlPath = parsed.controlPath
-
-    return this.waitForMasterReady(session)
   }
 
   async checkMaster(_profile: ConnectionProfileV1, generation: number, attemptId: string): Promise<boolean> {
@@ -656,6 +695,7 @@ export class OpenSshMasterAdapter implements MasterAdapter {
 
     if (this.sessions.get(attemptId) === session) this.sessions.delete(attemptId)
     await this.killLocalAttemptChannels(attemptId)
+    await this.cleanupAttemptHome(attemptId, generation)
   }
 
   shutdown(): Promise<void> {
@@ -670,8 +710,23 @@ export class OpenSshMasterAdapter implements MasterAdapter {
       await Promise.allSettled(kills)
       this.attemptChannels.clear()
       this.sessions.clear()
+      await this.cleanupAllAttemptHomes()
     })().catch(() => undefined)
     return this.shutdownPromise
+  }
+
+  private async cleanupAttemptHome(attemptId: string, generation?: number): Promise<void> {
+    const entry = this.attemptHomes.get(attemptId)
+    if (entry === undefined) return
+    if (generation !== undefined && entry.generation !== generation) return
+    this.attemptHomes.delete(attemptId)
+    await removeProxyJumpHome(entry.homePath).catch(() => undefined)
+  }
+
+  private async cleanupAllAttemptHomes(): Promise<void> {
+    const entries = [...this.attemptHomes.values()]
+    this.attemptHomes.clear()
+    await Promise.allSettled(entries.map(async (entry) => removeProxyJumpHome(entry.homePath)))
   }
 
   private async ensureClientStarted(): Promise<void> {
@@ -686,6 +741,7 @@ export class OpenSshMasterAdapter implements MasterAdapter {
     profile: ConnectionProfileV1,
     generation: number,
     attemptId: string,
+    isolatedHomePath?: string,
   ): Record<string, unknown> {
     const authMethod = profile.ssh.authMethod
     const params: Record<string, unknown> = {
@@ -699,6 +755,21 @@ export class OpenSshMasterAdapter implements MasterAdapter {
       params.connectionId = profile.connectionId
     }
     if (profile.ssh.user !== undefined) params.user = profile.ssh.user
+    if (profile.ssh.configPath !== undefined) {
+      if (!isValidConfigPath(profile.ssh.configPath)) {
+        throw new SupervisorClientError('profile_invalid', 'profile_invalid')
+      }
+      params.configPath = profile.ssh.configPath
+    }
+    if (isolatedHomePath !== undefined) {
+      // Both outer Master and inner jump (which inherits outer -F) read the hardened isolated config.
+      params.configPath = proxyJumpHomeConfigPath(isolatedHomePath)
+      params.homePath = isolatedHomePath
+      params.systemKnownHostsPath = this.options.systemKnownHostsPath ?? defaultSystemKnownHostsPath()
+      if (this.options.appKnownHostsPath !== undefined) {
+        params.appKnownHostsPath = this.options.appKnownHostsPath
+      }
+    }
 
     const askpass = this.resolveAskpass(profile, attemptId)
     if (authMethod === 'agent') {

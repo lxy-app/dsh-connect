@@ -16,6 +16,7 @@ export const REMOTE_LOOPBACK_HOSTS = ['127.0.0.1', '::1'] as const
 export const PARTITION_KEY_PREFIX = 'persist:dshc-instance-'
 export const DEFAULT_RECONNECT_MAX_ATTEMPTS = 5
 export const DEFAULT_PROFILE_COLOR = '#3b82f6'
+export const MAX_CONFIG_PATH_BYTES = 1024
 
 export const AUTH_METHODS = ['agent', 'private_key', 'password'] as const
 export type AuthMethod = (typeof AUTH_METHODS)[number]
@@ -28,6 +29,7 @@ export interface SshProfileConfig {
   port: number
   authMethod: AuthMethod
   privateKeyPath?: string
+  configPath?: string
   credentialId?: string
 }
 
@@ -74,6 +76,33 @@ export interface ProfileStoreV1 {
   profiles: ConnectionProfileV1[]
 }
 
+function sameDomainValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
+    return left.every((value, index) => sameDomainValue(value, right[index]))
+  }
+  if (isPlainRecord(left) || isPlainRecord(right)) {
+    if (!isPlainRecord(left) || !isPlainRecord(right)) return false
+    const leftKeys = Object.keys(left).sort()
+    const rightKeys = Object.keys(right).sort()
+    return sameDomainValue(leftKeys, rightKeys) && leftKeys.every((key) =>
+      Object.prototype.hasOwnProperty.call(right, key) && sameDomainValue(left[key], right[key]))
+  }
+  return false
+}
+
+/** Only transport-affecting changes advance the reducer guard revision. */
+export function hasConnectionConfigurationChanged(
+  previous: Pick<ConnectionProfileV1, 'ssh' | 'remote' | 'local' | 'reconnect'>,
+  next: Pick<ConnectionProfileV1, 'ssh' | 'remote' | 'local' | 'reconnect'>,
+): boolean {
+  return !sameDomainValue(previous.ssh, next.ssh) ||
+    !sameDomainValue(previous.remote, next.remote) ||
+    !sameDomainValue(previous.local, next.local) ||
+    !sameDomainValue(previous.reconnect, next.reconnect)
+}
+
 /** Draft accepted from IPC / import before Store derives fixed fields. */
 export interface SaveProfileInput {
   connectionId?: string
@@ -89,8 +118,38 @@ export interface SaveProfileInput {
     port?: number
     authMethod?: AuthMethod
     privateKeyPath?: string
+    configPath?: string
     credentialId?: string
   }
+  remote?: {
+    host?: RemoteHost
+    port?: number
+  }
+  local?: {
+    host?: typeof LOCAL_LISTEN_HOST
+    port?: number
+  }
+  partitionKey?: string
+  reconnect?: {
+    enabled?: boolean
+    maxAttempts?: number
+  }
+}
+
+/**
+ * Update patch accepted from UI/Service metadata toggles. Every field is optional on update so
+ * callers can send minimal patches (e.g. only `favorite` or `group`) with `profileRevision`;
+ * create (`connectionId` omitted) still validates `displayName` and `ssh` strictly at runtime.
+ */
+export interface SaveProfilePatchInput {
+  connectionId?: string
+  profileRevision?: number
+  displayName?: string
+  color?: string
+  group?: string
+  favorite?: boolean
+  note?: string
+  ssh?: Partial<SshProfileConfig>
   remote?: {
     host?: RemoteHost
     port?: number
@@ -155,6 +214,8 @@ const UUID_CANONICAL_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 const CONTROL_CHARS_RE = /[\p{Cc}\u2028\u2029]/u
 const TARGET_USER_FORBIDDEN_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u
+const TARGET_METACHAR_FORBIDDEN_RE = /["'`$;&|<>]/u
+const USER_CHARSET_RE = /^[A-Za-z0-9_.-]+$/
 const WHITESPACE_RE = /\s/u
 const COLOR_RE = /^(?:#[0-9a-fA-F]{3}|#[0-9a-fA-F]{4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|[a-zA-Z][a-zA-Z0-9-]{0,31})$/
 const CREDENTIAL_ID_RE = /^[A-Za-z0-9._:-]+$/
@@ -311,12 +372,57 @@ function checkRequiredKeys(
   }
 }
 
+const utf8ByteLength = (value: string): number => new TextEncoder().encode(value).length
+
+/** Pure boolean predicate matching validateTarget acceptance (a strict subset of Rust validate_target). */
+export function isValidSshTarget(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.trim() === value &&
+    value.length <= 255 &&
+    utf8ByteLength(value) <= 255 &&
+    !value.startsWith('-') &&
+    !TARGET_USER_FORBIDDEN_RE.test(value) &&
+    !WHITESPACE_RE.test(value) &&
+    !value.includes('@') &&
+    !value.includes('/') &&
+    !value.includes('\\') &&
+    !TARGET_METACHAR_FORBIDDEN_RE.test(value)
+  )
+}
+
+/** Pure boolean predicate matching validateUser acceptance (matches Rust validate_user charset). */
+export function isValidSshUser(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.trim() === value &&
+    value.length <= 64 &&
+    !value.startsWith('-') &&
+    USER_CHARSET_RE.test(value)
+  )
+}
+
+/** Pure boolean predicate for absolute custom SSH config paths (stricter subset of Rust validate_abs_path). */
+export function isValidConfigPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.trim() === value &&
+    value.startsWith('/') &&
+    !value.startsWith('-') &&
+    utf8ByteLength(value) <= MAX_CONFIG_PATH_BYTES &&
+    !CONTROL_CHARS_RE.test(value)
+  )
+}
+
 function validateTarget(value: unknown, path: string, issues: IssueCollector): value is string {
   if (typeof value !== 'string') {
     issues.add(path, 'invalid_type', 'ssh target must be a string')
     return false
   }
-  if (value.length === 0 || value.trim() !== value || value.length > 255) {
+  if (value.length === 0 || value.trim() !== value || value.length > 255 || utf8ByteLength(value) > 255) {
     issues.add(path, 'invalid_target', 'ssh target must be non-empty without leading/trailing whitespace')
     return false
   }
@@ -329,11 +435,16 @@ function validateTarget(value: unknown, path: string, issues: IssueCollector): v
     return false
   }
   // Prevent user@host from overriding `-l user`, and URL/path smuggling.
-  if (value.includes('@') || value.includes('/') || value.includes('\\')) {
+  if (
+    value.includes('@') ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    TARGET_METACHAR_FORBIDDEN_RE.test(value)
+  ) {
     issues.add(path, 'invalid_target', 'ssh target must be a hostname, IP, or alias without @ or path separators')
     return false
   }
-  return true
+  return isValidSshTarget(value)
 }
 
 function validateUser(value: unknown, path: string, issues: IssueCollector): value is string {
@@ -349,11 +460,35 @@ function validateUser(value: unknown, path: string, issues: IssueCollector): val
     issues.add(path, 'option_injection', 'ssh user must not start with -')
     return false
   }
-  if (TARGET_USER_FORBIDDEN_RE.test(value) || WHITESPACE_RE.test(value) || value.includes(':')) {
-    issues.add(path, 'invalid_user', 'ssh user must not contain whitespace, control characters, or colon')
+  if (!USER_CHARSET_RE.test(value)) {
+    issues.add(path, 'invalid_user', 'ssh user must contain only ASCII letters, digits, underscore, dash, or dot')
     return false
   }
-  return true
+  return isValidSshUser(value)
+}
+
+function validateConfigPath(value: unknown, path: string, issues: IssueCollector): value is string {
+  if (typeof value !== 'string') {
+    issues.add(path, 'invalid_type', 'configPath must be a string')
+    return false
+  }
+  if (value.length === 0 || value.trim() !== value) {
+    issues.add(path, 'invalid_config_path', 'configPath must be non-empty without leading/trailing whitespace')
+    return false
+  }
+  if (value.startsWith('-')) {
+    issues.add(path, 'option_injection', 'configPath must not start with -')
+    return false
+  }
+  if (!value.startsWith('/') || utf8ByteLength(value) > MAX_CONFIG_PATH_BYTES) {
+    issues.add(path, 'invalid_config_path', 'configPath must be an absolute path within the byte limit')
+    return false
+  }
+  if (CONTROL_CHARS_RE.test(value)) {
+    issues.add(path, 'control_character', 'configPath must not contain control characters')
+    return false
+  }
+  return isValidConfigPath(value)
 }
 
 function validatePrivateKeyPath(value: unknown, path: string, issues: IssueCollector): value is string {
@@ -361,12 +496,16 @@ function validatePrivateKeyPath(value: unknown, path: string, issues: IssueColle
     issues.add(path, 'invalid_type', 'privateKeyPath must be a string')
     return false
   }
-  if (value.length === 0 || value.trim() !== value || value.length > 1024) {
+  if (value.length === 0 || value.trim() !== value || utf8ByteLength(value) > 1024) {
     issues.add(path, 'invalid_private_key_path', 'privateKeyPath must be non-empty without leading/trailing spaces')
     return false
   }
   if (value.startsWith('-')) {
     issues.add(path, 'option_injection', 'privateKeyPath must not start with -')
+    return false
+  }
+  if (!value.startsWith('/')) {
+    issues.add(path, 'invalid_private_key_path', 'privateKeyPath must be an absolute path')
     return false
   }
   if (CONTROL_CHARS_RE.test(value)) {
@@ -400,7 +539,7 @@ function validateDisplayName(value: unknown, path: string, issues: IssueCollecto
   return true
 }
 
-const SSH_KEYS = ['target', 'user', 'port', 'authMethod', 'privateKeyPath', 'credentialId'] as const
+const SSH_KEYS = ['target', 'user', 'port', 'authMethod', 'privateKeyPath', 'configPath', 'credentialId'] as const
 const REMOTE_KEYS = ['host', 'port'] as const
 const LOCAL_KEYS = ['host', 'port'] as const
 const RECONNECT_KEYS = ['enabled', 'maxAttempts'] as const
@@ -441,7 +580,15 @@ function collectSshIssues(
   value: unknown,
   path: string,
   issues: IssueCollector,
-): { target: string; user?: string; port: number; authMethod: AuthMethod; privateKeyPath?: string; credentialId?: string } | null {
+): {
+  target: string
+  user?: string
+  port: number
+  authMethod: AuthMethod
+  privateKeyPath?: string
+  configPath?: string
+  credentialId?: string
+} | null {
   const obj = requireObject(value, path, issues)
   if (!obj) return null
   checkExactKeys(obj, SSH_KEYS, path, issues)
@@ -467,6 +614,18 @@ function collectSshIssues(
   if (obj.privateKeyPath !== undefined && validatePrivateKeyPath(obj.privateKeyPath, `${path}.privateKeyPath`, issues)) {
     privateKeyPath = obj.privateKeyPath
   }
+  // Cross-field invariant aligned with native supervisor protocol.rs: private_key requires an
+  // absolute privateKeyPath; agent/password must never carry one. Fixed issue codes only, never echo paths.
+  if (authMethod === 'private_key' && obj.privateKeyPath === undefined) {
+    issues.add(`${path}.privateKeyPath`, 'private_key_path_required', 'private_key authMethod requires privateKeyPath')
+  }
+  if ((authMethod === 'agent' || authMethod === 'password') && obj.privateKeyPath !== undefined) {
+    issues.add(`${path}.privateKeyPath`, 'private_key_path_not_allowed', 'privateKeyPath is only allowed for private_key authMethod')
+  }
+  let configPath: string | undefined
+  if (obj.configPath !== undefined && validateConfigPath(obj.configPath, `${path}.configPath`, issues)) {
+    configPath = obj.configPath
+  }
   let credentialId: string | undefined
   if (obj.credentialId !== undefined) {
     if (typeof obj.credentialId === 'string' && obj.credentialId.length <= 128 && CREDENTIAL_ID_RE.test(obj.credentialId)) {
@@ -483,10 +642,12 @@ function collectSshIssues(
     port: number
     authMethod: AuthMethod
     privateKeyPath?: string
+    configPath?: string
     credentialId?: string
   } = { target: obj.target as string, port, authMethod }
   if (user !== undefined) result.user = user
   if (privateKeyPath !== undefined) result.privateKeyPath = privateKeyPath
+  if (configPath !== undefined) result.configPath = configPath
   if (credentialId !== undefined) result.credentialId = credentialId
   return result
 }
@@ -891,6 +1052,9 @@ export function createConnectionProfile(input: unknown, context: CreateProfileCo
           ...(sshInput.privateKeyPath !== undefined && sshInput.privateKeyPath !== ''
             ? { privateKeyPath: sshInput.privateKeyPath }
             : {}),
+          ...(sshInput.configPath !== undefined && sshInput.configPath !== ''
+            ? { configPath: sshInput.configPath }
+            : {}),
           ...(sshInput.credentialId !== undefined && sshInput.credentialId !== ''
             ? { credentialId: sshInput.credentialId }
             : {}),
@@ -1000,6 +1164,9 @@ export function updateConnectionProfile(
       ...(patchSsh.privateKeyPath !== undefined && patchSsh.privateKeyPath !== ''
         ? { privateKeyPath: patchSsh.privateKeyPath as string }
         : {}),
+      ...(patchSsh.configPath !== undefined && patchSsh.configPath !== ''
+        ? { configPath: patchSsh.configPath as string }
+        : {}),
       ...(patchSsh.credentialId !== undefined && patchSsh.credentialId !== ''
         ? { credentialId: patchSsh.credentialId as string }
         : {}),
@@ -1009,6 +1176,9 @@ export function updateConnectionProfile(
     }
     if (patchSsh.privateKeyPath === '' || (patchSsh.privateKeyPath === undefined && Object.prototype.hasOwnProperty.call(patchSsh, 'privateKeyPath'))) {
       delete next.ssh.privateKeyPath
+    }
+    if (patchSsh.configPath === '' || (patchSsh.configPath === undefined && Object.prototype.hasOwnProperty.call(patchSsh, 'configPath'))) {
+      delete next.ssh.configPath
     }
     if (patchSsh.credentialId === '' || (patchSsh.credentialId === undefined && Object.prototype.hasOwnProperty.call(patchSsh, 'credentialId'))) {
       delete next.ssh.credentialId
@@ -1048,6 +1218,7 @@ export function updateConnectionProfile(
     delete next.lastSafeError
   }
 
+  next.profileRevision = hasConnectionConfigurationChanged(base, next) ? base.profileRevision + 1 : base.profileRevision
   return parseConnectionProfileV1(next)
 }
 

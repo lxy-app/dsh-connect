@@ -43,6 +43,8 @@ pub struct ConnectionSpec {
     pub user: Option<String>,
     pub port: u16,
     pub private_key_path: Option<String>,
+    pub config_path: Option<String>,
+    pub home_path: Option<String>,
     pub system_known_hosts: String,
     pub app_known_hosts: Option<String>,
     pub global_known_hosts: String,
@@ -55,6 +57,8 @@ impl ConnectionSpec {
         user: Option<&str>,
         port: u64,
         private_key_path: Option<&str>,
+        config_path: Option<&str>,
+        home_path: Option<&str>,
         system_known_hosts: &str,
         app_known_hosts: Option<&str>,
         global_known_hosts: &str,
@@ -73,6 +77,17 @@ impl ConnectionSpec {
                 ));
             }
         }
+        if let Some(cp) = config_path {
+            validate_abs_path(cp)?;
+        }
+        if let Some(hp) = home_path {
+            validate_abs_path(hp)?;
+            if hp == "/" {
+                return Err(SupervisorError::profile(
+                    "homePath must not be filesystem root",
+                ));
+            }
+        }
         // Validate known_hosts quoting up front.
         build_known_hosts_value(system_known_hosts, app_known_hosts)?;
         validate_global_known_hosts(global_known_hosts)?;
@@ -81,6 +96,8 @@ impl ConnectionSpec {
             user: user.map(str::to_owned),
             port,
             private_key_path: private_key_path.map(str::to_owned),
+            config_path: config_path.map(str::to_owned),
+            home_path: home_path.map(str::to_owned),
             system_known_hosts: system_known_hosts.to_owned(),
             app_known_hosts: app_known_hosts.map(str::to_owned),
             global_known_hosts: global_known_hosts.to_owned(),
@@ -93,6 +110,10 @@ impl ConnectionSpec {
 }
 
 fn append_target_options(args: &mut Vec<String>, spec: &ConnectionSpec) {
+    if let Some(config_path) = &spec.config_path {
+        args.push("-F".to_owned());
+        args.push(config_path.clone());
+    }
     if let Some(user) = &spec.user {
         args.push("-l".to_owned());
         args.push(user.clone());
@@ -133,6 +154,8 @@ fn append_common_options(
         "PermitLocalCommand=no".to_owned(),
         "-o".to_owned(),
         "RemoteCommand=none".to_owned(),
+        "-o".to_owned(),
+        "KnownHostsCommand=none".to_owned(),
     ] {
         args.push(entry);
     }
@@ -343,10 +366,23 @@ pub fn apply_env_clear_and_set(cmd: &mut std::process::Command, env: &[(OsString
     }
 }
 
+/// Overrides child `HOME` only when an explicit isolated homePath was validated and supplied.
+/// When `home_path` is `None` the environment vector is untouched (direct connections unchanged).
+pub fn apply_home_override(env: &mut Vec<(OsString, OsString)>, home_path: Option<&str>) {
+    if let Some(home) = home_path {
+        env.retain(|(k, _)| k != OsStr::new("HOME"));
+        env.push((OsString::from("HOME"), OsString::from(home)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::validate::validate_target;
+
+    fn svec(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
 
     fn sample_spec() -> ConnectionSpec {
         ConnectionSpec::validated(
@@ -354,6 +390,24 @@ mod tests {
             Some("developer"),
             2222,
             Some("/Users/test/.ssh/id_ed25519"),
+            None,
+            None,
+            "/Users/test/.ssh/known_hosts",
+            Some("/Users/test/Library/Application Support/DSH/known_hosts"),
+            "/etc/ssh/ssh_known_hosts",
+            true,
+        )
+        .unwrap()
+    }
+
+    fn sample_spec_with_config() -> ConnectionSpec {
+        ConnectionSpec::validated(
+            "dev.example.com",
+            Some("developer"),
+            2222,
+            Some("/Users/test/.ssh/id_ed25519"),
+            Some("/Users/test/Library/Application Support/SSH/custom_config"),
+            None,
             "/Users/test/.ssh/known_hosts",
             Some("/Users/test/Library/Application Support/DSH/known_hosts"),
             "/etc/ssh/ssh_known_hosts",
@@ -387,6 +441,7 @@ mod tests {
             "ForwardX11=no",
             "PermitLocalCommand=no",
             "RemoteCommand=none",
+            "KnownHostsCommand=none",
             "BatchMode=yes",
             "NumberOfPasswordPrompts=0",
             "ServerAliveInterval=15",
@@ -410,6 +465,8 @@ mod tests {
             "example.invalid",
             None,
             22,
+            None,
+            None,
             None,
             "/Users/t/.ssh/known_hosts",
             None,
@@ -579,6 +636,8 @@ mod tests {
             None,
             22,
             Some("/tmp/k"),
+            None,
+            None,
             "/tmp/kh",
             None,
             "/etc/ssh/ssh_known_hosts",
@@ -588,35 +647,219 @@ mod tests {
     }
 
     #[test]
+    fn config_path_is_validated_and_passed_as_independent_f_argv_to_all_ssh_calls() {
+        let spec = sample_spec_with_config();
+        let expected_path = "/Users/test/Library/Application Support/SSH/custom_config";
+        let master = build_master_args(&spec, "/tmp/m.sock", MasterAuthMode::Batch).unwrap();
+        let channel = build_channel_args(&spec, "/tmp/m.sock", "127.0.0.1", 3080).unwrap();
+        let check = build_master_check_args(&spec, "/tmp/m.sock").unwrap();
+        for args in [&master, &channel, &check] {
+            let f_pos = args.iter().position(|a| a == "-F").expect("-F present");
+            assert_eq!(args[f_pos + 1], expected_path);
+            assert_eq!(args.iter().filter(|a| *a == "-F").count(), 1);
+            assert_eq!(args.last().map(String::as_str), Some("dev.example.com"));
+        }
+        assert!(master
+            .windows(2)
+            .any(|w| w == ["-o", "KnownHostsCommand=none"]));
+        assert!(channel
+            .windows(2)
+            .any(|w| w == ["-o", "KnownHostsCommand=none"]));
+
+        let default_spec = sample_spec();
+        assert!(
+            !build_master_args(&default_spec, "/tmp/m.sock", MasterAuthMode::Batch)
+                .unwrap()
+                .contains(&"-F".to_owned())
+        );
+
+        for bad in [
+            "",
+            "relative.conf",
+            "../ssh_config",
+            "-F",
+            "/tmp/bad\npath",
+            "/tmp/bad\0path",
+        ] {
+            assert!(
+                ConnectionSpec::validated(
+                    "ok.example",
+                    None,
+                    22,
+                    None,
+                    Some(bad),
+                    None,
+                    "/tmp/kh",
+                    None,
+                    "/etc/ssh/ssh_known_hosts",
+                    false,
+                )
+                .is_err(),
+                "bad config_path accepted: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn home_path_overrides_env_only_when_present_and_leaves_argv_unchanged() {
+        let parent = vec![
+            (OsString::from("HOME"), OsString::from("/Users/real")),
+            (
+                OsString::from("SSH_AUTH_SOCK"),
+                OsString::from("/tmp/agent.sock"),
+            ),
+        ];
+        let base_env = build_openssh_env(&parent, false, None);
+
+        // None leaves environment byte-for-byte unchanged (direct connections unchanged).
+        let mut direct_env = base_env.clone();
+        apply_home_override(&mut direct_env, None);
+        assert_eq!(direct_env, base_env);
+
+        // Some(home) replaces HOME exactly once without touching SSH_AUTH_SOCK or PATH.
+        let mut proxy_env = base_env.clone();
+        apply_home_override(&mut proxy_env, Some("/tmp/dshc-pj-home-test/home"));
+        let homes: Vec<_> = proxy_env
+            .iter()
+            .filter(|(k, _)| k == OsStr::new("HOME"))
+            .collect();
+        assert_eq!(homes.len(), 1);
+        assert_eq!(homes[0].1, OsString::from("/tmp/dshc-pj-home-test/home"));
+        assert!(proxy_env
+            .iter()
+            .any(|(k, v)| k == OsStr::new("SSH_AUTH_SOCK") && v == OsStr::new("/tmp/agent.sock")));
+
+        // home_path never changes Master/channel/check argv for identical remaining spec fields.
+        let base_spec = sample_spec_with_config();
+        let home_spec = ConnectionSpec::validated(
+            "dev.example.com",
+            Some("developer"),
+            2222,
+            Some("/Users/test/.ssh/id_ed25519"),
+            Some("/Users/test/Library/Application Support/SSH/custom_config"),
+            Some("/tmp/dshc-pj-home-test/home"),
+            "/Users/test/.ssh/known_hosts",
+            Some("/Users/test/Library/Application Support/DSH/known_hosts"),
+            "/etc/ssh/ssh_known_hosts",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            home_spec.home_path.as_deref(),
+            Some("/tmp/dshc-pj-home-test/home")
+        );
+        assert_eq!(
+            build_master_args(&home_spec, "/tmp/m.sock", MasterAuthMode::Batch).unwrap(),
+            build_master_args(&base_spec, "/tmp/m.sock", MasterAuthMode::Batch).unwrap()
+        );
+        assert_eq!(
+            build_channel_args(&home_spec, "/tmp/m.sock", "127.0.0.1", 3080).unwrap(),
+            build_channel_args(&base_spec, "/tmp/m.sock", "127.0.0.1", 3080).unwrap()
+        );
+        assert_eq!(
+            build_master_check_args(&home_spec, "/tmp/m.sock").unwrap(),
+            build_master_check_args(&base_spec, "/tmp/m.sock").unwrap()
+        );
+
+        for bad_home in ["", "relative/home", "/", "-home", "/tmp/bad\nhome"] {
+            assert!(ConnectionSpec::validated(
+                "ok.example",
+                None,
+                22,
+                None,
+                None,
+                Some(bad_home),
+                "/tmp/kh",
+                None,
+                "/etc/ssh/ssh_known_hosts",
+                false,
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
     fn matches_ts_openssh_args_exact_arrays() {
-        // Expected arrays captured directly from executing src/main/ssh/openssh-args.ts via Node.
+        // Expected arrays generated directly by executing src/main/ssh/openssh-args.ts.
         let spec = sample_spec();
-        let batch: Vec<String> = ["-M".to_owned(), "-N".to_owned(), "-T".to_owned(), "-a".to_owned(), "-x".to_owned(), "-l".to_owned(), "developer".to_owned(), "-p".to_owned(), "2222".to_owned(), "-i".to_owned(), "/Users/test/.ssh/id_ed25519".to_owned(), "-S".to_owned(), "/tmp/dshc-test/master.sock".to_owned(), "-o".to_owned(), "ControlMaster=yes".to_owned(), "-o".to_owned(), "ControlPersist=no".to_owned(), "-o".to_owned(), "UpdateHostKeys=no".to_owned(), "-o".to_owned(), "StrictHostKeyChecking=yes".to_owned(), "-o".to_owned(), "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"".to_owned(), "-o".to_owned(), "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts".to_owned(), "-o".to_owned(), "CheckHostIP=no".to_owned(), "-o".to_owned(), "ClearAllForwardings=yes".to_owned(), "-o".to_owned(), "Tunnel=no".to_owned(), "-o".to_owned(), "ForwardAgent=no".to_owned(), "-o".to_owned(), "ForwardX11=no".to_owned(), "-o".to_owned(), "PermitLocalCommand=no".to_owned(), "-o".to_owned(), "RemoteCommand=none".to_owned(), "-o".to_owned(), "BatchMode=yes".to_owned(), "-o".to_owned(), "NumberOfPasswordPrompts=0".to_owned(), "-o".to_owned(), "ServerAliveInterval=15".to_owned(), "-o".to_owned(), "ServerAliveCountMax=3".to_owned(), "-o".to_owned(), "TCPKeepAlive=yes".to_owned(), "dev.example.com".to_owned()].into_iter().collect::<Vec<String>>();
-        let interactive: Vec<String> = ["-M".to_owned(), "-N".to_owned(), "-T".to_owned(), "-a".to_owned(), "-x".to_owned(), "-l".to_owned(), "developer".to_owned(), "-p".to_owned(), "2222".to_owned(), "-i".to_owned(), "/Users/test/.ssh/id_ed25519".to_owned(), "-S".to_owned(), "/tmp/dshc-test/master.sock".to_owned(), "-o".to_owned(), "ControlMaster=yes".to_owned(), "-o".to_owned(), "ControlPersist=no".to_owned(), "-o".to_owned(), "UpdateHostKeys=no".to_owned(), "-o".to_owned(), "StrictHostKeyChecking=yes".to_owned(), "-o".to_owned(), "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"".to_owned(), "-o".to_owned(), "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts".to_owned(), "-o".to_owned(), "CheckHostIP=no".to_owned(), "-o".to_owned(), "ClearAllForwardings=yes".to_owned(), "-o".to_owned(), "Tunnel=no".to_owned(), "-o".to_owned(), "ForwardAgent=no".to_owned(), "-o".to_owned(), "ForwardX11=no".to_owned(), "-o".to_owned(), "PermitLocalCommand=no".to_owned(), "-o".to_owned(), "RemoteCommand=none".to_owned(), "-o".to_owned(), "BatchMode=no".to_owned(), "-o".to_owned(), "NumberOfPasswordPrompts=1".to_owned(), "-o".to_owned(), "ServerAliveInterval=15".to_owned(), "-o".to_owned(), "ServerAliveCountMax=3".to_owned(), "-o".to_owned(), "TCPKeepAlive=yes".to_owned(), "dev.example.com".to_owned()].into_iter().collect::<Vec<String>>();
-        let ch4: Vec<String> = ["-T".to_owned(), "-l".to_owned(), "developer".to_owned(), "-p".to_owned(), "2222".to_owned(), "-i".to_owned(), "/Users/test/.ssh/id_ed25519".to_owned(), "-S".to_owned(), "/tmp/dshc-test/master.sock".to_owned(), "-o".to_owned(), "ControlMaster=no".to_owned(), "-o".to_owned(), "ControlPath=/tmp/dshc-test/master.sock".to_owned(), "-o".to_owned(), "BatchMode=yes".to_owned(), "-o".to_owned(), "NumberOfPasswordPrompts=0".to_owned(), "-o".to_owned(), "ConnectTimeout=5".to_owned(), "-o".to_owned(), "UpdateHostKeys=no".to_owned(), "-o".to_owned(), "StrictHostKeyChecking=yes".to_owned(), "-o".to_owned(), "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"".to_owned(), "-o".to_owned(), "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts".to_owned(), "-o".to_owned(), "CheckHostIP=no".to_owned(), "-o".to_owned(), "ClearAllForwardings=yes".to_owned(), "-o".to_owned(), "Tunnel=no".to_owned(), "-o".to_owned(), "ForwardAgent=no".to_owned(), "-o".to_owned(), "ForwardX11=no".to_owned(), "-o".to_owned(), "PermitLocalCommand=no".to_owned(), "-o".to_owned(), "RemoteCommand=none".to_owned(), "-W".to_owned(), "127.0.0.1:3080".to_owned(), "dev.example.com".to_owned()].into_iter().collect::<Vec<String>>();
-        let ch6: Vec<String> = ["-T".to_owned(), "-l".to_owned(), "developer".to_owned(), "-p".to_owned(), "2222".to_owned(), "-i".to_owned(), "/Users/test/.ssh/id_ed25519".to_owned(), "-S".to_owned(), "/tmp/dshc-test/master.sock".to_owned(), "-o".to_owned(), "ControlMaster=no".to_owned(), "-o".to_owned(), "ControlPath=/tmp/dshc-test/master.sock".to_owned(), "-o".to_owned(), "BatchMode=yes".to_owned(), "-o".to_owned(), "NumberOfPasswordPrompts=0".to_owned(), "-o".to_owned(), "ConnectTimeout=5".to_owned(), "-o".to_owned(), "UpdateHostKeys=no".to_owned(), "-o".to_owned(), "StrictHostKeyChecking=yes".to_owned(), "-o".to_owned(), "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"".to_owned(), "-o".to_owned(), "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts".to_owned(), "-o".to_owned(), "CheckHostIP=no".to_owned(), "-o".to_owned(), "ClearAllForwardings=yes".to_owned(), "-o".to_owned(), "Tunnel=no".to_owned(), "-o".to_owned(), "ForwardAgent=no".to_owned(), "-o".to_owned(), "ForwardX11=no".to_owned(), "-o".to_owned(), "PermitLocalCommand=no".to_owned(), "-o".to_owned(), "RemoteCommand=none".to_owned(), "-W".to_owned(), "[::1]:3080".to_owned(), "dev.example.com".to_owned()].into_iter().collect::<Vec<String>>();
-        let check: Vec<String> = [
-            "-T".to_owned(),
-            "-l".to_owned(),
-            "developer".to_owned(),
-            "-p".to_owned(),
-            "2222".to_owned(),
-            "-i".to_owned(),
-            "/Users/test/.ssh/id_ed25519".to_owned(),
-            "-S".to_owned(),
-            "/tmp/dshc-test/master.sock".to_owned(),
-            "-o".to_owned(),
-            "BatchMode=yes".to_owned(),
-            "-o".to_owned(),
-            "NumberOfPasswordPrompts=0".to_owned(),
-            "-o".to_owned(),
-            "ConnectTimeout=5".to_owned(),
-            "-O".to_owned(),
-            "check".to_owned(),
-            "dev.example.com".to_owned(),
-        ]
-        .into_iter()
-        .collect::<Vec<String>>();
+        let batch = svec(&[
+            "-M", "-N", "-T", "-a",
+            "-x", "-l", "developer", "-p",
+            "2222", "-i", "/Users/test/.ssh/id_ed25519", "-S",
+            "/tmp/dshc-test/master.sock", "-o", "ControlMaster=yes", "-o",
+            "ControlPersist=no", "-o", "UpdateHostKeys=no", "-o",
+            "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o",
+            "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o", "CheckHostIP=no", "-o",
+            "ClearAllForwardings=yes", "-o", "Tunnel=no", "-o",
+            "ForwardAgent=no", "-o", "ForwardX11=no", "-o",
+            "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o",
+            "KnownHostsCommand=none", "-o", "BatchMode=yes", "-o",
+            "NumberOfPasswordPrompts=0", "-o", "ServerAliveInterval=15", "-o",
+            "ServerAliveCountMax=3", "-o", "TCPKeepAlive=yes", "dev.example.com",
+        ]);
+        let interactive = svec(&[
+            "-M", "-N", "-T", "-a",
+            "-x", "-l", "developer", "-p",
+            "2222", "-i", "/Users/test/.ssh/id_ed25519", "-S",
+            "/tmp/dshc-test/master.sock", "-o", "ControlMaster=yes", "-o",
+            "ControlPersist=no", "-o", "UpdateHostKeys=no", "-o",
+            "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o",
+            "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o", "CheckHostIP=no", "-o",
+            "ClearAllForwardings=yes", "-o", "Tunnel=no", "-o",
+            "ForwardAgent=no", "-o", "ForwardX11=no", "-o",
+            "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o",
+            "KnownHostsCommand=none", "-o", "BatchMode=no", "-o",
+            "NumberOfPasswordPrompts=1", "-o", "ServerAliveInterval=15", "-o",
+            "ServerAliveCountMax=3", "-o", "TCPKeepAlive=yes", "dev.example.com",
+        ]);
+        let ch4 = svec(&[
+            "-T", "-l", "developer", "-p",
+            "2222", "-i", "/Users/test/.ssh/id_ed25519", "-S",
+            "/tmp/dshc-test/master.sock", "-o", "ControlMaster=no", "-o",
+            "ControlPath=/tmp/dshc-test/master.sock", "-o", "BatchMode=yes", "-o",
+            "NumberOfPasswordPrompts=0", "-o", "ConnectTimeout=5", "-o",
+            "UpdateHostKeys=no", "-o", "StrictHostKeyChecking=yes", "-o",
+            "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o", "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o",
+            "CheckHostIP=no", "-o", "ClearAllForwardings=yes", "-o",
+            "Tunnel=no", "-o", "ForwardAgent=no", "-o",
+            "ForwardX11=no", "-o", "PermitLocalCommand=no", "-o",
+            "RemoteCommand=none", "-o", "KnownHostsCommand=none", "-W",
+            "127.0.0.1:3080", "dev.example.com",
+        ]);
+        let ch6 = svec(&[
+            "-T", "-l", "developer", "-p",
+            "2222", "-i", "/Users/test/.ssh/id_ed25519", "-S",
+            "/tmp/dshc-test/master.sock", "-o", "ControlMaster=no", "-o",
+            "ControlPath=/tmp/dshc-test/master.sock", "-o", "BatchMode=yes", "-o",
+            "NumberOfPasswordPrompts=0", "-o", "ConnectTimeout=5", "-o",
+            "UpdateHostKeys=no", "-o", "StrictHostKeyChecking=yes", "-o",
+            "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o", "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o",
+            "CheckHostIP=no", "-o", "ClearAllForwardings=yes", "-o",
+            "Tunnel=no", "-o", "ForwardAgent=no", "-o",
+            "ForwardX11=no", "-o", "PermitLocalCommand=no", "-o",
+            "RemoteCommand=none", "-o", "KnownHostsCommand=none", "-W",
+            "[::1]:3080", "dev.example.com",
+        ]);
+        let check = svec(&[
+            "-T",
+            "-l",
+            "developer",
+            "-p",
+            "2222",
+            "-i",
+            "/Users/test/.ssh/id_ed25519",
+            "-S",
+            "/tmp/dshc-test/master.sock",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "NumberOfPasswordPrompts=0",
+            "-o",
+            "ConnectTimeout=5",
+            "-O",
+            "check",
+            "dev.example.com",
+        ]);
         assert_eq!(
             build_master_args(&spec, "/tmp/dshc-test/master.sock", MasterAuthMode::Batch).unwrap(),
             batch
@@ -641,6 +884,119 @@ mod tests {
         assert_eq!(
             build_master_check_args(&spec, "/tmp/dshc-test/master.sock").unwrap(),
             check
+        );
+    }
+
+    #[test]
+    fn matches_ts_openssh_args_exact_arrays_with_config_path() {
+        // Also generated directly by executing src/main/ssh/openssh-args.ts (configPath set).
+        let spec = sample_spec_with_config();
+        let batch_cfg = svec(&[
+            "-M", "-N", "-T", "-a",
+            "-x", "-F", "/Users/test/Library/Application Support/SSH/custom_config", "-l",
+            "developer", "-p", "2222", "-i",
+            "/Users/test/.ssh/id_ed25519", "-S", "/tmp/dshc-test/master.sock", "-o",
+            "ControlMaster=yes", "-o", "ControlPersist=no", "-o",
+            "UpdateHostKeys=no", "-o", "StrictHostKeyChecking=yes", "-o",
+            "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o", "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o",
+            "CheckHostIP=no", "-o", "ClearAllForwardings=yes", "-o",
+            "Tunnel=no", "-o", "ForwardAgent=no", "-o",
+            "ForwardX11=no", "-o", "PermitLocalCommand=no", "-o",
+            "RemoteCommand=none", "-o", "KnownHostsCommand=none", "-o",
+            "BatchMode=yes", "-o", "NumberOfPasswordPrompts=0", "-o",
+            "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o",
+            "TCPKeepAlive=yes", "dev.example.com",
+        ]);
+        let interactive_cfg = svec(&[
+            "-M", "-N", "-T", "-a",
+            "-x", "-F", "/Users/test/Library/Application Support/SSH/custom_config", "-l",
+            "developer", "-p", "2222", "-i",
+            "/Users/test/.ssh/id_ed25519", "-S", "/tmp/dshc-test/master.sock", "-o",
+            "ControlMaster=yes", "-o", "ControlPersist=no", "-o",
+            "UpdateHostKeys=no", "-o", "StrictHostKeyChecking=yes", "-o",
+            "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o", "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o",
+            "CheckHostIP=no", "-o", "ClearAllForwardings=yes", "-o",
+            "Tunnel=no", "-o", "ForwardAgent=no", "-o",
+            "ForwardX11=no", "-o", "PermitLocalCommand=no", "-o",
+            "RemoteCommand=none", "-o", "KnownHostsCommand=none", "-o",
+            "BatchMode=no", "-o", "NumberOfPasswordPrompts=1", "-o",
+            "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o",
+            "TCPKeepAlive=yes", "dev.example.com",
+        ]);
+        let ch4_cfg = svec(&[
+            "-T", "-F", "/Users/test/Library/Application Support/SSH/custom_config", "-l",
+            "developer", "-p", "2222", "-i",
+            "/Users/test/.ssh/id_ed25519", "-S", "/tmp/dshc-test/master.sock", "-o",
+            "ControlMaster=no", "-o", "ControlPath=/tmp/dshc-test/master.sock", "-o",
+            "BatchMode=yes", "-o", "NumberOfPasswordPrompts=0", "-o",
+            "ConnectTimeout=5", "-o", "UpdateHostKeys=no", "-o",
+            "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o",
+            "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o", "CheckHostIP=no", "-o",
+            "ClearAllForwardings=yes", "-o", "Tunnel=no", "-o",
+            "ForwardAgent=no", "-o", "ForwardX11=no", "-o",
+            "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o",
+            "KnownHostsCommand=none", "-W", "127.0.0.1:3080", "dev.example.com",
+        ]);
+        let ch6_cfg = svec(&[
+            "-T", "-F", "/Users/test/Library/Application Support/SSH/custom_config", "-l",
+            "developer", "-p", "2222", "-i",
+            "/Users/test/.ssh/id_ed25519", "-S", "/tmp/dshc-test/master.sock", "-o",
+            "ControlMaster=no", "-o", "ControlPath=/tmp/dshc-test/master.sock", "-o",
+            "BatchMode=yes", "-o", "NumberOfPasswordPrompts=0", "-o",
+            "ConnectTimeout=5", "-o", "UpdateHostKeys=no", "-o",
+            "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=\"/Users/test/.ssh/known_hosts\" \"/Users/test/Library/Application Support/DSH/known_hosts\"", "-o",
+            "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts", "-o", "CheckHostIP=no", "-o",
+            "ClearAllForwardings=yes", "-o", "Tunnel=no", "-o",
+            "ForwardAgent=no", "-o", "ForwardX11=no", "-o",
+            "PermitLocalCommand=no", "-o", "RemoteCommand=none", "-o",
+            "KnownHostsCommand=none", "-W", "[::1]:3080", "dev.example.com",
+        ]);
+        let check_cfg = svec(&[
+            "-T",
+            "-F",
+            "/Users/test/Library/Application Support/SSH/custom_config",
+            "-l",
+            "developer",
+            "-p",
+            "2222",
+            "-i",
+            "/Users/test/.ssh/id_ed25519",
+            "-S",
+            "/tmp/dshc-test/master.sock",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "NumberOfPasswordPrompts=0",
+            "-o",
+            "ConnectTimeout=5",
+            "-O",
+            "check",
+            "dev.example.com",
+        ]);
+        assert_eq!(
+            build_master_args(&spec, "/tmp/dshc-test/master.sock", MasterAuthMode::Batch).unwrap(),
+            batch_cfg
+        );
+        assert_eq!(
+            build_master_args(
+                &spec,
+                "/tmp/dshc-test/master.sock",
+                MasterAuthMode::Interactive
+            )
+            .unwrap(),
+            interactive_cfg
+        );
+        assert_eq!(
+            build_channel_args(&spec, "/tmp/dshc-test/master.sock", "127.0.0.1", 3080).unwrap(),
+            ch4_cfg
+        );
+        assert_eq!(
+            build_channel_args(&spec, "/tmp/dshc-test/master.sock", "::1", 3080).unwrap(),
+            ch6_cfg
+        );
+        assert_eq!(
+            build_master_check_args(&spec, "/tmp/dshc-test/master.sock").unwrap(),
+            check_cfg
         );
     }
 }

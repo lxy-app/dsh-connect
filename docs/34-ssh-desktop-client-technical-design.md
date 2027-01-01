@@ -264,7 +264,7 @@ interface ProfileStoreV1 {
 
 interface ConnectionProfileV1 {
   connectionId: string                 // 随机 UUID，永不复用
-  profileRevision: number              // 每次保存递增
+  profileRevision: number              // 仅 SSH/远端/本地端点/重连配置变化递增；显示与组织元数据不变
   displayName: string
   color: string
   group?: string
@@ -463,11 +463,11 @@ MVP 支持矩阵：
 | Alias 中的 HostName、User、Port、IdentityFile | 目标支持，必须验收 |
 | 系统 Agent / 默认身份 | 目标支持，必须验收 |
 | 系统与 App managed known_hosts | 目标支持，必须验收 |
-| ProxyJump / ProxyCommand | P1；MVP 不声明支持，不静默忽略 |
+| ProxyJump / ProxyCommand | 仅预信任 HostKey + Agent 的单跳 ProxyJump 已验收；ProxyCommand、密码、多跳、自动指纹发现不支持 |
 | RemoteCommand / LocalCommand | 不支持；隧道强制 `-N -T` 且禁用 LocalCommand |
 | 用户自定义其他转发 | 不继承为本产品能力；Master / channel 均清除额外 forwarding |
 
-如果 `ssh -G` 解析出的 `proxyjump` / `proxycommand` 非空，或含未验收命令配置，应在连接前给出 `ssh_option_unsupported`，而不是表面成功但行为不同。P1 支持跳板时另做真实链路与安全验收。P0 还要核对命令行 override 与列表型选项的实际优先级，不能只凭 `ssh -G` 输出推断副作用已消失。
+如果 `ssh -G` 解析出的 `proxycommand` 非空，或含未验收命令配置，应在连接前给出 `ssh_option_unsupported`，而不是表面成功但行为不同。`proxyjump` 仅在下述受限模型内允许，其他值与链路仍失败关闭。还要核对命令行 override 与列表型选项的实际优先级，不能只凭 `ssh -G` 输出推断副作用已消失。
 
 ### 5.3 首次主机密钥与变化
 
@@ -480,6 +480,14 @@ MVP 支持矩阵：
 5. 已信任 key 不匹配时返回 `host_key_changed`，禁止“忽略并继续”。更新信任必须先展示新旧指纹、取消当前尝试，再由用户显式删除旧信任并重复发现流程。
 
 P0 必须验证 OpenSSH 的实际交互路径、App known_hosts 被 Master / slave 真正读取，以及 keyscan 候选算法覆盖客户端实际协商算法。`ssh-keyscan` 只负责“发现候选 key”，不能证明认证；若 Alias / ProxyJump 使 keyscan 无法走相同路径，该组合不得宣称支持。不得用 `StrictHostKeyChecking=no`、`accept-new` 或 `/dev/null` known_hosts 代替显式信任。严格模式遇到未知主机会直接退出，不会原地停在 `host_key_confirmation`。
+
+受限单跳模型（P1 用户确认）：
+
+1. 仅接受显式 `configPath` 中 `[user@]host[:port]` 的单跳 `proxyjump` 与 `authMethod=agent`。逗号多跳、URI、密码、私钥口令、嵌套 ProxyJump、ProxyCommand、RemoteCommand 和 KnownHostsCommand 全部拒绝。
+2. 每次 attempt 创建私有 `0700` HOME 与 `0600` 配置，先写 `Host *` 的严格 HostKey、禁止 ControlMaster/ControlPersist/Agent 转发/本地和远程命令/KnownHostsCommand/BatchMode，再 Include 用户配置；外层 Master 与内层 jump 都使用这份 `-F`。system/App known_hosts 使用真实绝对路径，不从隔离 HOME 读取。
+3. 在启动 Master 前，对 bastion 使用同一隔离配置二次预检，拒绝嵌套跳板与非法目标。stop/shutdown 清理私有 HOME。
+4. 任一跳 HostKey 未知时返回 `proxy_host_key_unverified`，不对目标直连 keyscan，也不进入普通指纹确认循环。只有两跳均通过严格 HostKey 检查才允许 ready；HostKey 变化仍按 `host_key_changed` 阻断。
+5. 真实验收使用目标端口不对宿主机开放的双容器网络，不同 Agent 密钥认证两跳并验证 ControlMaster/-W/DSH Probe 与清理；该通过不代表密码、多跳或自动指纹发现获得支持。
 
 ### 5.4 密码与私钥口令 Askpass 桥
 
@@ -802,6 +810,7 @@ interface DesktopShellApi {
 |---|---|---|
 | 配置 | `profile_invalid`、`ssh_option_unsupported` | 修改配置 |
 | 主机 | `host_key_unknown`、`host_key_changed`、`dns_failed`、`network_unreachable` | 核对指纹 / 网络 |
+| 代理跳板 | `proxy_host_key_unverified` | 预先信任两跳主机密钥后重试（不进入指纹确认、不自动重试） |
 | 认证 | `ssh_auth_failed`、`ssh_auth_cancelled`、`credential_unavailable` | 修改认证 |
 | 本地转发 | `local_port_unavailable`、`listener_lost`、`tunnel_start_failed` | 释放固定端口 / 查看诊断 |
 | 运行 | `tunnel_lost`、`ssh_channel_failed`、`ssh_channel_limit_exceeded`、`ssh_timeout`、`stale_event_ignored` | 重连 / 查看状态 |
@@ -1008,10 +1017,11 @@ Host 仿真、静态 HTML 截图和普通单元测试不能代替真实 DSH 双�
 - 真实目标机器矩阵、长稳与故障恢复、脱敏检查。
 - 文档明确未支持 DSH 版本、ProxyJump、麦克风和其他未验收能力。
 
-### P1 以后
+### P1 与后续
 
-- 搜索、快捷键、多窗口、后台休眠。
-- ProxyJump / Bastion、Windows / Linux。
+- 多连接页签与沉浸模式见 [侧栏与沉浸设计](36-ssh-desktop-sidebar-and-immersive-design.md)。
+- 搜索、收藏/分组、批量控制、多窗口 Model A、后台休眠与配置迁移见 [P1 实施设计](38-ssh-desktop-client-p1-design.md)。
+- 预信任 Agent 单跳 ProxyJump 见 §5.2；密码/多跳 ProxyJump、Windows / Linux 原生桌面与发布验收仍需独立专项。
 - 受控远端启动、团队目录等仍需独立产品与安全问题评审，不顺势加入。
 
 ## 13. 风险清单与应对

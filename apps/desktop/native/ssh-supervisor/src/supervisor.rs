@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::argv::{
-    apply_env_clear_and_set, build_channel_args, build_master_args, build_master_check_args,
-    build_openssh_env, MasterAuthMode,
+    apply_env_clear_and_set, apply_home_override, build_channel_args, build_master_args,
+    build_master_check_args, build_openssh_env, MasterAuthMode,
 };
 use crate::bridge::{BridgeNotice, BridgeSource, DataBridge};
 use crate::classify::{
@@ -42,6 +42,14 @@ const MAX_STDIN_READ_PER_TICK: usize = 8192;
 const LISTEN_BACKLOG: libc::c_int = 16;
 const MAX_ACCEPT_PER_TICK: usize = 16;
 const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[cfg(target_os = "macos")]
+fn set_sun_len(addr: &mut libc::sockaddr_un, len: u8) {
+    addr.sun_len = len;
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_sun_len(_addr: &mut libc::sockaddr_un, _len: u8) {}
 
 #[derive(Debug, Clone)]
 pub struct SupervisorOptions {
@@ -214,6 +222,75 @@ fn remove_owned_socket_and_dir(dir: &Path, name: &str) {
         }
     }
     let _ = fs::remove_dir(dir);
+}
+
+const ISOLATED_HOME_PREFIX: &str = "dshc-pj-home-";
+
+/// Pure lexical check for an isolated attempt HOME path:
+/// absolute, no `.`/`..` components, basename `dshc-pj-home-<non-empty suffix>`.
+fn is_safe_isolated_home_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    for comp in path.components() {
+        if matches!(
+            comp,
+            std::path::Component::ParentDir | std::path::Component::CurDir
+        ) {
+            return false;
+        }
+    }
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    name.len() > ISOLATED_HOME_PREFIX.len() && name.starts_with(ISOLATED_HOME_PREFIX)
+}
+
+/// Removes a registered isolated attempt HOME directory recursively ONLY when it passes
+/// every ownership/realpath guard below. Never errors, never follows symlinks, never touches
+/// anything outside a directly-under-OS-tmpdir `dshc-pj-home-*` directory.
+fn remove_isolated_home_dir(home_path: &Path, os_tmp_real: &Path, user_home: Option<&Path>) {
+    if os_tmp_real == Path::new("/") || !is_safe_isolated_home_path(home_path) {
+        return;
+    }
+    // OS tmpdir realpath itself must never be root or the user's real HOME.
+    if let Some(home) = user_home {
+        if let Ok(home_real) = fs::canonicalize(home) {
+            if home_real == os_tmp_real {
+                return;
+            }
+        }
+    }
+
+    // lstat/symlink_metadata (not stat): non-existent path or symlink is a silent no-op.
+    let Ok(md) = fs::symlink_metadata(home_path) else {
+        return;
+    };
+    if md.file_type().is_symlink() || !md.is_dir() {
+        return;
+    }
+    if md.uid() != unsafe { libc::geteuid() } || md.mode() & 0o777 != 0o700 {
+        return;
+    }
+
+    let Some(parent) = home_path.parent() else {
+        return;
+    };
+    let Ok(parent_real) = fs::canonicalize(parent) else {
+        return;
+    };
+    if parent_real == Path::new("/") || parent_real != os_tmp_real {
+        return;
+    }
+    let Ok(home_real) = fs::canonicalize(home_path) else {
+        return;
+    };
+    if home_real != parent_real.join(home_path.file_name().unwrap_or_default()) {
+        return;
+    }
+
+    // Rust std remove_dir_all does not traverse symlinks inside the tree either.
+    let _ = fs::remove_dir_all(home_path);
 }
 
 fn drain_fd_into_ring(fd_slot: &mut Option<libc::c_int>, ring: &mut StderrRing) {
@@ -432,7 +509,7 @@ impl Supervisor {
                 addr.sun_path[i] = b as libc::c_char;
             }
             let sun_len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
-            addr.sun_len = sun_len as u8;
+            set_sun_len(&mut addr, sun_len as u8);
 
             let bound = unsafe {
                 libc::bind(
@@ -901,7 +978,8 @@ impl Supervisor {
             _ => None,
         };
         let parent_env: Vec<_> = std::env::vars_os().collect();
-        let env = build_openssh_env(&parent_env, true, askpass_env);
+        let mut env = build_openssh_env(&parent_env, true, askpass_env);
+        apply_home_override(&mut env, p.spec.home_path.as_deref());
 
         match self.spawn_command(&args, &env, false) {
             Ok(mut child) => {
@@ -1115,7 +1193,8 @@ impl Supervisor {
         };
         let parent_env: Vec<_> = std::env::vars_os().collect();
         // Slave env NEVER includes askpass (is_master=false strips SSH_ASKPASS*).
-        let env = build_openssh_env(&parent_env, false, None);
+        let mut env = build_openssh_env(&parent_env, false, None);
+        apply_home_override(&mut env, spec.home_path.as_deref());
 
         match self.spawn_command(&args, &env, true) {
             Ok(mut child) => {
@@ -1370,6 +1449,7 @@ impl Supervisor {
         unregister_pgid(m.pid as i32);
 
         remove_owned_socket_and_dir(&m.attempt_dir, "m");
+        self.remove_master_home_if_unreferenced(m.spec.home_path.as_deref());
         if let Some(st) = status {
             self.emit_master_exit(&m, st, reason, was_stopping);
         } else {
@@ -1731,7 +1811,13 @@ impl Supervisor {
             GenMismatch,
             Missing,
             NotRunnable(Value),
-            RunOwnership(crate::argv::ConnectionSpec, String, u32, Option<u64>, bool),
+            RunOwnership(
+                Box<crate::argv::ConnectionSpec>,
+                String,
+                u32,
+                Option<u64>,
+                bool,
+            ),
         }
         let check_state = match self.masters.get_mut(attempt_id) {
             None => MCheck::Missing,
@@ -1761,7 +1847,13 @@ impl Supervisor {
                             "errorCode": if running { Value::Null } else { json!(CODE_TUNNEL_LOST) },
                         }))
                     } else {
-                        MCheck::RunOwnership(m.spec.clone(), cp_str, pid, m_gen, cp_is_socket)
+                        MCheck::RunOwnership(
+                            Box::new(m.spec.clone()),
+                            cp_str,
+                            pid,
+                            m_gen,
+                            cp_is_socket,
+                        )
                     }
                 }
             }
@@ -2004,6 +2096,7 @@ impl Supervisor {
                 let _ = reap_child_bounded(&mut m.child, Duration::from_secs(2));
                 close_opt_fd(&mut m.stderr_fd);
                 remove_owned_socket_and_dir(&m.attempt_dir, "m");
+                self.remove_master_home_if_unreferenced(m.spec.home_path.as_deref());
                 unregister_pgid(m.pid as i32);
             }
         }
@@ -2040,11 +2133,18 @@ impl Supervisor {
             close_opt_fd(&mut ch.stderr_fd);
             unregister_pgid(ch.pid as i32);
         }
+        let mut drained_homes: Vec<String> = Vec::new();
         for (_, mut m) in self.masters.drain() {
+            if let Some(home) = m.spec.home_path.clone() {
+                drained_homes.push(home);
+            }
             let _ = m.child.wait();
             close_opt_fd(&mut m.stderr_fd);
             remove_owned_socket_and_dir(&m.attempt_dir, "m");
             unregister_pgid(m.pid as i32);
+        }
+        for home in drained_homes {
+            self.remove_master_home_if_unreferenced(Some(&home));
         }
         self.channel_by_id.clear();
         if let Some(lfd) = self.listener_fd.take() {
@@ -2058,6 +2158,27 @@ impl Supervisor {
             close_fd(sfd);
         }
         self.cleaned_up = true;
+    }
+
+    fn remove_master_home_if_unreferenced(&self, home_path: Option<&str>) {
+        let Some(home) = home_path else {
+            return;
+        };
+        if self
+            .masters
+            .values()
+            .any(|other| other.spec.home_path.as_deref() == Some(home))
+        {
+            return;
+        }
+        let Ok(os_tmp_real) = fs::canonicalize(std::env::temp_dir()) else {
+            return;
+        };
+        remove_isolated_home_dir(
+            Path::new(home),
+            &os_tmp_real,
+            self.opts.home.as_deref().map(Path::new),
+        );
     }
 }
 
@@ -2246,6 +2367,8 @@ mod tests {
                     None,
                     22,
                     None,
+                    None,
+                    None,
                     "/tmp/kh",
                     None,
                     "/etc/ssh/ssh_known_hosts",
@@ -2293,6 +2416,219 @@ mod tests {
         );
         assert!(!attempt_dir.exists(), "attempt dir removed on Drop");
         assert!(!session_dir.exists(), "session dir removed on Drop");
+        let _ = fs::remove_dir(&base);
+    }
+
+    fn make_tmp_home(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dshc-pj-home-{tag}-{}",
+            &random_hex_token().unwrap()[..10]
+        ));
+        DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        let ssh_dir = dir.join(".ssh");
+        DirBuilder::new().mode(0o700).create(&ssh_dir).unwrap();
+        fs::write(ssh_dir.join("config"), b"Host *\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn isolated_home_path_validation_is_strict_about_prefix_and_lexical_components() {
+        assert!(is_safe_isolated_home_path(Path::new(
+            "/tmp/dshc-pj-home-abc"
+        )));
+        for bad in [
+            "dshc-pj-home-abc",              // relative
+            "/tmp/dshc-pj-home-",            // empty suffix (len == prefix)
+            "/tmp/dshc-pj-home",             // missing trailing dash
+            "/tmp/dshc-pj-home2abc",         // wrong prefix char
+            "/tmp/not-pj-home-abc",          // unrelated basename
+            "/tmp/a/../dshc-pj-home-abc",    // ParentDir component
+            "/tmp/dshc-pj-home-abc\nsuffix", // control char inside name (also not trailing suffix) - still prefix valid lexically
+        ] {
+            if bad.contains('\n') {
+                continue;
+            }
+            assert!(
+                !is_safe_isolated_home_path(Path::new(bad)),
+                "bad path accepted: {bad:?}"
+            );
+        }
+        // Control char inside suffix is rejected at protocol validation (validate_abs_path), not lexical prefix check.
+        assert!(crate::validate::validate_abs_path("/tmp/dshc-pj-home-abc\nsuffix").is_err());
+        assert!(!is_safe_isolated_home_path(Path::new("  dshc-pj-home-x")));
+    }
+
+    #[test]
+    fn remove_isolated_home_dir_removes_only_strict_owned_tmp_children_and_never_errors() {
+        let os_tmp_real = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let user_home = std::env::var("HOME").ok();
+        let user_home_path = user_home.as_deref().map(Path::new);
+
+        // Valid directly-under-tmpdir 0700 home is removed recursively (including .ssh/config).
+        let valid = make_tmp_home("valid");
+        remove_isolated_home_dir(&valid, &os_tmp_real, user_home_path);
+        assert!(!valid.exists());
+        // Non-existent path: silent no-op, no panic/error.
+        remove_isolated_home_dir(&valid, &os_tmp_real, user_home_path);
+
+        // Nested parent (real directory but parent != tmpdir realpath) is NOT removed.
+        let decoy_parent = temp_base_dir("pj-decoy");
+        let nested = decoy_parent.join(format!(
+            "dshc-pj-home-nested-{}",
+            &random_hex_token().unwrap()[..8]
+        ));
+        DirBuilder::new().mode(0o700).create(&nested).unwrap();
+        fs::set_permissions(&nested, Permissions::from_mode(0o700)).unwrap();
+        remove_isolated_home_dir(&nested, &os_tmp_real, user_home_path);
+        assert!(
+            nested.exists(),
+            "nested non-tmpdir-parent home must not be deleted"
+        );
+        // Path with `..` lexical traversal is rejected by is_safe_isolated_home_path.
+        let traversal_raw = PathBuf::from(format!(
+            "{}/sub/../{}",
+            decoy_parent.to_string_lossy(),
+            nested.file_name().unwrap().to_str().unwrap()
+        ));
+        assert!(traversal_raw
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir)));
+        remove_isolated_home_dir(&traversal_raw, &os_tmp_real, user_home_path);
+        assert!(nested.exists(), "`..` traversal path must be rejected");
+
+        // Symlink named with valid prefix in tmpdir pointing at victim: neither symlink nor victim removed.
+        let victim = temp_base_dir("pj-victim");
+        let symlink_home = std::env::temp_dir().join(format!(
+            "dshc-pj-home-link-{}",
+            &random_hex_token().unwrap()[..8]
+        ));
+        std::os::unix::fs::symlink(&victim, &symlink_home).unwrap();
+        remove_isolated_home_dir(&symlink_home, &os_tmp_real, user_home_path);
+        assert!(fs::symlink_metadata(&symlink_home)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(victim.exists());
+
+        // Regular file with matching name is NOT removed; mode != 0700 directory NOT removed.
+        let regular_file = std::env::temp_dir().join(format!(
+            "dshc-pj-home-file-{}",
+            &random_hex_token().unwrap()[..8]
+        ));
+        fs::write(&regular_file, b"keep").unwrap();
+        remove_isolated_home_dir(&regular_file, &os_tmp_real, user_home_path);
+        assert!(regular_file.is_file());
+
+        let wide_dir = make_tmp_home("wide");
+        fs::set_permissions(&wide_dir, Permissions::from_mode(0o755)).unwrap();
+        remove_isolated_home_dir(&wide_dir, &os_tmp_real, user_home_path);
+        assert!(
+            wide_dir.exists(),
+            "non-0700 dir must not be recursively deleted"
+        );
+
+        // Pathological tmp root = "/" or = user HOME never deletes inside them.
+        remove_isolated_home_dir(&valid, Path::new("/"), user_home_path);
+        let fake_home_root = Path::new(user_home.as_deref().unwrap_or("/nonexistent"));
+        if let Ok(home_real) = fs::canonicalize(fake_home_root) {
+            remove_isolated_home_dir(&wide_dir, &home_real, user_home_path);
+            assert!(
+                wide_dir.exists(),
+                "tmpdir realpath equal to user HOME must be rejected"
+            );
+        }
+
+        let _ = fs::remove_file(symlink_home);
+        let _ = fs::remove_file(regular_file);
+        let _ = fs::remove_dir_all(&wide_dir);
+        let _ = fs::remove_dir_all(&nested);
+        let _ = fs::remove_dir_all(&decoy_parent);
+        let _ = fs::remove_dir_all(&victim);
+    }
+
+    #[test]
+    fn drop_removes_registered_isolated_home_via_spec_home_path_and_keeps_unreferenced_guard() {
+        let orig_stdin_flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL) };
+        let base = PathBuf::from(format!("/tmp/dpj-{}", &random_hex_token().unwrap()[..8]));
+        DirBuilder::new().mode(0o700).create(&base).unwrap();
+        fs::set_permissions(&base, Permissions::from_mode(0o700)).unwrap();
+        let opts = SupervisorOptions {
+            ssh_path: PathBuf::from("/usr/bin/sleep"),
+            runtime_dir: Some(base.clone()),
+            ..SupervisorOptions::default()
+        };
+        let mut sup = Supervisor::new(opts).unwrap();
+        let session_dir = sup.session_dir().to_path_buf();
+
+        let home_a = make_tmp_home("dropA");
+        let home_shared = make_tmp_home("dropShared");
+        let shared_str = home_shared.to_string_lossy().into_owned();
+
+        for (att, home_opt) in [
+            ("att-1", Some(home_a.clone())),
+            ("att-2", Some(home_shared.clone())),
+            ("att-3", Some(home_shared.clone())),
+        ] {
+            let mut cmd = Command::new("/bin/sleep");
+            cmd.arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            unsafe {
+                cmd.pre_exec(|| crate::sys::child_pre_exec_isolate());
+            }
+            let child = cmd.spawn().unwrap();
+            let pid = child.id();
+            register_pgid(pid as i32);
+            let attempt_dir = create_private_subdir(&session_dir, 'a').unwrap();
+            let control_path = attempt_dir.join("m");
+            sup.masters.insert(
+                att.into(),
+                MasterRecord {
+                    attempt_id: att.into(),
+                    generation: Some(1),
+                    pid,
+                    child,
+                    spec: crate::argv::ConnectionSpec::validated(
+                        "drop.invalid",
+                        None,
+                        22,
+                        None,
+                        None,
+                        home_opt.as_deref().and_then(|s| s.to_str()),
+                        "/tmp/kh",
+                        None,
+                        "/etc/ssh/ssh_known_hosts",
+                        false,
+                    )
+                    .unwrap(),
+                    control_path,
+                    attempt_dir,
+                    stderr_fd: None,
+                    stderr: StderrRing::default(),
+                    stopping: false,
+                },
+            );
+        }
+
+        // While another master still references home_shared, unreferenced check keeps it.
+        sup.remove_master_home_if_unreferenced(Some(&shared_str));
+        assert!(
+            home_shared.exists(),
+            "shared home kept while still referenced by masters"
+        );
+
+        // Drop removes all masters/channels first, then cleans every unreferenced home.
+        drop(sup);
+        if orig_stdin_flags >= 0 {
+            unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, orig_stdin_flags) };
+        }
+        assert!(!home_a.exists(), "home A removed on Drop");
+        assert!(
+            !home_shared.exists(),
+            "shared home removed on Drop after all masters cleaned"
+        );
         let _ = fs::remove_dir(&base);
     }
 }

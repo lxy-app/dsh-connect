@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, statSync } from 'node:fs'
-import { chmod, mkdtemp, readFile, rename, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
 import { createServer as createTcpServer, connect as tcpConnect, type AddressInfo, type NetConnectOpts } from 'node:net'
 import { createServer as createUdsServer, createConnection as udsConnect, type Server as UdsServer, type Socket as UdsSocket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -27,6 +27,7 @@ import {
 } from '../../src/main/ssh/supervisor-client.js'
 import { createConnectionProfile, type ConnectionProfileV1 } from '../../src/shared/profile.js'
 import { isSafeErrorCode } from '../../src/shared/connection.js'
+import { createProxyJumpHomeDir, proxyJumpHomeConfigPath } from '../../src/main/ssh/proxy-jump.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -110,6 +111,7 @@ function buildProfile(overrides?: {
   port?: number
   authMethod?: 'agent' | 'private_key' | 'password'
   privateKeyPath?: string
+  configPath?: string
   remoteHost?: '127.0.0.1' | '::1'
   remotePort?: number
 }): ConnectionProfileV1 {
@@ -120,6 +122,7 @@ function buildProfile(overrides?: {
   }
   if (overrides?.user !== undefined) ssh.user = overrides.user
   if (overrides?.privateKeyPath !== undefined) ssh.privateKeyPath = overrides.privateKeyPath
+  if (overrides?.configPath !== undefined) ssh.configPath = overrides.configPath
   return createConnectionProfile(
     {
       displayName: 'Supervisor Adapter Test',
@@ -707,6 +710,145 @@ describe('OpenSshMasterAdapter against real ssh-supervisor crate and fake OpenSS
     await adapter.shutdown()
     expect(client.isRunning).toBe(false)
   }, 20_000)
+
+  it('propagates configPath as -F on Master, -O check and -W slave via real supervisor and validates it', async () => {
+    const { adapter, runtimeDir } = await createRealAdapter({})
+    const configPath = '/tmp/dshc custom ssh config dir/selected_config'
+    const profile = buildProfile({
+      target: 'alias.example.invalid',
+      user: 'cfguser',
+      port: 2222,
+      configPath,
+      remotePort: 30_889,
+    })
+    expect(profile.ssh.configPath).toBe(configPath)
+
+    const started = await adapter.startMaster(profile, 3, 'attempt-config-f')
+    trackedMasterGroups.add(started.pid)
+    expect(await adapter.checkMaster(profile, 3, 'attempt-config-f')).toBe(true)
+
+    const channel = await adapter.createChannel(profile, 3, 'attempt-config-f')
+    const chPid = (channel as OpenSshChannel).childPid as number
+    expect(chPid).toBeDefined()
+    trackedChildGroups.add(chPid)
+
+    const captureDir = captureDirFor(runtimeDir, started.controlPath)
+    let checkFile = ''
+    await waitFor(async () => {
+      const files = await readdir(captureDir).catch(() => [] as string[])
+      checkFile = files.find((name) => name.startsWith('check-') && name.endsWith('.json')) ?? ''
+      return checkFile !== ''
+    })
+
+    const masterCap = await readCapture(join(captureDir, `master-${started.pid}.json`))
+    const channelCap = await readCapture(join(captureDir, `ch-${chPid}.json`))
+    const checkCap = await readCapture(join(captureDir, checkFile))
+
+    for (const cap of [masterCap, channelCap, checkCap]) {
+      expect(cap.args.filter((arg) => arg === '-F')).toHaveLength(1)
+      const fIndex = cap.args.indexOf('-F')
+      expect(fIndex).toBeGreaterThan(0)
+      expect(cap.args[fIndex + 1]).toBe(configPath)
+      expect(cap.args.at(-1)).toBe('alias.example.invalid')
+    }
+    for (const cap of [masterCap, channelCap]) {
+      expect(cap.args).toContain('KnownHostsCommand=none')
+    }
+    expect(channelCap.args).toContain('BatchMode=yes')
+
+    await channel.kill()
+    await adapter.stopMaster(profile, 3, 'attempt-config-f')
+
+    // Invalid configPath on an otherwise typed profile fails before starting a master attempt.
+    const invalidProfile: ConnectionProfileV1 = {
+      ...profile,
+      ssh: { ...profile.ssh, configPath: 'relative/bad_config' },
+    }
+    await expect(adapter.startMaster(invalidProfile, 1, 'attempt-bad-config-f')).rejects.toMatchObject({
+      message: 'profile_invalid',
+      code: 'profile_invalid',
+    })
+    expect(await adapter.checkMaster(invalidProfile, 1, 'attempt-bad-config-f')).toBe(false)
+    await adapter.shutdown()
+  }, 45_000)
+
+  it('overrides HOME to isolated homePath on Master and -W slave via real supervisor, and cleans it up', async () => {
+    const { adapter, runtimeDir, client } = await createRealAdapter({})
+    const userConfigPath = '/tmp/dshc-user-selected-ssh-config'
+    const profile = buildProfile({
+      target: 'proxy-target-alias', user: 'devuser', port: 2222, authMethod: 'agent',
+      configPath: userConfigPath, remotePort: 30_895,
+    })
+
+    // 1) Direct connection without homePath keeps original HOME and profile configPath (-F unchanged).
+    const directProfile = buildProfile({
+      target: 'ok.invalid', configPath: '/tmp/dshc-direct-only-config', authMethod: 'agent',
+    })
+    const directStarted = await adapter.startMaster(directProfile, 1, 'attempt-direct-home')
+    trackedMasterGroups.add(directStarted.pid)
+    const directMasterCap = await readCapture(
+      join(captureDirFor(runtimeDir, directStarted.controlPath), `master-${directStarted.pid}.json`),
+    )
+    expect(directMasterCap.env.HOME).toBe(process.env.HOME)
+    expect(directMasterCap.args[directMasterCap.args.indexOf('-F') + 1]).toBe('/tmp/dshc-direct-only-config')
+    await adapter.stopMaster(directProfile, 1, 'attempt-direct-home')
+
+    // 2) ProxyJump attempt with explicit homePath: Master & -W slave get HOME=homePath and -F=<home>/.ssh/config.
+    const home1 = await createProxyJumpHomeDir()
+    expect(existsSync(home1)).toBe(true)
+    const started = await adapter.startMaster(profile, 2, 'attempt-pj-home-ok', home1)
+    trackedMasterGroups.add(started.pid)
+    const isolatedConfig = proxyJumpHomeConfigPath(home1)
+    expect(existsSync(isolatedConfig)).toBe(true)
+    expect((await stat(isolatedConfig)).mode & 0o777).toBe(0o600)
+    expect(await readFile(isolatedConfig, 'utf8')).toContain(`Include "${userConfigPath}"`)
+
+    const masterCap = await readCapture(
+      join(captureDirFor(runtimeDir, started.controlPath), `master-${started.pid}.json`),
+    )
+    expect(masterCap.env.HOME).toBe(home1)
+    expect(masterCap.args.filter((a) => a === '-F')).toHaveLength(1)
+    expect(masterCap.args[masterCap.args.indexOf('-F') + 1]).toBe(isolatedConfig)
+    expect(masterCap.args).toContain('StrictHostKeyChecking=yes')
+    expect(masterCap.args).toContain('BatchMode=yes')
+
+    expect(await adapter.checkMaster(profile, 2, 'attempt-pj-home-ok')).toBe(true)
+    const channel = await adapter.createChannel(profile, 2, 'attempt-pj-home-ok')
+    const chPid = (channel as OpenSshChannel).childPid as number
+    expect(chPid).toBeDefined()
+    trackedChildGroups.add(chPid)
+    const slaveCap = await readCapture(
+      join(captureDirFor(runtimeDir, started.controlPath), `ch-${chPid}.json`),
+    )
+    expect(slaveCap.env.HOME).toBe(home1)
+    expect(slaveCap.args.filter((a) => a === '-F')).toHaveLength(1)
+    expect(slaveCap.args[slaveCap.args.indexOf('-F') + 1]).toBe(isolatedConfig)
+    expect(slaveCap.args).toContain('BatchMode=yes')
+    expect(slaveCap.env.SSH_ASKPASS).toBeNull()
+
+    await channel.kill()
+    await adapter.stopMaster(profile, 2, 'attempt-pj-home-ok')
+    expect(existsSync(home1)).toBe(false)
+
+    // 3) Failed Master start (host_key_unknown from inner) still cleans isolated HOME.
+    const failProfile = buildProfile({
+      target: 'host-key-unknown.invalid', configPath: userConfigPath, authMethod: 'agent',
+    })
+    const homeFail = await createProxyJumpHomeDir()
+    await expect(
+      adapter.startMaster(failProfile, 3, 'attempt-pj-home-fail', homeFail),
+    ).rejects.toThrow('host_key_unknown')
+    expect(existsSync(homeFail)).toBe(false)
+
+    // 4) shutdown() cleans any remaining isolated HOMEs of live Masters.
+    const homeShutdown = await createProxyJumpHomeDir()
+    const shutdownStarted = await adapter.startMaster(profile, 4, 'attempt-pj-home-shutdown', homeShutdown)
+    trackedMasterGroups.add(shutdownStarted.pid)
+    expect(existsSync(homeShutdown)).toBe(true)
+    await adapter.shutdown()
+    expect(existsSync(homeShutdown)).toBe(false)
+    expect(client.isRunning).toBe(false)
+  }, 60_000)
 
   it('keeps Master alive on single channel refusal (web_unreachable) and serves later healthy channels', async () => {
     const channelExits: ChannelExitEvent[] = []

@@ -36,6 +36,7 @@ function snapshot(connectionId: string, displayName: string, phase: ShellConnect
       phase,
       localOrigin: `http://127.0.0.1:${localPort}`,
       retryCount: 0,
+      viewState: 'none',
     },
   }
 }
@@ -194,7 +195,7 @@ describe('workspace tabs and presentation', () => {
     await screen.findByRole('tab', { name: /Remote B/ })
     const prompt: ShellInteractionPrompt = {
       promptId: 'prompt-b', connectionId: B, kind: 'auth_secret', title: '输入 SSH 认证秘密',
-      detail: 'test-only prompt', phase: 'ssh_connecting',
+      detail: 'test-only prompt', phase: 'ssh_connecting', generation: 1,
     }
     act(() => harness.emitPrompt(prompt))
     fireEvent.click(await screen.findByRole('button', { name: 'Remote B 需要确认' }))
@@ -242,7 +243,7 @@ describe('workspace tabs and presentation', () => {
     await waitFor(() => expect(document.querySelector('.immersive-hotstrip')).not.toBeNull())
     act(() => harness.emitPrompt({
       promptId: 'prompt-b', connectionId: B, kind: 'auth_secret', title: '输入 SSH 认证秘密',
-      detail: 'test-only prompt', phase: 'ssh_connecting',
+      detail: 'test-only prompt', phase: 'ssh_connecting', generation: 1,
     }))
     await screen.findByRole('button', { name: '处理 Remote B' })
     expect(harness.setPresentation).toHaveBeenLastCalledWith({ mode: 'immersive', controls: 'expanded' })

@@ -8,9 +8,20 @@ import {
   SYSTEM_SSH_KEYSCAN_PATH,
 } from './openssh-args.js'
 import type { MasterAdapter, MasterStartResult } from '../connection/connection-service.js'
-import type { ConnectionProfileV1 } from '../../shared/profile.js'
+import { isValidSshTarget, type ConnectionProfileV1 } from '../../shared/profile.js'
 import type { SupervisorChannel } from './loopback-listener.js'
-import { preflightSshConfig, type ResolvedSshConfig } from './openssh-config.js'
+import {
+  preflightSshConfig,
+  type ResolvedSshConfig,
+  type SshConfigPreflightOptions,
+} from './openssh-config.js'
+import {
+  createProxyJumpHomeDir,
+  defaultSystemKnownHostsPath,
+  parseProxyJump,
+  prepareProxyJumpHome,
+  removeProxyJumpHome,
+} from './proxy-jump.js'
 
 export interface DiscoveredHostKey {
   lookupKey: string
@@ -33,8 +44,10 @@ export class HostKeyRequiredError extends Error {
 }
 
 function lookupKey(config: ResolvedSshConfig): string {
-  const hostname = config.hostKeyAlias ?? config.hostname
-  return config.port === 22 ? hostname : `[${hostname}]:${config.port}`
+  // OpenSSH HostKeyAlias replaces the complete known_hosts lookup name, including when
+  // the transport uses a non-default port. Bracketing the alias makes a valid trust unreachable.
+  if (config.hostKeyAlias !== undefined) return config.hostKeyAlias
+  return config.port === 22 ? config.hostname : `[${config.hostname}]:${config.port}`
 }
 
 export function parseKeyscan(output: string, config: ResolvedSshConfig): DiscoveredHostKey {
@@ -133,26 +146,145 @@ export class HostKeyStore {
   }
 }
 
+export interface GuardedMasterAdapterOptions {
+  systemKnownHostsPath?: string
+  globalKnownHostsPath?: string
+  homeBaseDir?: string
+}
+
+type InnerStartMaster = (
+  profile: ConnectionProfileV1,
+  generation: number,
+  attemptId: string,
+  homePath?: string,
+) => Promise<MasterStartResult>
+
+function activeProxyJumpValue(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.toLowerCase() === 'none') return undefined
+  return trimmed
+}
+
+function isHostKeyUnknownError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    !(error instanceof HostKeyRequiredError) &&
+    (error.message === 'host_key_unknown' ||
+      (error as Error & { code?: unknown }).code === 'host_key_unknown')
+  )
+}
+
 export class GuardedMasterAdapter implements MasterAdapter {
   private readonly inner: MasterAdapter
   private readonly hostKeys: HostKeyStore
-  private readonly preflight: (target: string) => Promise<ResolvedSshConfig>
+  private readonly preflight: (target: string, options?: SshConfigPreflightOptions) => Promise<ResolvedSshConfig>
+  private readonly options: GuardedMasterAdapterOptions
+  private readonly proxyHomes = new Map<string, { generation: number; homePath: string }>()
 
-  constructor(inner: MasterAdapter, hostKeys: HostKeyStore, preflight: (target: string) => Promise<ResolvedSshConfig> = preflightSshConfig) {
+  constructor(
+    inner: MasterAdapter,
+    hostKeys: HostKeyStore,
+    preflight: (target: string, options?: SshConfigPreflightOptions) => Promise<ResolvedSshConfig> = preflightSshConfig,
+    options: GuardedMasterAdapterOptions = {},
+  ) {
     this.inner = inner
     this.hostKeys = hostKeys
     this.preflight = preflight
+    this.options = options
   }
 
-  async startMaster(profile: ConnectionProfileV1, generation: number, attemptId: string): Promise<MasterStartResult> {
-    const config = { ...await this.preflight(profile.ssh.target), port: profile.ssh.port }
-    try {
-      return await this.inner.startMaster(profile, generation, attemptId)
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'host_key_unknown') throw error
-      const key = await this.hostKeys.discover(config)
-      throw new HostKeyRequiredError(key)
+  async startMaster(
+    profile: ConnectionProfileV1,
+    generation: number,
+    attemptId: string,
+    homePath?: string,
+  ): Promise<MasterStartResult> {
+    // Preflight the exact same config file (-F) and user/port overrides (-l/-p) used by Master.
+    const preflightOptions: SshConfigPreflightOptions = {
+      ...(profile.ssh.configPath !== undefined ? { configPath: profile.ssh.configPath } : {}),
+      ...(profile.ssh.user !== undefined ? { user: profile.ssh.user } : {}),
+      port: profile.ssh.port,
+      ...(profile.ssh.authMethod !== 'agent' ? { authMethod: profile.ssh.authMethod } : {}),
     }
+    const config = { ...await this.preflight(profile.ssh.target, preflightOptions), port: profile.ssh.port }
+    const proxyJumpValue = activeProxyJumpValue(config.proxyJump)
+
+    if (proxyJumpValue === undefined) {
+      // Direct connection flow is unchanged: direct keyscan + explicit fingerprint prompt on first trust.
+      try {
+        return await this.callInnerStartMaster(profile, generation, attemptId, homePath)
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'host_key_unknown') throw error
+        const key = await this.hostKeys.discover(config)
+        throw new HostKeyRequiredError(key)
+      }
+    }
+
+    // ProxyJump boundary: single-hop, SSH Agent only, explicit user-selected config file.
+    if (profile.ssh.authMethod !== 'agent' || profile.ssh.configPath === undefined) {
+      throw new Error('ssh_option_unsupported')
+    }
+    const jump = parseProxyJump(proxyJumpValue)
+    if (jump === null || !isValidSshTarget(jump.host)) throw new Error('ssh_option_unsupported')
+
+    await this.cleanupProxyHome(attemptId)
+    const home = homePath ?? await createProxyJumpHomeDir(this.options.homeBaseDir)
+    this.proxyHomes.set(attemptId, { generation, homePath: home })
+
+    try {
+      const isolatedConfigPath = await prepareProxyJumpHome({
+        homePath: home,
+        configPath: profile.ssh.configPath,
+        systemKnownHostsPath: this.options.systemKnownHostsPath ?? defaultSystemKnownHostsPath(),
+        appKnownHostsPath: this.hostKeys.filePath,
+        ...(this.options.globalKnownHostsPath !== undefined
+          ? { globalKnownHostsPath: this.options.globalKnownHostsPath }
+          : {}),
+      })
+
+      // Second preflight: evaluate the bastion under the exact isolated config inner jump will read,
+      // rejecting nested/multi-hop ProxyJump, ProxyCommand, RemoteCommand, KnownHostsCommand, bad target.
+      const bastionConfig = await this.preflight(jump.host, {
+        configPath: isolatedConfigPath,
+        ...(jump.user !== undefined ? { user: jump.user } : {}),
+        ...(jump.port !== undefined ? { port: jump.port } : {}),
+        authMethod: 'agent',
+        allowProxyJump: false,
+      })
+      if (
+        activeProxyJumpValue(bastionConfig.proxyJump) !== undefined ||
+        typeof bastionConfig.hostname !== 'string' ||
+        !isValidSshTarget(bastionConfig.hostname) ||
+        !Number.isInteger(bastionConfig.port) ||
+        bastionConfig.port < 1 ||
+        bastionConfig.port > 65_535
+      ) {
+        throw new Error('ssh_option_unsupported')
+      }
+
+      return await this.callInnerStartMaster(profile, generation, attemptId, home)
+    } catch (error) {
+      await this.cleanupProxyHome(attemptId, generation)
+      // Pre-trusted HostKey model only: never keyscan target directly and never open a
+      // fingerprint trust prompt loop for a proxied connection.
+      if (isHostKeyUnknownError(error)) throw new Error('proxy_host_key_unverified')
+      // host_key_changed and all other stable failures pass through unchanged (fail closed).
+      throw error
+    }
+  }
+
+  private callInnerStartMaster(
+    profile: ConnectionProfileV1,
+    generation: number,
+    attemptId: string,
+    homePath?: string,
+  ): Promise<MasterStartResult> {
+    // MasterAdapter interface in connection-service.ts keeps 3 params; implementations may
+    // accept an optional 4th isolated homePath (assignable by TS parameter rules).
+    const start = this.inner.startMaster as InnerStartMaster
+    if (homePath !== undefined) return start.call(this.inner, profile, generation, attemptId, homePath)
+    return start.call(this.inner, profile, generation, attemptId)
   }
 
   async checkMaster(profile: ConnectionProfileV1, generation: number, attemptId: string): Promise<boolean> {
@@ -164,10 +296,32 @@ export class GuardedMasterAdapter implements MasterAdapter {
   }
 
   async stopMaster(profile: ConnectionProfileV1, generation: number, attemptId: string): Promise<void> {
-    await this.inner.stopMaster(profile, generation, attemptId)
+    try {
+      await this.inner.stopMaster(profile, generation, attemptId)
+    } finally {
+      await this.cleanupProxyHome(attemptId, generation)
+    }
   }
 
   async shutdown(): Promise<void> {
-    await this.inner.shutdown?.()
+    try {
+      await this.inner.shutdown?.()
+    } finally {
+      await this.cleanupAllProxyHomes()
+    }
+  }
+
+  private async cleanupProxyHome(attemptId: string, generation?: number): Promise<void> {
+    const entry = this.proxyHomes.get(attemptId)
+    if (entry === undefined) return
+    if (generation !== undefined && entry.generation !== generation) return
+    this.proxyHomes.delete(attemptId)
+    await removeProxyJumpHome(entry.homePath).catch(() => undefined)
+  }
+
+  private async cleanupAllProxyHomes(): Promise<void> {
+    const entries = [...this.proxyHomes.values()]
+    this.proxyHomes.clear()
+    await Promise.allSettled(entries.map(async (entry) => removeProxyJumpHome(entry.homePath)))
   }
 }

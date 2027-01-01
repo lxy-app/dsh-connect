@@ -10,9 +10,13 @@ import {
   createEmptyProfileStore,
   deriveLocalOrigin,
   derivePartitionKey,
+  hasConnectionConfigurationChanged,
   importConnectionProfiles,
   isCanonicalUuid,
   isConnectionProfileV1,
+  isValidConfigPath,
+  isValidSshTarget,
+  isValidSshUser,
   isProfileStoreV1,
   isValidIsoDateTime,
   parseConnectionProfileV1,
@@ -263,6 +267,178 @@ describe('SSH option injection & control character defenses (docs/34 §4.1, §5.
     }
   })
 
+  it('enforces absolute privateKeyPath and authMethod consistency with stable non-echoing issues', () => {
+    const secretPath = '/Users/alice/.ssh/secret-customer-key'
+    const privateKeyDraft = () => makeDraft({
+      ssh: { target: 'gpu-host.internal', port: 22, authMethod: 'private_key', privateKeyPath: secretPath },
+    })
+
+    const created = createConnectionProfile(privateKeyDraft(), { connectionId: UUID_A, now: NOW })
+    expect(created.ssh.privateKeyPath).toBe(secretPath)
+    expect(parseConnectionProfileV1(created).ssh.privateKeyPath).toBe(secretPath)
+
+    // private_key without a key path -> private_key_path_required.
+    const missingKey = privateKeyDraft()
+    delete (missingKey.ssh as Record<string, unknown>).privateKeyPath
+    const missingResult = safeParseConnectionProfileV1({
+      ...validProfile(),
+      ssh: { target: 'gpu-host.internal', port: 22, authMethod: 'private_key' },
+    })
+    expect(missingResult.ok).toBe(false)
+    if (!missingResult.ok) {
+      expect(missingResult.error.issues).toContainEqual(
+        expect.objectContaining({ path: 'ssh.privateKeyPath', code: 'private_key_path_required' }),
+      )
+      expect(missingResult.error.message).not.toContain(secretPath)
+    }
+    expect(() => createConnectionProfile(missingKey, { connectionId: UUID_A, now: NOW })).toThrow(ProfileValidationError)
+
+    // Non-absolute privateKeyPath is rejected specifically as invalid_private_key_path on private_key.
+    for (const badPath of ['~/.ssh/id_ed25519', '.ssh/id_ed25519', 'relative/key', `/${'秘'.repeat(350)}`]) {
+      const result = safeParseConnectionProfileV1({
+        ...validProfile(),
+        ssh: { target: 'gpu-host.internal', port: 22, authMethod: 'private_key', privateKeyPath: badPath },
+      })
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.error.issues.some((issue) => issue.path === 'ssh.privateKeyPath' && issue.code === 'invalid_private_key_path')).toBe(true)
+        expect(JSON.stringify(result.error.issues)).not.toContain(badPath)
+        expect(result.error.message).not.toContain(badPath)
+      }
+    }
+
+    // agent/password must never carry privateKeyPath, even absolute ones; secrets never echoed.
+    for (const authMethod of ['agent', 'password'] as const) {
+      const result = safeParseConnectionProfileV1({
+        ...validProfile(),
+        ssh: { target: 'gpu-host.internal', port: 22, authMethod, privateKeyPath: secretPath },
+      })
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.error.issues).toContainEqual(
+          expect.objectContaining({ path: 'ssh.privateKeyPath', code: 'private_key_path_not_allowed' }),
+        )
+        expect(result.error.message).not.toContain(secretPath)
+        expect(JSON.stringify(result.error.issues)).not.toContain(secretPath)
+      }
+    }
+
+    // Switching authMethod via updateConnectionProfile requires keeping paths consistent.
+    expect(() => updateConnectionProfile(created, { ssh: { authMethod: 'agent' } })).toThrow(ProfileValidationError)
+    const switchedToAgent = updateConnectionProfile(created, { ssh: { authMethod: 'agent', privateKeyPath: '' } })
+    expect(switchedToAgent.ssh).toEqual({ target: created.ssh.target, port: created.ssh.port, authMethod: 'agent' })
+    expect(() => updateConnectionProfile(switchedToAgent, { ssh: { authMethod: 'private_key' } })).toThrow(ProfileValidationError)
+  })
+
+  it('aligns target and user character sets with Rust supervisor validation', () => {
+    const base = validProfile()
+    // Characters accepted by older TS validateTarget but rejected by Rust validate_target.
+    for (const target of [
+      'host;id',
+      'host$(id)',
+      'host`id`',
+      'host|cat',
+      'host&x',
+      'host>x',
+      'host<x',
+      'host"x',
+      "host'x",
+      `${'主'.repeat(86)}`, // 86 chars but 258 UTF-8 bytes (> Rust 255-byte limit)
+    ]) {
+      expect(isValidSshTarget(target)).toBe(false)
+      expect(() => parseConnectionProfileV1({ ...base, ssh: { ...base.ssh, target } })).toThrow(
+        ProfileValidationError,
+      )
+    }
+    for (const target of ['dev.example.com', 'my-alias_1', '::1', '2001:db8::1', '127.0.0.1']) {
+      expect(isValidSshTarget(target)).toBe(true)
+      expect(() => parseConnectionProfileV1({ ...base, ssh: { ...base.ssh, target } })).not.toThrow()
+    }
+
+    // Rust validate_user only allows ASCII [A-Za-z0-9_.-] and forbids a leading '-'.
+    for (const user of ['dom\\user', 'user:name', 'user name', 'üser', 'user+tag', 'user$x', `${'a'.repeat(65)}`]) {
+      expect(isValidSshUser(user)).toBe(false)
+      expect(() => parseConnectionProfileV1({ ...base, ssh: { ...base.ssh, user } })).toThrow(
+        ProfileValidationError,
+      )
+    }
+    for (const user of ['root', 'dev_user-1.2', '.hidden']) {
+      expect(isValidSshUser(user)).toBe(true)
+      expect(() => parseConnectionProfileV1({ ...base, ssh: { ...base.ssh, user } })).not.toThrow()
+    }
+  })
+
+  it('validates configPath as a bounded absolute path without control characters or secret echo', () => {
+    const base = validProfile()
+    const goodPaths = [
+      '/Users/test/.ssh/config',
+      '/Users/test/Library/Application Support/SSH/my config',
+      '/tmp/配置',
+      `/${'a'.repeat(1023)}`, // exactly 1024 UTF-8 bytes
+    ]
+    for (const configPath of goodPaths) {
+      expect(isValidConfigPath(configPath)).toBe(true)
+      const created = createConnectionProfile(makeDraft({ ssh: { ...base.ssh, configPath } }), {
+        connectionId: UUID_A,
+        now: NOW,
+      })
+      expect(created.ssh.configPath).toBe(configPath)
+      expect(parseConnectionProfileV1(created).ssh.configPath).toBe(configPath)
+    }
+
+    const secretLike = 'super_secret_token_value'
+    const badPaths: unknown[] = [
+      '',
+      '   ',
+      'relative/config',
+      './config',
+      '../config',
+      '~/.ssh/config',
+      '-F',
+      ' /tmp/config',
+      '/tmp/config ',
+      `/tmp/${secretLike}\nProxyCommand=x`,
+      '/tmp/config\0x',
+      '/tmp/config\x7f',
+      '/tmp/config\u0085x', // C1 control char rejected by Rust is_control()
+      `/${'秘'.repeat(342)}`, // >1024 UTF-8 bytes (1027) despite .length < 1024
+      `/${'a'.repeat(1024)}`,
+      123,
+      null,
+      true,
+      {},
+    ]
+    for (const configPath of badPaths) {
+      expect(isValidConfigPath(configPath)).toBe(false)
+      const ssh = { ...base.ssh, configPath }
+      expect(() => parseConnectionProfileV1({ ...base, ssh })).toThrow(ProfileValidationError)
+      if (configPath === '') {
+        // Draft empty string normalizes to omitted (same convention as privateKeyPath: '').
+        const created = createConnectionProfile(makeDraft({ ssh }), { connectionId: UUID_A, now: NOW })
+        expect(created.ssh).not.toHaveProperty('configPath')
+        continue
+      }
+      expect(() => createConnectionProfile(makeDraft({ ssh }), { connectionId: UUID_A, now: NOW })).toThrow(
+        ProfileValidationError,
+      )
+      expect(() => updateConnectionProfile(base, { ssh: { configPath } })).toThrow(ProfileValidationError)
+      if (typeof configPath === 'string' && configPath.includes(secretLike)) {
+        try {
+          parseConnectionProfileV1({ ...base, ssh })
+          throw new Error('unreachable')
+        } catch (error) {
+          expect(error).toBeInstanceOf(ProfileValidationError)
+          expect((error as Error).message).not.toContain(secretLike)
+          expect(JSON.stringify((error as ProfileValidationError).issues)).not.toContain(secretLike)
+        }
+      }
+    }
+    // ProxyJump is still not a profile field; unknown jump/proxy keys stay rejected.
+    expect(() =>
+      parseConnectionProfileV1({ ...base, ssh: { ...base.ssh, proxyJump: 'bastion.example.com' } }),
+    ).toThrow(ProfileValidationError)
+  })
+
   it('rejects invalid explicit local.host on create and update instead of silently rewriting it', () => {
     expect(() =>
       createConnectionProfile(makeDraft({ local: { host: '0.0.0.0', port: 43101 } }), {
@@ -326,10 +502,14 @@ describe('create / update / import / store invariants', () => {
     expect(parseConnectionProfileV1(created)).toEqual(created)
 
     const withUser = createConnectionProfile(
-      makeDraft({ group: 'G', ssh: { target: 'alias-host', user: 'alice', privateKeyPath: '/tmp/key' } }),
+      makeDraft({ group: 'G', ssh: { target: 'alias-host', user: 'alice', authMethod: 'private_key', privateKeyPath: '/tmp/key' } }),
       { connectionId: UUID_A, now: NOW },
     )
-    const cleared = updateConnectionProfile(withUser, { group: '', ssh: { user: '', privateKeyPath: '' } }, { now: NOW_LATER })
+    const cleared = updateConnectionProfile(
+      withUser,
+      { group: '', ssh: { authMethod: 'agent', user: '', privateKeyPath: '' } },
+      { now: NOW_LATER },
+    )
     expect(cleared).not.toHaveProperty('group')
     expect(cleared.ssh).not.toHaveProperty('user')
     expect(cleared.ssh).not.toHaveProperty('privateKeyPath')
@@ -339,6 +519,81 @@ describe('create / update / import / store invariants', () => {
     expect(() => parseConnectionProfileV1({ ...withUser, ssh: { ...withUser.ssh, user: '' } })).toThrow(ProfileValidationError)
     expect(() =>
       updateConnectionProfile(withUser, { ssh: { user: ' ' } }),
+    ).toThrow(ProfileValidationError)
+  })
+
+  it('keeps profileRevision stable for organization and display-only updates', () => {
+    const base = validProfile()
+    const updated = updateConnectionProfile(base, {
+      displayName: '仅修改显示信息', favorite: true, group: '生产', note: '责任人', color: '#123456',
+    }, { now: NOW_LATER })
+    expect(updated.profileRevision).toBe(base.profileRevision)
+    expect(updated.favorite).toBe(true)
+    expect(updated.group).toBe('生产')
+    expect(updated.updatedAt).toBe(NOW_LATER)
+    expect(updateConnectionProfile(updated, { ssh: { port: 2222 } }).profileRevision).toBe(base.profileRevision + 1)
+  })
+
+  it('normalizes and clears configPath and always covers it in configuration revision checks', () => {
+    // Draft empty string normalizes to omitted; strict parser rejects persisted empty string.
+    const createdEmpty = createConnectionProfile(
+      makeDraft({ ssh: { target: 'alias-host', configPath: '' } }),
+      { connectionId: UUID_A, now: NOW },
+    )
+    expect(createdEmpty.ssh).not.toHaveProperty('configPath')
+
+    const base = validProfile()
+    expect(base.ssh.configPath).toBeUndefined()
+
+    // Adding configPath advances profileRevision and marks connection configuration changed.
+    const withConfig = updateConnectionProfile(base, { ssh: { configPath: '/tmp/ssh_config_a' } }, { now: NOW_LATER })
+    expect(withConfig.ssh.configPath).toBe('/tmp/ssh_config_a')
+    expect(withConfig.profileRevision).toBe(base.profileRevision + 1)
+    expect(hasConnectionConfigurationChanged(base, withConfig)).toBe(true)
+
+    // Setting identical configPath is not a connection configuration change.
+    const sameConfig = updateConnectionProfile(
+      withConfig,
+      { displayName: '改名不改链路', ssh: { configPath: '/tmp/ssh_config_a' } },
+      { now: NOW_LATER },
+    )
+    expect(sameConfig.profileRevision).toBe(withConfig.profileRevision)
+    expect(hasConnectionConfigurationChanged(withConfig, sameConfig)).toBe(false)
+
+    // Changing configPath advances revision.
+    const changedConfig = updateConnectionProfile(withConfig, { ssh: { configPath: '/tmp/ssh_config_b' } })
+    expect(changedConfig.profileRevision).toBe(withConfig.profileRevision + 1)
+    expect(changedConfig.ssh.configPath).toBe('/tmp/ssh_config_b')
+
+    // Clearing via '' or explicit undefined removes the key and advances revision.
+    for (const clearedPatch of [{ configPath: '' }, { configPath: undefined }]) {
+      const cleared = updateConnectionProfile(withConfig, { ssh: clearedPatch }, { now: NOW_LATER })
+      expect(cleared.ssh).not.toHaveProperty('configPath')
+      expect(cleared.profileRevision).toBe(withConfig.profileRevision + 1)
+      expect(cleared.partitionKey).toBe(withConfig.partitionKey)
+      expect(cleared.connectionId).toBe(withConfig.connectionId)
+      expect(cleared.local.port).toBe(withConfig.local.port)
+      expect(cleared.createdAt).toBe(withConfig.createdAt)
+      expect(hasConnectionConfigurationChanged(withConfig, cleared)).toBe(true)
+      expect(hasConnectionConfigurationChanged(cleared, withConfig)).toBe(true)
+    }
+
+    // Invalid configPath cannot be persisted via update or import.
+    expect(() => updateConnectionProfile(base, { ssh: { configPath: 'relative.conf' } })).toThrow(
+      ProfileValidationError,
+    )
+    const importedOk = importConnectionProfiles(
+      createEmptyProfileStore(),
+      { ...withConfig, connectionId: UUID_B, local: { host: '127.0.0.1', port: 43199 } },
+      { createConnectionId: () => UUID_C, now: NOW_LATER },
+    )
+    expect(importedOk.profiles[0]?.ssh.configPath).toBe('/tmp/ssh_config_a')
+    expect(() =>
+      importConnectionProfiles(
+        createEmptyProfileStore(),
+        { ...withConfig, connectionId: UUID_B, local: { host: '127.0.0.1', port: 43199 }, ssh: { ...withConfig.ssh, configPath: 'bad' } },
+        { createConnectionId: () => UUID_C, now: NOW_LATER },
+      ),
     ).toThrow(ProfileValidationError)
   })
 

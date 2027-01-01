@@ -42,6 +42,7 @@ export type {
   RuntimeConnection,
   SafeConnectionError,
   SafeErrorCode,
+  ViewState,
   WebProbeOutcome,
 } from '../../shared/connection.js'
 export {
@@ -51,6 +52,8 @@ export {
   createSafeConnectionError,
   isAutoRetryableError,
   isConnectionPhase,
+  isViewState,
+  VIEW_STATES,
   isSafeErrorCode,
   SAFE_ERROR_CODES,
   SAFE_ERROR_MESSAGES,
@@ -168,6 +171,18 @@ export type DisconnectEvent = {
   at?: string
 }
 
+export type HibernateViewEvent = {
+  type: 'hibernate_view'
+  connectionId: string
+  at?: string
+}
+
+export type WakeViewEvent = {
+  type: 'wake_view'
+  connectionId: string
+  at?: string
+}
+
 export type RetryNowEvent = {
   type: 'retry_now' | 'reconnect_now'
   connectionId: string
@@ -253,6 +268,8 @@ export type GuardedConnectionEvent =
 export type ConnectionMachineEvent =
   | ConnectEvent
   | DisconnectEvent
+  | HibernateViewEvent
+  | WakeViewEvent
   | RetryNowEvent
   | ProfileUpdatedEvent
   | GuardedConnectionEvent
@@ -310,6 +327,7 @@ export type ConnectionEffect =
       url: string
     }
   | { type: 'destroy_web_view'; connectionId: string; generation: number; webContentsId?: number }
+  | { type: 'hibernate_web_view'; connectionId: string; generation: number; profileRevision: number; webContentsId?: number }
   | { type: 'open_network_gate'; connectionId: string; generation: number }
   | { type: 'close_network_gate'; connectionId: string; generation: number }
   | { type: 'cancel_pending'; connectionId: string; generation: number }
@@ -440,6 +458,7 @@ export function createInitialConnectionState(
     desiredState: 'disconnected',
     phase: 'disconnected',
     localOrigin,
+    viewState: 'none',
     retryCount: 0,
   }
 }
@@ -606,9 +625,11 @@ function enterDisconnecting(prev: RuntimeConnection): ConnectionTransition {
     phase: 'disconnecting',
     desiredState: 'disconnected',
     generation: prev.generation + 1,
+    viewState: 'none',
   }
   delete next.tunnel
   delete next.webContentsId
+  delete next.hibernatedAt
   delete next.nextRetryAt
   delete next.lastError
   // `listener` stays in state until close actually completes (`cleanup_completed`).
@@ -622,10 +643,12 @@ function enterTerminalError(prev: RuntimeConnection, error: SafeConnectionError)
     generation: prev.generation + 1,
     desiredState: 'disconnected',
     lastError: error,
+    viewState: 'none',
   }
   delete next.listener
   delete next.tunnel
   delete next.webContentsId
+  delete next.hibernatedAt
   delete next.nextRetryAt
   return withTransition(prev, next, buildTeardownEffects(prev, true, next.generation))
 }
@@ -651,8 +674,10 @@ function startAttemptPipelineAfterCleanup(
     desiredState: 'connected',
     phase: keepListener ? 'ssh_connecting' : 'listener_starting',
     localOrigin,
+    viewState: prev.viewState === 'hibernated' ? 'hibernated' : 'none',
     retryCount: resetRetryCount ? 0 : prev.retryCount,
   }
+  if (next.viewState === 'hibernated' && prev.hibernatedAt !== undefined) next.hibernatedAt = prev.hibernatedAt
   if (keepListener && prev.listener) next.listener = { ...prev.listener }
   if (!resetRetryCount && prev.lastError !== undefined) next.lastError = { ...prev.lastError }
 
@@ -703,9 +728,11 @@ function planMasterFailure(
     retryCount: nextRetryCount,
     nextRetryAt,
     lastError: error,
+    viewState: prev.viewState === 'hibernated' ? 'hibernated' : 'none',
   }
   delete next.tunnel
   delete next.webContentsId
+  if (next.viewState !== 'hibernated') delete next.hibernatedAt
 
   const effects = buildTeardownEffects(prev, false)
   effects.push({
@@ -730,9 +757,11 @@ function enterHostKeyConfirmation(
     phase: 'host_key_confirmation',
     generation: nextGeneration,
     desiredState: 'connected',
+    viewState: prev.viewState === 'hibernated' ? 'hibernated' : 'none',
   }
   delete next.tunnel
   delete next.webContentsId
+  if (next.viewState !== 'hibernated') delete next.hibernatedAt
   delete next.nextRetryAt
   delete next.lastError
 
@@ -818,10 +847,12 @@ export function reduceConnection(
           generation: state.generation + 1,
           desiredState: 'disconnected',
           lastError: createSafeConnectionError('profile_invalid'),
+          viewState: 'none',
         }
         delete next.listener
         delete next.tunnel
         delete next.webContentsId
+        delete next.hibernatedAt
         delete next.nextRetryAt
         return withTransition(state, next, buildTeardownEffects(state, true, next.generation))
       }
@@ -836,6 +867,7 @@ export function reduceConnection(
         desiredState: 'connected',
         phase: 'validating',
         localOrigin: targetOrigin,
+        viewState: 'none',
         retryCount: 0,
       }
       if (keepListener && state.listener) next.listener = { ...state.listener }
@@ -857,6 +889,51 @@ export function reduceConnection(
     case 'cancel':
       return enterDisconnecting(state)
 
+    case 'hibernate_view': {
+      if (state.phase !== 'ready' && state.phase !== 'degraded') return { state, effects: [] }
+      if (state.viewState === 'hibernated') return { state, effects: [] }
+      const next: RuntimeConnection = {
+        ...state,
+        viewState: 'hibernated',
+      }
+      delete next.webContentsId
+      if (event.at !== undefined && isValidIsoDateTime(event.at)) next.hibernatedAt = event.at
+      else delete next.hibernatedAt
+      // Pure view teardown: never close the network gate, channels, listener, or Master.
+      if (state.webContentsId === undefined && state.viewState !== 'creating') {
+        return withTransition(state, next, [])
+      }
+      const effects: ConnectionEffect[] = [
+        {
+          type: 'hibernate_web_view',
+          connectionId: state.connectionId,
+          generation: state.generation,
+          profileRevision: state.profileRevision,
+          ...(state.webContentsId !== undefined ? { webContentsId: state.webContentsId } : {}),
+        },
+      ]
+      return withTransition(state, next, effects)
+    }
+
+    case 'wake_view': {
+      if (state.viewState !== 'hibernated' && state.viewState !== 'none') return { state, effects: [] }
+      if (state.phase !== 'ready' && state.phase !== 'degraded') return { state, effects: [] }
+      if (!canOpenChannel(state)) return { state, effects: [] }
+      // Re-verify the DSH entry on the same listener/generation before creating the replacement view.
+      // Keeps generation unchanged so current Master callbacks remain valid.
+      const next: RuntimeConnection = {
+        ...state,
+        phase: 'web_checking',
+        viewState: 'creating',
+      }
+      delete next.webContentsId
+      delete next.hibernatedAt
+      return withTransition(state, next, [
+        { type: 'open_network_gate', connectionId: state.connectionId, generation: state.generation },
+        probeWebEffect(state.connectionId, state.generation, state.profileRevision, state.attemptId, state.localOrigin),
+      ])
+    }
+
     case 'retry_now':
     case 'reconnect_now': {
       if (state.phase === 'disconnecting') return { state, effects: [] }
@@ -872,10 +949,12 @@ export function reduceConnection(
           attemptId,
           desiredState: 'connected',
           phase: 'validating',
+          viewState: 'none',
           retryCount: 0,
         }
         delete next.tunnel
         delete next.webContentsId
+        delete next.hibernatedAt
         delete next.nextRetryAt
         delete next.lastError
         return withTransition(state, next, [
@@ -920,6 +999,8 @@ export function reduceConnection(
         }
         delete disconnectedNext.tunnel
         delete disconnectedNext.webContentsId
+        disconnectedNext.viewState = 'none'
+        delete disconnectedNext.hibernatedAt
         delete disconnectedNext.nextRetryAt
         delete disconnectedNext.lastError
         // If localOrigin changed, close old listener via prev.localOrigin in teardown (uses prev.localOrigin).
@@ -946,7 +1027,15 @@ export function reduceConnection(
   }
   if (event.generation !== state.generation || event.profileRevision !== state.profileRevision) {
     const extra: ConnectionEffect[] = []
-    if (event.type === 'auth_prompt_required' || event.type === 'auth_prompt_response') {
+    if ((event.type === 'web_view_attached' || event.type === 'web_view_created') && Number.isInteger(event.webContentsId) && event.webContentsId >= 1) {
+      // Late create result from an old generation: destroy only that exact WebContents handle.
+      extra.push({
+        type: 'destroy_web_view',
+        connectionId: event.connectionId,
+        generation: event.generation,
+        webContentsId: event.webContentsId,
+      })
+    } else if (event.type === 'auth_prompt_required' || event.type === 'auth_prompt_response') {
       extra.push({
         type: 'reject_auth_prompt',
         connectionId: state.connectionId,
@@ -994,9 +1083,11 @@ export function reduceConnection(
         ...state,
         phase: 'ssh_connecting',
         listener: { owner: 'electron-main', activeChannels: 0 },
+        viewState: state.viewState === 'hibernated' ? 'hibernated' : 'none',
       }
       delete next.tunnel
       delete next.webContentsId
+      if (next.viewState !== 'hibernated') delete next.hibernatedAt
       return withTransition(state, next, [
         startMasterEffect(state.connectionId, state.generation, state.profileRevision, state.attemptId, state.localOrigin),
       ])
@@ -1038,8 +1129,10 @@ export function reduceConnection(
         ...state,
         phase: 'web_checking',
         tunnel: { masterPid: event.masterPid, controlPath: event.controlPath, startedAt },
+        viewState: state.viewState === 'hibernated' ? 'hibernated' : 'none',
       }
       delete next.nextRetryAt
+      if (next.viewState !== 'hibernated') delete next.hibernatedAt
       // Open partition gate for current generation BEFORE probe so probe -W channels are allowed.
       return withTransition(state, next, [
         { type: 'open_network_gate', connectionId: state.connectionId, generation: state.generation },
@@ -1179,21 +1272,38 @@ export function reduceConnection(
       if (state.tunnel === undefined) {
         return planMasterFailure(state, createSafeConnectionError('tunnel_lost'), policy, event.at, undefined)
       }
-      const hasProvidedView = event.webContentsId !== undefined && Number.isInteger(event.webContentsId) && event.webContentsId >= 1
+      const hibernated = state.viewState === 'hibernated'
+      const hasProvidedView = !hibernated && event.webContentsId !== undefined && Number.isInteger(event.webContentsId) && event.webContentsId >= 1
       const next: RuntimeConnection = {
         ...state,
         phase: 'ready',
+        viewState: hibernated ? 'hibernated' : hasProvidedView ? 'active' : 'creating',
         retryCount: 0,
       }
       delete next.lastError
       delete next.nextRetryAt
       if (hasProvidedView && event.webContentsId !== undefined) next.webContentsId = event.webContentsId
       else delete next.webContentsId
+      if (hibernated) {
+        if (next.hibernatedAt === undefined) delete next.hibernatedAt
+      } else {
+        delete next.hibernatedAt
+      }
 
       const effects: ConnectionEffect[] = [
         { type: 'open_network_gate', connectionId: state.connectionId, generation: state.generation },
       ]
-      if (!hasProvidedView) {
+      if (hibernated) {
+        // Link recovered while page remains intentionally hibernated: never auto-recreate the view.
+        if (event.webContentsId !== undefined && Number.isInteger(event.webContentsId) && event.webContentsId >= 1) {
+          effects.push({
+            type: 'destroy_web_view',
+            connectionId: state.connectionId,
+            generation: state.generation,
+            webContentsId: event.webContentsId,
+          })
+        }
+      } else if (!hasProvidedView) {
         effects.push(
           createWebViewEffect(state.connectionId, state.generation, state.profileRevision, state.localOrigin),
         )
@@ -1234,6 +1344,10 @@ export function reduceConnection(
         lastError: { ...classified, retryable: false },
       }
       delete next.nextRetryAt
+      if (next.viewState !== 'hibernated') {
+        next.viewState = next.webContentsId === undefined ? 'none' : 'active'
+        delete next.hibernatedAt
+      }
       return withTransition(state, next, [
         { type: 'open_network_gate', connectionId: state.connectionId, generation: state.generation },
       ])
@@ -1241,23 +1355,27 @@ export function reduceConnection(
 
     case 'web_view_attached':
     case 'web_view_created': {
-      if (state.phase !== 'ready' && state.phase !== 'degraded' && state.phase !== 'web_checking') {
-        return { state, effects: [] }
-      }
       if (!Number.isInteger(event.webContentsId) || event.webContentsId < 1) return { state, effects: [] }
       if (state.webContentsId === event.webContentsId) return { state, effects: [] }
-      const previousViewId = state.webContentsId
-      const next: RuntimeConnection = { ...state, webContentsId: event.webContentsId }
-      const effects: ConnectionEffect[] = []
-      if (previousViewId !== undefined) {
-        effects.push({
-          type: 'destroy_web_view',
-          connectionId: state.connectionId,
-          generation: state.generation,
-          webContentsId: previousViewId,
-        })
+      if (
+        (state.phase !== 'ready' && state.phase !== 'degraded' && state.phase !== 'web_checking') ||
+        state.viewState !== 'creating'
+      ) {
+        // Unsolicited or late attachment while no creation is expected: destroy only this handle.
+        return {
+          state,
+          effects: [
+            {
+              type: 'destroy_web_view',
+              connectionId: state.connectionId,
+              generation: state.generation,
+              webContentsId: event.webContentsId,
+            },
+            staleLogEffect(state),
+          ],
+        }
       }
-      return { state: next, effects }
+      return withTransition(state, { ...state, viewState: 'active', webContentsId: event.webContentsId }, [])
     }
 
     case 'web_view_crashed':
@@ -1265,12 +1383,14 @@ export function reduceConnection(
       if (state.phase !== 'ready' && state.phase !== 'degraded' && state.phase !== 'web_checking') {
         return { state, effects: [] }
       }
+      if (state.viewState === 'hibernated') {
+        return { state, effects: [staleLogEffect(state)] }
+      }
       if (
         event.webContentsId !== undefined &&
-        state.webContentsId !== undefined &&
-        event.webContentsId !== state.webContentsId
+        (state.webContentsId === undefined || event.webContentsId !== state.webContentsId)
       ) {
-        // Crash belongs to an already-replaced view: never touch the current view or Master.
+        // Crash belongs to an old/in-flight/replaced view: never touch current page, tunnel or Master.
         return { state, effects: [staleLogEffect(state)] }
       }
       if (state.listener === undefined) return enterListenerLost(state)
@@ -1282,9 +1402,11 @@ export function reduceConnection(
       const next: RuntimeConnection = {
         ...state,
         phase: 'web_checking',
+        viewState: 'none',
         lastError: createSafeConnectionError('web_contents_crashed'),
       }
       delete next.webContentsId
+      delete next.hibernatedAt
       const effects: ConnectionEffect[] = [
         state.webContentsId !== undefined
           ? {
@@ -1350,10 +1472,16 @@ export function reduceConnection(
         attemptId,
         phase: keepListener ? 'ssh_connecting' : 'listener_starting',
         desiredState: 'connected',
+        viewState: state.viewState === 'hibernated' ? 'hibernated' : 'none',
       }
       delete next.nextRetryAt
       delete next.tunnel
       delete next.webContentsId
+      if (next.viewState === 'hibernated') {
+        if (state.hibernatedAt !== undefined) next.hibernatedAt = state.hibernatedAt
+      } else {
+        delete next.hibernatedAt
+      }
 
       const effects: ConnectionEffect[] = [
         { type: 'close_network_gate', connectionId: state.connectionId, generation: nextGeneration },
@@ -1428,6 +1556,7 @@ export function reduceConnection(
         desiredState: 'disconnected',
         phase: 'disconnected',
         localOrigin: state.localOrigin,
+        viewState: 'none',
         retryCount: 0,
       }
       return withTransition(state, next, [])

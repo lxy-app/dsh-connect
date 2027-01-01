@@ -175,6 +175,52 @@ describe('ConnectionService fixture integration', () => {
     expect(await readFile(join(directory, 'known_hosts'), 'utf8')).toContain('dev-key ssh-ed25519')
   })
 
+  it('preserves a ready connection for metadata edits and batches only opened profiles', async () => {
+    const { server, port } = await startDshFixture()
+    const directory = await mkdtemp(join(tmpdir(), 'dshc-batch-service-'))
+    const store = new ProfileStore(join(directory, 'profiles.json'))
+    const service = new ConnectionService({ store, master: fakeMaster(port) })
+    cleanups.add(async () => service.shutdown())
+    cleanups.add(async () => {
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(directory, { recursive: true, force: true })
+    })
+    await service.initialize()
+    const profile = await store.save({
+      displayName: '收藏与批量控制', ssh: { target: 'fixture.invalid', port: 22, authMethod: 'agent' },
+      remote: { host: '127.0.0.1', port }, reconnect: { enabled: false, maxAttempts: 0 },
+    })
+    const closed = await store.save({ displayName: '保持关闭', ssh: { target: 'closed.invalid' } })
+    await service.upsertProfile(profile)
+    await service.upsertProfile(closed)
+    await service.connect(profile.connectionId)
+    const ready = service.list().find((item) => item.profile.connectionId === profile.connectionId)?.runtime
+    expect(ready?.phase).toBe('ready')
+
+    const updated = await store.save({
+      connectionId: profile.connectionId, displayName: profile.displayName, favorite: true, group: '生产',
+      ssh: { ...profile.ssh }, remote: { ...profile.remote }, local: { ...profile.local }, reconnect: { ...profile.reconnect },
+    })
+    await service.upsertProfile(updated)
+    const afterMetadata = service.list().find((item) => item.profile.connectionId === profile.connectionId)
+    expect(afterMetadata?.profile.group).toBe('生产')
+    expect(afterMetadata?.runtime.generation).toBe(ready?.generation)
+    expect(afterMetadata?.runtime.profileRevision).toBe(updated.profileRevision)
+    expect(afterMetadata?.runtime.phase).toBe('ready')
+
+    const results = await service.reconnectAll()
+    expect(results).toEqual([{ connectionId: profile.connectionId, ok: true }])
+    expect(service.list().find((item) => item.profile.connectionId === profile.connectionId)?.runtime.generation)
+      .toBeGreaterThan(ready?.generation ?? 0)
+    expect(service.list().find((item) => item.profile.connectionId === closed.connectionId)?.runtime.generation).toBe(0)
+
+    await expect(service.disconnectMany([profile.connectionId, profile.connectionId]))
+      .resolves.toEqual([{ connectionId: profile.connectionId, ok: true }])
+    expect(service.list().find((item) => item.profile.connectionId === profile.connectionId)?.runtime.phase).toBe('disconnected')
+    await expect(service.disconnectMany([profile.connectionId, closed.connectionId, 'invalid']))
+      .rejects.toThrow('profile_invalid')
+  })
+
   it('routes an attempt-bound auth prompt without storing the secret in snapshots', async () => {
     const { server, port } = await startDshFixture()
     const directory = await mkdtemp(join(tmpdir(), 'dshc-auth-service-'))
