@@ -162,13 +162,14 @@ export class ConnectionService {
     })
   }
 
-  async reconnect(connectionId: string): Promise<BatchConnectionResult> {
+  async reconnect(connectionId: string, options?: { requireOpen: boolean }): Promise<BatchConnectionResult> {
     const ticket = this.allocateTicket()
     let result: BatchConnectionResult | undefined
     await this.enqueue(connectionId, async () => {
       await this.options.store.get(connectionId)
       const before = this.runtimes.get(connectionId)
       if (before === undefined) throw new Error('profile_not_found')
+      if (options?.requireOpen && !isConnectionOpen(before)) throw new Error('connection_not_open')
       const beforeGeneration = before.generation
       await this.dispatch({ type: 'reconnect_now', connectionId, attemptId: randomUUID() }, ticket)
       const after = this.runtimes.get(connectionId)
@@ -185,6 +186,11 @@ export class ConnectionService {
   async disconnectMany(input: unknown): Promise<BatchConnectionResult[]> {
     const connectionIds = normalizeConnectionIds(input)
     return runConnectionBatch(connectionIds, async (connectionId) => this.disconnect(connectionId))
+  }
+
+  async reconnectMany(input: unknown): Promise<BatchConnectionResult[]> {
+    const ids = normalizeConnectionIds(input)
+    return runConnectionBatch(ids, (id) => this.reconnect(id, { requireOpen: true }))
   }
 
   async reconnectAll(): Promise<BatchConnectionResult[]> {

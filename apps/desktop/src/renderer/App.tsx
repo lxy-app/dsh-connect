@@ -20,6 +20,7 @@ import {
   serializeWorkspaceTabs,
   type WorkspaceTabsState,
 } from '../shared/workspace-tabs.js'
+import { SidebarPopover, SidebarResizeHandle, sidebarWidth, type SidebarPanel } from './SidebarControls.js'
 import { desktopApi } from './api.js'
 import { SshConfigDialog } from './SshConfigDialog.js'
 import { ProfileTransferDialog } from './ProfileTransferDialog.js'
@@ -56,7 +57,7 @@ const UI_PREFERENCES_KEY = 'dshc.desktop.workspace-ui.v1'
 const PAGE_SESSION_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 type SidebarMode = 'expanded' | 'rail'
 
-function readUiPreferences(): { tabsPreference: unknown; sidebarMode: SidebarMode; fromCurrentPageSession: boolean } {
+function readUiPreferences(): { tabsPreference: unknown; sidebarMode: SidebarMode; width?: number; fromCurrentPageSession: boolean } {
   try {
     const value: unknown = JSON.parse(window.localStorage.getItem(UI_PREFERENCES_KEY) ?? 'null')
     if (typeof value !== 'object' || value === null) return { tabsPreference: null, sidebarMode: 'expanded', fromCurrentPageSession: false }
@@ -64,6 +65,7 @@ function readUiPreferences(): { tabsPreference: unknown; sidebarMode: SidebarMod
     return {
       tabsPreference: value,
       sidebarMode,
+      width: sidebarWidth(Reflect.get(value, 'sidebarWidth')),
       fromCurrentPageSession: Reflect.get(value, 'writerSession') === PAGE_SESSION_ID,
     }
   } catch {
@@ -123,7 +125,7 @@ interface GroupSection {
 
 const UNGROUPED_KEY = '__ungrouped__'
 
-function buildGroupSections(items: ShellConnectionSnapshot[]): GroupSection[] {
+function buildGroupSections(items: ShellConnectionSnapshot[], dragging: boolean): GroupSection[] {
   const named = new Map<string, GroupSection>()
   const ungrouped: ShellConnectionSnapshot[] = []
   for (const item of items) {
@@ -137,7 +139,7 @@ function buildGroupSections(items: ShellConnectionSnapshot[]): GroupSection[] {
     else named.set(group, { key: `group:${group}`, label: group, group, items: [item] })
   }
   const sections = [...named.values()]
-  if (ungrouped.length > 0 || sections.length > 0) {
+  if (ungrouped.length > 0 || dragging) {
     sections.push({ key: UNGROUPED_KEY, label: '未分组', group: undefined, items: ungrouped })
   }
   return sections
@@ -836,24 +838,16 @@ function computeInitialTabs(
   return firstOpenId !== undefined ? { openTabs: [firstOpenId], activeTabId: firstOpenId } : { openTabs: [], activeTabId: null }
 }
 
-interface CatalogItemLayout {
-  item: ShellConnectionSnapshot
-  gridRow: string
-}
-
-interface CatalogSectionLayout {
-  section: GroupSection
-  headerRow: string
-  rows: CatalogItemLayout[]
-  hintRow: string | null
-}
-
 export function App() {
   const [initialPreferences] = useState(readUiPreferences)
   const [connections, setConnections] = useState<ShellConnectionSnapshot[]>([])
   const [tabs, setTabs] = useState<WorkspaceTabsState>(createInitialWorkspaceTabs)
   const [closedTabIds, setClosedTabIds] = useState<Set<string>>(() => new Set())
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(initialPreferences.sidebarMode)
+  const [width, setWidth] = useState(() => sidebarWidth(initialPreferences.width))
+  const [sidebarPanel, setSidebarPanel] = useState<SidebarPanel | null>(null)
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
+  const [selecting, setSelecting] = useState(false)
   const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference)
   const [systemDark, setSystemDark] = useState(() => systemPrefersDark())
   const theme = resolveTheme(themePreference, systemDark)
@@ -937,31 +931,33 @@ export function App() {
   const immersive = presentationMode === 'immersive' && selected !== undefined
   const canImmerse = selected !== undefined && ['ready', 'degraded'].includes(selected.runtime.phase)
 
+  const rail = sidebarMode === 'rail'
   const filteredItems = useMemo(
-    () => connections.filter((item) => (!favoriteOnly || item.profile.favorite) && profileMatchesQuery(item.profile, query)),
-    [connections, favoriteOnly, query],
+    () => rail ? connections : connections.filter((item) => (!favoriteOnly || item.profile.favorite) && profileMatchesQuery(item.profile, query)),
+    [connections, favoriteOnly, query, rail],
   )
-  const groupSections = useMemo(() => buildGroupSections(filteredItems), [filteredItems])
+  const groupSections = useMemo(() => buildGroupSections(filteredItems, draggingId !== null), [filteredItems, draggingId])
+  const canCollapse = !rail && !selecting && query.trim() === '' && !favoriteOnly
+  const panelProps = { current: sidebarPanel, onChange: setSidebarPanel }
+  const endSelection = (): void => {
+    setSelecting(false)
+    setBatchSelected(new Set())
+  }
 
-  // Explicit 1-based CSS grid row assignment keeps star buttons (outside nav for unique role queries)
-  // vertically aligned with their .instance-row counterparts inside nav in one shared scroll grid.
-  const catalogLayout = useMemo(() => {
-    let cursor = 1
-    const sections: CatalogSectionLayout[] = []
-    const stars: CatalogItemLayout[] = []
-    for (const section of groupSections) {
-      const headerRow = String(cursor++)
-      const rows: CatalogItemLayout[] = []
-      for (const item of section.items) {
-        const row = String(cursor++)
-        rows.push({ item, gridRow: row })
-        stars.push({ item, gridRow: row })
-      }
-      const hintRow = section.items.length === 0 ? String(cursor++) : null
-      sections.push({ section, headerRow, rows, hintRow })
-    }
-    return { sections, stars, emptyRow: String(cursor) }
-  }, [groupSections])
+  useEffect(() => {
+    if (overlayOpen || immersive || rail) setSidebarPanel(null)
+    if (rail || immersive) endSelection()
+  }, [overlayOpen, immersive, rail])
+
+  // A filtered-out instance must never be affected by a later selection action.
+  useEffect(() => {
+    if (!selecting) return
+    const visible = new Set(filteredItems.map(({ profile }) => profile.connectionId))
+    setBatchSelected((current) => {
+      const remaining = [...current].filter((id) => visible.has(id))
+      return remaining.length === current.size ? current : new Set(remaining)
+    })
+  }, [filteredItems, selecting])
 
   const action = useCallback(async (callback: () => Promise<void>): Promise<void> => {
     setError(undefined)
@@ -1025,11 +1021,11 @@ export function App() {
   useEffect(() => {
     if (!hydrated) return
     try {
-      window.localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify({ ...serializeWorkspaceTabs(tabs), sidebarMode, writerSession: PAGE_SESSION_ID }))
+      window.localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify({ ...serializeWorkspaceTabs(tabs), sidebarMode, sidebarWidth: width, writerSession: PAGE_SESSION_ID }))
     } catch {
       // A preference failure must not interrupt a live connection.
     }
-  }, [tabs, sidebarMode, hydrated])
+  }, [tabs, sidebarMode, width, hydrated])
 
   // Theme: paint the resolved palette before the first frame, follow the OS while set to "system".
   useLayoutEffect(() => { applyTheme(theme) }, [theme])
@@ -1237,7 +1233,7 @@ export function App() {
   const escapeHandlerRef = useRef<() => boolean>(() => false)
   const profileFormCancelRef = useRef<(() => void) | null>(null)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     escapeHandlerRef.current = (): boolean => {
       // Security prompts require an explicit user decision; Escape never dismisses them or modals beneath them.
       if (modalPrompt !== undefined) return false
@@ -1264,6 +1260,14 @@ export function App() {
       if (profileImportOpen) {
         if (isImportDialogBusyLayer(profileImportLayerRef.current)) return false
         setProfileImportOpen(false)
+        return true
+      }
+      if (sidebarPanel !== null) {
+        setSidebarPanel(null)
+        return true
+      }
+      if (selecting && batchBusy === null) {
+        endSelection()
         return true
       }
       return false
@@ -1479,8 +1483,7 @@ export function App() {
 
   const dropOnGroup = (event: React.DragEvent, targetGroup: string | undefined): void => {
     event.preventDefault()
-    const fallbackId = event.dataTransfer ? event.dataTransfer.getData('text/plain') : ''
-    const connectionId = draggingId ?? (fallbackId !== '' ? fallbackId : null)
+    const connectionId = draggingId
     setDraggingId(null)
     setDropTargetKey(null)
     if (connectionId !== null) changeItemGroup(connectionId, targetGroup)
@@ -1589,17 +1592,19 @@ export function App() {
     }
   }
 
-  const runDisconnectMany = async (): Promise<void> => {
+  const runSelected = async (operation: 'disconnect' | 'reconnect'): Promise<void> => {
     if (batchBusy !== null) return
-    const ids = [...batchSelected].filter((id) => connections.some((item) => item.profile.connectionId === id))
+    const ids = filteredItems.map(({ profile }) => profile.connectionId).filter((id) => batchSelected.has(id))
     if (ids.length === 0) return
-    setBatchBusy('disconnect')
+    if (operation === 'reconnect' && !window.confirm(`重连所选的 ${ids.length} 个实例会重建页面，可能丢失未发送草稿。确定继续吗？`)) return
+    setBatchBusy(operation)
     setError(undefined)
     setBatchFailures(null)
     setBatchNotice(undefined)
     try {
-      const results = await desktopApi().disconnectMany(ids)
-      applyBatchResults('批量断开', results)
+      const results = operation === 'disconnect' ? await desktopApi().disconnectMany(ids) : await desktopApi().reconnectMany(ids)
+      applyBatchResults(operation === 'disconnect' ? '批量断开' : '批量重连', results)
+      if (results.length === ids.length && results.every((result) => result.ok)) setSelecting(false)
       setBatchSelected((current) => {
         const next = new Set(current)
         for (const result of results) if (result.ok) next.delete(result.connectionId)
@@ -1628,6 +1633,11 @@ export function App() {
     } finally {
       setBatchBusy(null)
     }
+  }
+
+  const exportProfiles = async (): Promise<void> => {
+    const exported = await desktopApi().exportConnectionProfiles()
+    if (!exported.canceled) setBatchNotice(`已导出 ${exported.count} 个实例：${exported.path}`)
   }
 
   const dismissPrompt = (promptId: string): void => {
@@ -1678,57 +1688,69 @@ export function App() {
   const firstConnection = connections[0]
 
   return (
-    <div className={`app-shell ${sidebarMode === 'rail' ? 'sidebar-rail' : ''}`}>
+    <div className={`app-shell ${rail ? 'sidebar-rail' : ''}`} style={{ '--sidebar-width': `${width}px` } as React.CSSProperties}>
       <aside className={`sidebar ${sidebarMode === 'rail' ? 'rail' : ''}`} inert={overlayOpen ? true : undefined}>
-        <div className="brand"><img className="brand-mark" src={theme === 'dark' ? brandDark : brandLight} alt="" draggable={false} /><div className="brand-copy"><strong>DSH</strong><span>桌面连接中心</span></div></div>
-        <button type="button" className="button add-button" aria-label="添加 DSH" title="添加 DSH" onClick={() => openEditor('new')}><span>＋</span><span className="add-label">添加 DSH</span></button>
-        <button type="button" className="button add-button ssh-config-button" onClick={openSshConfig}>导入 SSH Config</button>
-        <div className="transfer-actions">
-          <button type="button" className="button secondary" onClick={openProfileImport}>导入配置包</button>
-          <button type="button" className="button secondary" onClick={() => void (async () => {
-            try {
-              const exported = await desktopApi().exportConnectionProfiles()
-              if (!exported.canceled) setBatchNotice(`已导出 ${exported.count} 个实例：${exported.path}`)
-            } catch (cause) {
-              setError(cause instanceof Error ? cause.message : 'profile_export_failed')
-            }
-          })()}>导出配置</button>
+        <div className="brand">
+          <img className="brand-mark" src={theme === 'dark' ? brandDark : brandLight} alt="" draggable={false} />
+          {rail ? (
+            <button type="button" className="button rail-add" aria-label="添加 DSH" title="添加 DSH" onClick={() => openEditor('new')}>＋</button>
+          ) : (
+            <>
+              <strong>DSH</strong>
+              {!selecting && (
+                <>
+                  <SidebarPopover {...panelProps} panel="add" label="添加或导入 DSH" trigger={<><span aria-hidden="true">＋</span>添加</>}>
+                    <button type="button" onClick={() => openEditor('new')}>手动添加 DSH</button>
+                    <div className="instance-menu-separator" role="separator" />
+                    <button type="button" onClick={openSshConfig}>导入 SSH Config</button>
+                    <button type="button" onClick={openProfileImport}>导入配置包</button>
+                  </SidebarPopover>
+                  <SidebarPopover {...panelProps} panel="more" label="更多操作" trigger="⋯">
+                    <button type="button" disabled={batchBusy !== null} onClick={() => void runReconnectAll()}>全部重连</button>
+                    <button type="button" onClick={() => void action(exportProfiles)}>导出配置</button>
+                  </SidebarPopover>
+                </>
+              )}
+            </>
+          )}
         </div>
         <div className="sidebar-search">
           <input
             type="search"
             aria-label="搜索实例"
+            title="搜索名称、分组、SSH 目标或端口"
             value={query}
+            disabled={selecting && batchBusy !== null}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索名称、分组、SSH 目标或端口"
+            placeholder="搜索连接"
           />
         </div>
-        <div className="catalog-filter" role="group" aria-label="收藏筛选">
-          <button type="button" className={favoriteOnly ? '' : 'active'} aria-pressed={!favoriteOnly} onClick={() => setFavoriteOnly(false)}>全部</button>
-          <button type="button" className={favoriteOnly ? 'active' : ''} aria-pressed={favoriteOnly} onClick={() => setFavoriteOnly(true)}>收藏</button>
-        </div>
-        <div className="batch-bar">
+        {selecting ? (
           <div className="batch-meta">
-            <span>{batchBusy !== null ? '批量处理中…' : `已选 ${batchSelected.size} 项`}</span>
             <button
               type="button"
               className="link-button"
               disabled={filteredItems.length === 0 || batchBusy !== null}
-              onClick={() => setBatchSelected(new Set(filteredItems.map((item) => item.profile.connectionId)))}
-            >全选筛选</button>
-            <button type="button" className="link-button" disabled={batchSelected.size === 0 || batchBusy !== null} onClick={() => setBatchSelected(new Set())}>清空</button>
+              onClick={() => setBatchSelected(batchSelected.size === filteredItems.length
+                ? new Set()
+                : new Set(filteredItems.map((item) => item.profile.connectionId)))}
+            >{batchSelected.size > 0 && batchSelected.size === filteredItems.length ? '清空' : '全选'}</button>
+            <span aria-live="polite">{batchBusy !== null ? '批量处理中…' : `已选 ${batchSelected.size} 项`}</span>
+            <button type="button" className="link-button" disabled={batchBusy !== null} onClick={endSelection}>取消</button>
           </div>
-          <div className="batch-actions">
-            <button type="button" className="button secondary" disabled={batchSelected.size === 0 || batchBusy !== null} onClick={() => void runDisconnectMany()}>批量断开</button>
-            <button
-              type="button"
-              className="button secondary"
-              disabled={batchBusy !== null}
-              title="重连所有已打开实例（含已连接和失败实例，会重建页面）"
-              onClick={() => void runReconnectAll()}
-            >全部重连</button>
+        ) : (
+          <div className="catalog-filter" role="group" aria-label="收藏筛选">
+            <button type="button" aria-pressed={!favoriteOnly} onClick={() => setFavoriteOnly(false)}>
+              全部 <span aria-hidden="true">{connections.length}</span>
+            </button>
+            <button type="button" aria-pressed={favoriteOnly} onClick={() => setFavoriteOnly(true)}>
+              收藏 <span aria-hidden="true">{connections.filter((item) => item.profile.favorite).length}</span>
+            </button>
+            <button type="button" disabled={batchBusy !== null || !filteredItems.length} onClick={() => setSelecting(true)}>
+              {batchBusy === 'reconnect' ? '重连中…' : '选择'}
+            </button>
           </div>
-        </div>
+        )}
         {batchFailures !== null && (
           <div className="batch-failures" role="alert">
             <div className="batch-failures-head">
@@ -1746,101 +1768,152 @@ export function App() {
             <button type="button" className="icon-button" aria-label="关闭操作提示" onClick={() => setBatchNotice(undefined)}>×</button>
           </div>
         )}
-        <div className="section-label">{favoriteOnly ? '收藏实例' : '全部实例'} <span>{filteredItems.length}</span></div>
-        <div className="instance-catalog">
-          <nav className="instance-list" aria-label="DSH 实例" style={{ display: 'contents' }}>
-            {catalogLayout.sections.map(({ section, headerRow, rows, hintRow }) => (
+        <nav className="instance-catalog" aria-label="DSH 实例">
+          {groupSections.map((section) => {
+            const collapsed = canCollapse && collapsedGroups.has(section.key)
+            const heading = <><span>{section.label}</span><span>{section.items.length}</span></>
+            return (
               <div
                 key={section.key}
                 role="group"
                 aria-label={`分组 ${section.label}`}
-                className={`instance-group ${dropTargetKey === section.key ? 'drop-target' : ''} ${draggingId !== null ? 'drag-active' : ''}`}
-                style={{ display: 'contents' }}
+                className={`instance-group ${dropTargetKey === section.key ? 'drop-target' : ''}`}
                 onDragOver={(event) => {
+                  if (draggingId === null) return
                   event.preventDefault()
                   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-                  if (dropTargetKey !== section.key) setDropTargetKey(section.key)
+                  setDropTargetKey(section.key)
                 }}
                 onDrop={(event) => dropOnGroup(event, section.group)}
               >
-                <div className="group-header" style={{ gridRow: headerRow, gridColumn: '1 / -1' }}><span>{section.label}</span><span>{section.items.length}</span></div>
-                {rows.map(({ item: { profile, runtime }, gridRow }) => {
-                  const isSelected = activeId === profile.connectionId
-                  const isOpen = tabs.openTabs.includes(profile.connectionId) || isConnectionOpen(runtime)
+                {canCollapse && section.items.length > 0 ? (
+                  <button
+                    type="button"
+                    className="group-header"
+                    aria-label={`${section.label}，${section.items.length} 个实例`}
+                    aria-expanded={!collapsed}
+                    onClick={() => setCollapsedGroups((current) => {
+                      const next = new Set(current)
+                      if (collapsed) next.delete(section.key)
+                      else next.add(section.key)
+                      return next
+                    })}
+                  >{heading}</button>
+                ) : <div className="group-header">{heading}</div>}
+                {!collapsed && section.items.map((item) => {
+                  const { profile, runtime } = item
+                  const id = profile.connectionId
+                  const checked = batchSelected.has(id)
+                  const isSelected = selecting ? checked : activeId === id
                   return (
                     <div
-                      key={profile.connectionId}
-                      className={`instance-row ${draggingId === profile.connectionId ? 'dragging' : ''}`}
-                      style={{ gridRow, gridColumn: '1' }}
-                      draggable
+                      key={id}
+                      className={`instance-row ${isSelected ? 'selected' : ''} ${draggingId === id ? 'dragging' : ''}`}
+                      draggable={!selecting && !rail}
                       onDragStart={(event) => {
-                        setDraggingId(profile.connectionId)
+                        setDraggingId(id)
                         if (event.dataTransfer) {
                           event.dataTransfer.effectAllowed = 'move'
-                          event.dataTransfer.setData('text/plain', profile.connectionId)
+                          event.dataTransfer.setData('text/plain', id)
                         }
                       }}
                       onDragEnd={() => { setDraggingId(null); setDropTargetKey(null) }}
                     >
-                      <input
-                        type="checkbox"
-                        className="instance-check"
-                        aria-label={`选择 ${profile.displayName}`}
-                        checked={batchSelected.has(profile.connectionId)}
-                        onChange={() => toggleBatchSelection(profile.connectionId)}
-                      />
+                      {selecting && (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择 ${profile.displayName}`}
+                          checked={checked}
+                          disabled={batchBusy !== null}
+                          onChange={() => toggleBatchSelection(id)}
+                        />
+                      )}
                       <button
                         type="button"
-                        className={`instance-item ${isSelected ? 'selected' : ''} ${isOpen ? 'open' : ''}`}
-                        aria-current={isSelected ? 'page' : undefined}
+                        className="instance-item"
+                        aria-label={`${profile.displayName} · ${hostSummary(profile)} · ${phaseLabels[runtime.phase]}`}
+                        aria-current={!selecting && isSelected ? 'page' : undefined}
+                        aria-pressed={selecting ? checked : undefined}
+                        disabled={selecting && batchBusy !== null}
                         title={`${profile.displayName}\n${hostSummary(profile)}\n${phaseLabels[runtime.phase]}`}
-                        onClick={() => openInstance(profile.connectionId)}
+                        onClick={() => selecting ? toggleBatchSelection(id) : openInstance(id)}
                         onContextMenu={(event) => {
                           event.preventDefault()
-                          openInstanceMenu(profile, event.clientX, event.clientY)
+                          if (!selecting) openInstanceMenu(profile, event.clientX, event.clientY)
                         }}
                       >
                         <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(profile.color) }} />
                         <span className="instance-avatar" style={{ backgroundColor: resolveProfileColor(profile.color) }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
-                        <span className="instance-copy"><strong>{profile.displayName}</strong><small>{profile.ssh.target} · :{profile.remote.port}</small></span>
-                        <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
+                        <span className="instance-copy">
+                          <span className="instance-heading">
+                            <strong>{profile.displayName}</strong>
+                            <span className={`instance-phase ${runtime.phase}`}><span className={`status-dot ${runtime.phase}`} />{phaseLabels[runtime.phase]}</span>
+                          </span>
+                          <small className="instance-endpoint"><span>{profile.ssh.target}</span>:{profile.remote.port}</small>
+                        </span>
                       </button>
+                      {!selecting && !rail && (
+                        <div className="instance-row-actions">
+                          <button
+                            type="button"
+                            className={`favorite-button ${profile.favorite ? 'active' : ''}`}
+                            aria-label={profile.favorite ? `取消收藏 ${profile.displayName}` : `收藏 ${profile.displayName}`}
+                            aria-pressed={profile.favorite}
+                            onClick={() => toggleFavorite(item)}
+                          >{profile.favorite ? '★' : '☆'}</button>
+                          <button
+                            type="button"
+                            className="instance-menu-button"
+                            aria-label={`管理实例 ${profile.displayName}`}
+                            title="编辑或删除实例"
+                            onClick={(event) => openInstanceMenuFrom(profile, event.currentTarget)}
+                          >⋯</button>
+                        </div>
+                      )}
                     </div>
                   )
                 })}
-                {hintRow !== null && <p className="group-drop-hint" style={{ gridRow: hintRow, gridColumn: '1 / -1' }}>将实例拖入此分组移出分组</p>}
+                {section.items.length === 0 && <p className="group-drop-hint">拖到这里移出分组</p>}
               </div>
-            ))}
-            {filteredItems.length === 0 && (
-              <p className="sidebar-empty" style={{ gridRow: catalogLayout.emptyRow, gridColumn: '1 / -1' }}>{query.trim() !== '' || favoriteOnly ? '没有匹配的实例' : '暂无实例'}</p>
-            )}
-          </nav>
-          {catalogLayout.stars.map(({ item, gridRow }) => (
-            <div key={item.profile.connectionId} className="instance-row-actions" style={{ gridRow, gridColumn: '2 / 4' }}>
-              <button
-                type="button"
-                className={`favorite-button ${item.profile.favorite ? 'active' : ''}`}
-                aria-label={item.profile.favorite ? `取消收藏 ${item.profile.displayName}` : `收藏 ${item.profile.displayName}`}
-                aria-pressed={item.profile.favorite}
-                onClick={() => toggleFavorite(item)}
-              >{item.profile.favorite ? '★' : '☆'}</button>
-              <button
-                type="button"
-                className={`instance-menu-button ${activeId === item.profile.connectionId ? 'active' : ''}`}
-                aria-label={`管理实例 ${item.profile.displayName}`}
-                title="编辑或删除实例"
-                onClick={(event) => openInstanceMenuFrom(item.profile, event.currentTarget)}
-              >⋯</button>
-            </div>
-          ))}
-        </div>
-        <div className="sidebar-footer" title="独立 SSH 直连 · 无中心服务 · 无 Connect 授权继承"><span className="security-icon">⌁</span><div className="sidebar-footer-copy">独立 SSH 直连<small>无中心服务 · 无 Connect 授权继承</small></div></div>
-        <div className="theme-switch" role="group" aria-label="外观主题">
-          <span className="theme-switch-label">外观</span>
-          {THEME_OPTIONS.map(([value, label]) => (
-            <button key={value} type="button" className={themePreference === value ? 'active' : ''} aria-pressed={themePreference === value} onClick={() => setThemePreference(value)}>{label}</button>
-          ))}
-        </div>
+            )
+          })}
+          {filteredItems.length === 0 && (
+            <p className="sidebar-empty">{query.trim() !== '' ? '没有匹配的实例' : favoriteOnly ? '暂无收藏' : '暂无实例'}</p>
+          )}
+        </nav>
+        {selecting ? (
+          <div className="batch-actions">
+            <button type="button" className="button secondary" disabled={batchSelected.size === 0 || batchBusy !== null} onClick={() => void runSelected('disconnect')}>批量断开</button>
+            <button
+              type="button"
+              className="button secondary"
+              disabled={batchSelected.size === 0 || batchBusy !== null || filteredItems.some((item) => batchSelected.has(item.profile.connectionId) && !isConnectionOpen(item.runtime))}
+              title="仅支持重连已打开的实例（包括连接失败的实例）"
+              onClick={() => void runSelected('reconnect')}
+            >重连所选</button>
+          </div>
+        ) : !rail && (
+          <div className="sidebar-footer">
+            <SidebarPopover {...panelProps} panel="info" label="独立 SSH 直连" trigger={<>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                <path d="M9 15l6-6m-5-2 2-2a5 5 0 017 7l-2 2m-3 3-2 2a5 5 0 01-7-7l2-2" />
+              </svg>独立 SSH 直连
+            </>}>
+              <p>通过 SSH 直接连接桌面，不经过中心服务，也不继承 Connect 授权。</p>
+            </SidebarPopover>
+            <SidebarPopover {...panelProps} panel="theme" label="外观设置" trigger={
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+                <path d="m10 2-.6 2.5L7 6 4.5 5.3 2.4 9l2 1.8v2.4l-2 1.8 2.1 3.7L7 18l2.4 1.5L10 22h4l.6-2.5L17 18l2.5.7 2.1-3.7-2-1.8v-2.4l2-1.8-2.1-3.7L17 6l-2.4-1.5L14 2z" />
+                <circle cx="12" cy="12" r="3.5" />
+              </svg>
+            }>
+              {THEME_OPTIONS.map(([value, label]) => (
+                <button key={value} type="button" aria-pressed={themePreference === value} onClick={() => setThemePreference(value)}>{label}</button>
+              ))}
+            </SidebarPopover>
+          </div>
+        )}
+        {!rail && <SidebarResizeHandle width={width} onChange={setWidth} />}
       </aside>
       <main className="main-area" inert={overlayOpen ? true : undefined}>
         <header className="topbar">
@@ -1951,6 +2024,7 @@ export function App() {
               <div className="empty-actions">
                 {firstConnection !== undefined && <button type="button" className="button primary" onClick={() => openInstance(firstConnection.profile.connectionId)}>打开第一个实例</button>}
                 {connections.length > 0 && <button type="button" className="button secondary" onClick={() => openSwitcher('picker')}>选择实例</button>}
+                {connections.length === 0 && <button type="button" className="button secondary" onClick={openSshConfig}>导入 SSH Config</button>}
                 <button type="button" className={`button ${connections.length === 0 ? 'primary' : 'secondary'}`} onClick={() => openEditor('new')}>{connections.length === 0 ? '添加你的第一套 DSH' : '添加 DSH'}</button>
               </div>
               <div className="prerequisites"><span>需要远端已运行 DSH Web</span><span>默认端口 3080</span><span>不会自动执行远端命令</span></div>

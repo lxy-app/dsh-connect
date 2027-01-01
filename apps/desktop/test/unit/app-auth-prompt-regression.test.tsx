@@ -136,6 +136,7 @@ describe('import dialog busy Escape and prompt window identity context', () => {
 
     render(<App />)
     await screen.findByRole('heading', { level: 1, name: '私钥实例' })
+    fireEvent.click(screen.getByRole('button', { name: '添加或导入 DSH' }))
     fireEvent.click(screen.getByRole('button', { name: '导入配置包' }))
     await screen.findByRole('dialog', { name: '导入配置包' })
 

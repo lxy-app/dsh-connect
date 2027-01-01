@@ -597,6 +597,7 @@ async function createDesktopApplication(): Promise<void> {
   })
   handle('connection.disconnect', (_event, connectionId) => service.disconnect(connectionId as string))
   handle('connection.disconnect-many', (_event, connectionIds) => service.disconnectMany(connectionIds))
+  handle('connection.reconnect-many', (_event, connectionIds) => service.reconnectMany(connectionIds))
   handle('connection.reconnect-all', () => service.reconnectAll())
   handleWithWindow('connection.set-active', (ctx, connectionId, bounds, options) => enqueueWindowState(ctx.windowId, async () => {
     const id = (connectionId as string | null) ?? null

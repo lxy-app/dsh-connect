@@ -68,6 +68,7 @@ function setupWindowApp(windowContext: ShellWindowContextInfo | undefined, items
     connect: vi.fn(async () => undefined),
     disconnect: vi.fn(async () => undefined),
     disconnectMany: vi.fn(async () => []),
+    reconnectMany: vi.fn(async () => []),
     reconnectAll: vi.fn(async () => []),
     setActiveView: vi.fn(async () => undefined),
     closeInstanceView: vi.fn(async () => undefined),

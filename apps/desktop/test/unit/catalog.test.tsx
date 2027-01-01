@@ -119,6 +119,7 @@ function setupDesktop(initial: ShellConnectionSnapshot[], initialPrompts: ShellI
     connect: vi.fn(async () => undefined),
     disconnect: vi.fn(async () => undefined),
     disconnectMany: vi.fn(async (ids: string[]): Promise<BatchConnectionResult[]> => ids.map((connectionId) => ({ connectionId, ok: true }))),
+    reconnectMany: vi.fn(async (ids: string[]): Promise<BatchConnectionResult[]> => ids.map((connectionId) => ({ connectionId, ok: true }))),
     reconnectAll: vi.fn(async (): Promise<BatchConnectionResult[]> => []),
     setActiveView: vi.fn(async () => undefined),
     closeInstanceView: vi.fn(async () => undefined),
@@ -338,6 +339,84 @@ describe('App P1 instance catalog', () => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     delete window.dshcDesktop
+  })
+
+  it('temporarily reveals collapsed matches and offers the empty ungrouped target only when dragging', async () => {
+    setupDesktop([makeSnapshot(1, { name: '训练平台', group: '开发' })])
+    render(<App />)
+    const nav = within(sidebarNav())
+    await nav.findByText('训练平台')
+    expect(nav.queryByText('未分组')).toBeNull()
+    const row = must(nav.getByText('训练平台').closest('.instance-row'))
+    fireEvent.dragStart(row)
+    expect(nav.getByText('未分组')).toBeTruthy()
+    fireEvent.dragEnd(row)
+    expect(nav.queryByText('未分组')).toBeNull()
+    fireEvent.click(nav.getByText('开发'))
+    expect(nav.queryByText('训练平台')).toBeNull()
+    const search = screen.getByLabelText('搜索实例')
+    fireEvent.change(search, { target: { value: '训练' } })
+    expect(nav.getByText('训练平台')).toBeTruthy()
+    fireEvent.change(search, { target: { value: '' } })
+    expect(nav.queryByText('训练平台')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '收起实例栏' }))
+    expect(nav.getByText('训练平台')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '展开实例栏' }))
+  })
+
+  it('keeps only visible selections, confirms scoped reconnect and exits on success or Escape', async () => {
+    const a = makeSnapshot(1, { name: '训练平台', phase: 'ready' })
+    const b = makeSnapshot(2, { name: '结算环境', phase: 'error' })
+    const c = makeSnapshot(3, { name: '实验沙盒' })
+    const { api } = setupDesktop([a, b, c])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    const click = (name: string): void => { fireEvent.click(screen.getByRole('button', { name })) }
+    click('选择')
+    click('全选')
+    expect((screen.getByRole('button', { name: '重连所选' }) as HTMLButtonElement).disabled).toBe(true)
+    const search = screen.getByLabelText('搜索实例')
+    fireEvent.change(search, { target: { value: '结算' } })
+    fireEvent.change(search, { target: { value: '' } })
+    expect(screen.getByText('已选 1 项')).toBeTruthy()
+    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    click('重连所选')
+    expect(api.reconnectMany).not.toHaveBeenCalled()
+    click('重连所选')
+    await waitFor(() => expect(screen.queryByLabelText('选择 结算环境')).toBeNull())
+    expect(api.reconnectMany).toHaveBeenCalledWith([b.profile.connectionId])
+    expect(api.reconnectAll).not.toHaveBeenCalled()
+    click('选择')
+    fireEvent.click(within(sidebarNav()).getByText('实验沙盒'))
+    expect(screen.getByText('已选 1 项')).toBeTruthy()
+    expect(api.connect).not.toHaveBeenCalled()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    click('选择')
+    expect(screen.getByText('已选 0 项')).toBeTruthy()
+  })
+
+  it('hides secondary actions until requested and supports keyboard dismissal and resizing', async () => {
+    const { api } = setupDesktop([makeSnapshot(1, { name: '训练平台', phase: 'ready' })])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    expect(screen.queryByText('导出配置')).toBeNull()
+    expect(screen.queryByText('导入 SSH Config')).toBeNull()
+    const add = screen.getByRole('button', { name: '添加或导入 DSH' })
+    fireEvent.click(add)
+    const manual = screen.getByRole('button', { name: '手动添加 DSH' })
+    expect(document.activeElement).toBe(manual)
+    fireEvent.keyDown(manual, { key: 'Escape' })
+    expect(document.activeElement).toBe(add)
+    expect(screen.queryByText('导入 SSH Config')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(screen.getByText('导出配置'))
+    await waitFor(() => expect(api.exportConnectionProfiles).toHaveBeenCalledOnce())
+    expect(screen.queryByText('导出配置')).toBeNull()
+    const handle = screen.getByRole('separator', { name: '调整实例栏宽度' })
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(handle.getAttribute('aria-valuenow')).toBe('304')
+    fireEvent.doubleClick(handle)
+    expect(handle.getAttribute('aria-valuenow')).toBe('300')
   })
 
   it('filters sidebar by name, group, SSH target and remote port without losing selected workspace', async () => {
@@ -614,6 +693,8 @@ describe('App P1 instance catalog', () => {
     render(<App />)
     await within(sidebarNav()).findByText('结算环境')
 
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '选择' }))
     const disconnectButton = screen.getByRole('button', { name: '批量断开' })
     expect((disconnectButton as HTMLButtonElement).disabled).toBe(true)
 
@@ -643,7 +724,7 @@ describe('App P1 instance catalog', () => {
     vi.mocked(api.disconnectMany).mockResolvedValueOnce([{ connectionId: b.profile.connectionId, ok: true }])
     fireEvent.click(screen.getByRole('button', { name: '批量断开' }))
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('批量断开完成'))
-    expect((screen.getByLabelText('选择 结算环境') as HTMLInputElement).checked).toBe(false)
+    expect(screen.queryByLabelText('选择 结算环境')).toBeNull()
   })
 
   it('confirms reconnectAll (ready + error rebuild warning) and never disconnects first; lists failures', async () => {
@@ -655,6 +736,7 @@ describe('App P1 instance catalog', () => {
     render(<App />)
     await within(sidebarNav()).findByText('训练平台')
 
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
     fireEvent.click(screen.getByRole('button', { name: '全部重连' }))
     expect(window.confirm).toHaveBeenCalledTimes(1)
     expect(api.reconnectAll).not.toHaveBeenCalled()
@@ -665,6 +747,7 @@ describe('App P1 instance catalog', () => {
       { connectionId: a.profile.connectionId, ok: true },
       { connectionId: b.profile.connectionId, ok: false, errorCode: 'ssh_auth_failed' },
     ])
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
     fireEvent.click(screen.getByRole('button', { name: '全部重连' }))
 
     const alert = await screen.findByRole('alert')
@@ -679,6 +762,7 @@ describe('App P1 instance catalog', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '关闭失败提示' }))
     vi.mocked(api.reconnectAll).mockResolvedValueOnce([])
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
     fireEvent.click(screen.getByRole('button', { name: '全部重连' }))
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('当前没有已打开的实例可重连'))
   })
@@ -980,7 +1064,7 @@ describe('App P1 instance catalog', () => {
     const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
     setupDesktop([active])
     render(<App />)
-    const item = await within(sidebarNav()).findByRole('button', { name: /训练平台/u })
+    const item = await within(sidebarNav()).findByRole('button', { name: /^训练平台/u })
 
     fireEvent.contextMenu(item, { clientX: 80, clientY: 120 })
     const menu = screen.getByRole('menu', { name: '管理实例 训练平台' })
@@ -1225,6 +1309,7 @@ describe('App P1 instance catalog', () => {
     let resolveSshSelect!: (value: { canceled: true }) => void
     const pendingSshSelect = new Promise<{ canceled: true }>((resolve) => { resolveSshSelect = resolve })
     vi.mocked(api.selectSshConfigHosts).mockReturnValueOnce(pendingSshSelect)
+    fireEvent.click(screen.getByRole('button', { name: '添加或导入 DSH' }))
     fireEvent.click(screen.getByRole('button', { name: '导入 SSH Config' }))
     await screen.findByRole('dialog', { name: '导入 SSH Config' })
     await waitFor(() => expect(lastActiveViewId(api)).toBeNull())
@@ -1241,6 +1326,7 @@ describe('App P1 instance catalog', () => {
     vi.mocked(api.previewConnectionProfileImport).mockReturnValueOnce(
       deferredPreview as ReturnType<typeof api.previewConnectionProfileImport>,
     )
+    fireEvent.click(screen.getByRole('button', { name: '添加或导入 DSH' }))
     fireEvent.click(screen.getByRole('button', { name: '导入配置包' }))
     await screen.findByRole('dialog', { name: '导入配置包' })
     await waitFor(() => expect(lastActiveViewId(api)).toBeNull())

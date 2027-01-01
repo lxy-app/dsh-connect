@@ -102,6 +102,7 @@ export interface DesktopShellApi {
   connect(connectionId: string): Promise<void>
   disconnect(connectionId: string): Promise<void>
   disconnectMany(connectionIds: string[]): Promise<BatchConnectionResult[]>
+  reconnectMany(connectionIds: string[]): Promise<BatchConnectionResult[]>
   reconnectAll(): Promise<BatchConnectionResult[]>
   setActiveView(connectionId: string | null, bounds: ShellRect, options?: ShellActiveViewOptions): Promise<void>
   focusView(connectionId: string): Promise<void>

@@ -7,6 +7,7 @@ const api: DesktopShellApi = {
   connect: (connectionId) => ipcRenderer.invoke('connection.connect', connectionId),
   disconnect: (connectionId) => ipcRenderer.invoke('connection.disconnect', connectionId),
   disconnectMany: (connectionIds) => ipcRenderer.invoke('connection.disconnect-many', connectionIds),
+  reconnectMany: (connectionIds) => ipcRenderer.invoke('connection.reconnect-many', connectionIds),
   reconnectAll: () => ipcRenderer.invoke('connection.reconnect-all'),
   setActiveView: (connectionId, bounds, options) => ipcRenderer.invoke('connection.set-active', connectionId, bounds, options),
   focusView: (connectionId) => ipcRenderer.invoke('connection.focus', connectionId),

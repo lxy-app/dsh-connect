@@ -17,7 +17,8 @@ function fixtureProfile(connectionId, displayName, color, localPort) {
     profileRevision: 1,
     displayName,
     color,
-    favorite: false,
+    favorite: connectionId === A,
+    group: connectionId === A ? '个人' : '工作',
     ssh: { target: `192.0.2.${connectionId.at(-1)}`, user: 'demo', port: 22, authMethod: 'agent' },
     remote: { host: '127.0.0.1', port: 3080 },
     local: { host: '127.0.0.1', port: localPort },
@@ -159,8 +160,8 @@ try {
   await evaluate('document.querySelector(\'[title^="Remote Demo"]\').click()')
   await waitFor(async () => await evaluate('document.querySelectorAll(\'[role="tab"]\').length === 2 ? true : undefined'), 'visual_smoke_tabs_timeout')
 
-  const capture = async (name) => {
-    const result = await pageCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  const capture = async (name, clip) => {
+    const result = await pageCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false, clip })
     const path = resolve(outputDirectory, name)
     writeFileSync(path, Buffer.from(result.data, 'base64'))
     return path
@@ -190,7 +191,23 @@ try {
   await click('.profile-form [aria-label="关闭"]')
   await waitFor(async () => await evaluate(`document.querySelector('[role="dialog"][aria-label="编辑实例"]') === null ? true : undefined`), 'visual_smoke_editor_close_timeout')
 
+  await click('.sidebar-add > button')
+  await waitFor(async () => await evaluate("document.querySelector('.sidebar-add .sidebar-popup')?.textContent.includes('导入 SSH Config') || undefined"), 'visual_smoke_add_menu_timeout')
+  await click('.sidebar-more > button')
+  await waitFor(async () => await evaluate("document.querySelector('.sidebar-more .sidebar-popup')?.textContent.includes('导出配置') || undefined"), 'visual_smoke_more_menu_timeout')
+  await click('.sidebar-more > button')
+  await click('.catalog-filter button:last-child')
+  await waitFor(async () => await evaluate("document.querySelectorAll('.instance-row input').length === 2 || undefined"), 'visual_smoke_select_timeout')
+  await click('.instance-item')
+  await waitFor(async () => await evaluate("document.querySelectorAll('.instance-row input:checked').length === 1 || undefined"), 'visual_smoke_selection_timeout')
+  const sidebarClip = await evaluate("({ x: 0, y: 0, width: document.querySelector('.sidebar').offsetWidth, height: innerHeight, scale: 1 })")
+  const selectionPath = await capture('sidebar-selection.png', sidebarClip)
+  await click('.batch-meta button:last-child')
+  await click('.sidebar-theme > button')
+  await click('.sidebar-theme .sidebar-popup button:last-child')
+  await waitFor(async () => await evaluate("document.documentElement.dataset.theme === 'dark' || undefined"), 'visual_smoke_theme_timeout')
   const expandedPath = await capture('tabs-expanded.png')
+  const sidebarPath = await capture('sidebar-grouped.png', sidebarClip)
   await evaluate('document.querySelector(\'[aria-label="收起实例栏"]\').click()')
   await waitFor(async () => await evaluate('document.querySelector(\'.sidebar-rail\') !== null ? true : undefined'), 'visual_smoke_rail_timeout')
   const railPath = await capture('tabs-rail.png')
@@ -221,7 +238,7 @@ try {
   ])
   if (exited === undefined && child.exitCode === null && child.signalCode === null) throw new Error('visual_smoke_exit_timeout')
   if (browserEvents.some((event) => event.exceptionDetails !== undefined)) throw new Error('visual_smoke_renderer_exception')
-  process.stdout.write(`${JSON.stringify({ type: 'workspace_visual_smoke_ok', openedSecondTab: true, rail: true, closePreservedActive: true, managementEntry: true, deletedProfile: true, screenshots: [menuPath, expandedPath, railPath, finalPath, deletePath] })}\n`)
+  process.stdout.write(`${JSON.stringify({ type: 'workspace_visual_smoke_ok', openedSecondTab: true, rail: true, closePreservedActive: true, managementEntry: true, deletedProfile: true, screenshots: [menuPath, selectionPath, sidebarPath, expandedPath, railPath, finalPath, deletePath] })}\n`)
 } catch (error) {
   failed = true
   process.stderr.write(`workspace_visual_smoke_failed: ${error instanceof Error ? error.stack : 'unknown'}\n${stderr}\n${JSON.stringify(browserEvents)}\n`)

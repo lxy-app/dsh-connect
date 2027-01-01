@@ -135,7 +135,7 @@ describe('workspace tabs and presentation', () => {
     expect(harness.connect).not.toHaveBeenCalled()
 
     const directory = screen.getByRole('navigation', { name: 'DSH 实例' })
-    fireEvent.click(within(directory).getByRole('button', { name: /Remote B/ }))
+    fireEvent.click(within(directory).getByRole('button', { name: /^Remote B/ }))
     await waitFor(() => expect(harness.connect).toHaveBeenCalledWith(B))
     expect(screen.getByRole('tab', { name: /Remote B/ }).getAttribute('aria-selected')).toBe('true')
     expect(harness.connect).toHaveBeenCalledTimes(1)

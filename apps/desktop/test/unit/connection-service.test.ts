@@ -214,6 +214,14 @@ describe('ConnectionService fixture integration', () => {
       .toBeGreaterThan(ready?.generation ?? 0)
     expect(service.list().find((item) => item.profile.connectionId === closed.connectionId)?.runtime.generation).toBe(0)
 
+    await expect(service.reconnectMany([profile.connectionId, 'invalid'])).rejects.toThrow('profile_invalid')
+    await expect(service.reconnectMany([profile.connectionId, profile.connectionId, closed.connectionId]))
+      .resolves.toEqual([
+        { connectionId: profile.connectionId, ok: true },
+        { connectionId: closed.connectionId, ok: false, errorCode: 'connection_not_open' },
+      ])
+    expect(service.list().find((item) => item.profile.connectionId === closed.connectionId)?.runtime.generation).toBe(0)
+
     await expect(service.disconnectMany([profile.connectionId, profile.connectionId]))
       .resolves.toEqual([{ connectionId: profile.connectionId, ok: true }])
     expect(service.list().find((item) => item.profile.connectionId === profile.connectionId)?.runtime.phase).toBe('disconnected')
