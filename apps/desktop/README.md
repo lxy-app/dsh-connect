@@ -1,4 +1,4 @@
-# DSH 桌面连接中心（P0）
+# DSH 桌面连接中心（P0 + P1 实施中）
 
 独立 Electron 桌面客户端，通过 SSH 打开已经运行的远端 DSH Web。它**不是**现有 DSH Connect Connector，不启动或依赖 Rust Server、PostgreSQL、protocol v1、移动端配对授权或后台审计。
 
@@ -18,13 +18,23 @@
 - `ssh -G` 不支持选项预检、keyscan 指纹发现、显式信任后原子写入 App known_hosts。
 - Rust Askpass helper 与 Main AskpassBridge：私有 UDS、一次性 capability、过期/重复/断连拒绝、secret/cancel 回传及退出清理。
 
+当前 P1 已实现的代码能力：
+
+- 实例收藏/筛选/搜索、分组拖放、已打开标签、Main 菜单快捷键、批量断开与全部重连；保存串行化、revision 乐观锁和单调 generation。
+- 可视化 SSH Config Host 选择与逐项预检；自定义 `configPath` 在 `ssh -G`、Master、`-W`、`-O check` 和 HostKey 流程中一致使用 `-F`。
+- 无秘密配置包导出/导入、同 ID/同地址/端口冲突预览与原子合并；变化的本地文件引用需通过 Main 重新授权，导入更新不会自动重连活动实例。
+- 模型 A 多窗口：不同实例可分窗口显示，同一实例不复制远程 WebContents；窗口级 IPC sender、身份、提示路由和关闭清理。
+- 手动/自动后台页面休眠与唤醒：保留 SSH 和远端任务，原 Origin/partition/generation 恢复，重连不自动复活；自动休眠默认关闭。
+- Prompt 代次隔离、重载恢复、HostKey 失败重试、Escape/焦点圈定和 Shell/远程视图焦点交接。
+
 当前边界：
 
 - 主进程已接入 `OpenSshMasterAdapter + GuardedMasterAdapter`；连接失败只返回稳定错误，不伪造已连接。
 - Askpass helper 与协议测试已通过；密码 / 加密私钥口令已在真实 sshd 上验收，签名包内验证使用独立 `test:packaged-helpers` 命令。
 - 真实 PAM OpenSSH/sshd 已通过：独立 Agent、私钥口令、密码、HostKey 信任与变化，以及 ControlMaster/-W 和清理。
 - 真实 DSH 双实例已通过：Token 登录、同远端配对、WS 流式与持久 Turn、上传 receipt、文件读取、选择性 logout 和 Electron partition 隔离。
-- ProxyJump 实际链路、Apple 公证、自动更新和 arm64/universal2 验收仍未执行；签名与发布包的实际状态见 `docs/35`。
+- 预信任 HostKey + SSH Agent 的单跳 ProxyJump 已通过真实双容器验收（目标不发布 SSH 宿主端口）。密码、私钥口令、多跳、嵌套跳板、自动指纹发现和 ProxyCommand 仍不支持；未知跳板/目标密钥返回 `proxy_host_key_unverified`，不进入普通指纹确认。
+- Linux 容器内 supervisor 40 单测 + 17 e2e、Askpass 9 + 10 已通过（共 76 项），包含进程组与父死清理；Windows 原生桌面、Windows/Linux 的 Electron/凭据/签名/打包验收仍未执行。Apple 公证、自动更新和 arm64/universal2 也未执行，签名与发布包状态见 `docs/35`。
 - 单元测试、fixture、构建和 Electron smoke 均不等于真实 SSH / DSH / 签名验收。
 
 ## 运行
@@ -43,7 +53,7 @@ make desktop-install
 make run-desktop
 ```
 
-本地数据位于 Electron `app.getPath('userData')` 下的 `profiles.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理，删除实例时可按实例清除。
+本地 Profile 位于 Electron `app.getPath('userData')` 下的 `profiles.json`，自动休眠设置位于同目录 `settings.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理，删除实例时可按实例清除。配置包导出只含非秘密连接字段，可能包含本机 `configPath`/私钥路径引用，导入这些引用时需要重新选择授权。
 
 ## 验证
 
@@ -118,10 +128,11 @@ src/main/connection/        纯 reducer + ConnectionService 编排
 src/main/ssh/               OpenSSH 参数、固定 listener、supervisor 适配
 src/main/store/             原子 JSON 与 Profile Store
 src/main/web/               DSH Probe、Web 策略和实例视图
+src/main/window/            多窗口注册、IPC sender 与窗口身份
 src/preload/                仅本地壳的窄 IPC
 src/renderer/               本地 React 实例管理 UI，不是 DSH 业务 UI
 native/ssh-supervisor/      Rust OpenSSH 进程所有权与父死清理
 native/ssh-askpass/         一次性 Askpass 原生 helper 与私有协议
 ```
 
-详细约束见 [技术设计](../../docs/34-ssh-desktop-client-technical-design.md) 和本目录 `AGENTS.md`。
+详细约束见 [技术设计](../../docs/34-ssh-desktop-client-technical-design.md)、[P1 实施设计](../../docs/36-ssh-desktop-client-p1-design.md) 和本目录 `AGENTS.md`。当前实施与未验收项见 [P1 实施记录](../../docs/37-ssh-desktop-client-p1-implementation.md)。
