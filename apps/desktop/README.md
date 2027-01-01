@@ -69,6 +69,8 @@ make run-desktop
 
 本地 Profile 位于 Electron `app.getPath('userData')` 下的 `profiles.json`，自动休眠设置位于同目录 `settings.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理。删除实例使用带实例名称和影响说明的确认弹窗，依次断开、清除该实例 Web 数据并删除 Profile；三个阶段分别以 `profile_disconnect_failed`、`profile_web_data_clear_failed`、`profile_store_delete_failed` 失败关闭。删除前在连接串行队列内复核 listener 已释放，并发重复删除按幂等成功处理；不停止远端 DSH/Agent，也不删除远端会话或文件。配置包导出只含非秘密连接字段，可能包含本机 `configPath`/私钥路径引用，导入这些引用时需要重新选择授权。
 
+应用显示名为 `DSH Connect`（`package.json` 的 `productName`），macOS 原生菜单的应用名、隐藏与退出项随之显示该名称。旧版本未配置 `productName`，其用户数据目录为 appData 下的 `@dsh-connect/desktop`；升级后若该目录仍存在会继续沿用，避免丢失已有 Profile、known_hosts、设置与 Web 分区，新安装则使用 `DSH Connect` 目录。
+
 DSH 重启后如果工作区会话列表没有恢复，在当前实例的 `⋯` / 侧栏右键菜单选择“重新加载页面”，即可重建前端列表和流，无需删除实例或清空 Web 数据；未提交草稿可能丢失。若出现 DSH 登录页，直接在其 Token 输入框粘贴**本次启动最新打印的完整 DSH 链接**即可在原实例内换 Cookie。Desktop 不接收或保存该 Token，旧启动 Token 也不要跨进程复用。
 
 需要隔离开发或验收数据时，可显式设置 `DSHC_DESKTOP_USER_DATA=/绝对路径`；该路径会在非打包运行和 smoke 模式下生效。不要把它指向日常配置目录。页签、活动页签和窄栏偏好只保存非敏感实例 ID 与布局状态。

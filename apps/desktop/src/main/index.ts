@@ -14,6 +14,7 @@ import { AskpassBridge } from './ssh/askpass-bridge.js'
 import { SshConfigController } from './ssh/ssh-config-controller.js'
 import { ElectronInstanceViewManager, createNativeExternalLinkOwner } from './web/instance-view-manager.js'
 import { WindowContextRegistry, assertShellSenderContext, isValidShellRect, promptOverlayWindowSelection, windowTitleForDisplayName, type ShellWindowContext } from './window/window-registry.js'
+import { DESKTOP_APP_NAME, legacyDesktopUserDataPath, resolveDesktopUserDataPath } from './app-paths.js'
 import { isConnectionOpen } from '../shared/connection.js'
 import type { SaveProfileInput, SaveProfilePatchInput } from '../shared/profile.js'
 import type { ShellActiveViewOptions, ShellCommand, ShellPresentationState, ShellRect, WorkspaceCommand } from '../shared/shell-contract.js'
@@ -32,11 +33,16 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: false },
 }])
 
-if (process.env.DSHC_DESKTOP_USER_DATA !== undefined && (!app.isPackaged || smokeMode)) {
-  app.setPath('userData', process.env.DSHC_DESKTOP_USER_DATA)
-} else if (smokeMode) {
-  app.setPath('userData', join(process.cwd(), '.tmp', 'desktop-user-data'))
-}
+const appDataPath = app.getPath('appData')
+const userDataPath = resolveDesktopUserDataPath({
+  appDataPath,
+  envOverride: process.env.DSHC_DESKTOP_USER_DATA,
+  isPackaged: app.isPackaged,
+  smokeMode,
+  smokeDefaultPath: join(process.cwd(), '.tmp', 'desktop-user-data'),
+  legacyDirectoryExists: existsSync(legacyDesktopUserDataPath(appDataPath)),
+})
+if (userDataPath !== undefined) app.setPath('userData', userDataPath)
 
 function smokeStage(stage: string): void {
   if (smokeMode) process.stdout.write(`${JSON.stringify({ type: 'desktop_smoke_stage', stage })}\n`)
@@ -546,6 +552,16 @@ async function createDesktopApplication(): Promise<void> {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template))
   }
   installShellMenu()
+  if (smokeMode && process.platform === 'darwin') {
+    const menu = Menu.getApplicationMenu()
+    const labels = menu?.items.flatMap((item) => [
+      item.label,
+      ...(item.submenu?.items ?? []).map((child) => child.label),
+    ]) ?? []
+    if (!labels.some((label) => label.includes(DESKTOP_APP_NAME)) || labels.some((label) => label.includes('@dsh-connect/desktop'))) {
+      throw new Error('application_menu_name_mismatch')
+    }
+  }
 
   const assertShellSender = (event: Electron.IpcMainInvokeEvent): ShellWindowContext =>
     assertShellSenderContext(registry, event)
@@ -843,6 +859,7 @@ async function createDesktopApplication(): Promise<void> {
 
 app.whenReady().then(async () => {
   smokeStage('app_ready')
+  if (smokeMode && app.getName() !== DESKTOP_APP_NAME) throw new Error('app_name_mismatch')
   await createDesktopApplication()
 }).catch((error: unknown) => {
   process.stderr.write(`desktop_start_failed: ${error instanceof Error ? error.message : 'unknown'}\n`)

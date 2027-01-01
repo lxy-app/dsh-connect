@@ -1,5 +1,6 @@
 {
   "name": "@dsh-connect/desktop",
+  "productName": "DSH Connect",
   "version": "0.4.2-alpha.1",
   "private": true,
   "license": "AGPL-3.0-only",
