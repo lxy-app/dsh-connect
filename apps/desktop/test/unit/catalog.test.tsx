@@ -9,6 +9,7 @@ import {
   filterPromptsForRuntime,
   keyboardEventToShellCommand,
   mergeFetchedPrompts,
+  profileFormRequiresReconnect,
   toSaveProfileInput,
 } from '../../src/renderer/App.js'
 import type { ConnectionPhase, DesiredState, RuntimeConnection, ViewState } from '../../src/shared/connection.js'
@@ -278,6 +279,29 @@ describe('catalog metadata patch and prompt queue pure helpers', () => {
     expect(changed.ssh?.port).toBe(2222)
     expect(buildProfileFormPatch(initial, { ...form, group: '' }).group).toBe('')
     expect(buildProfileFormPatch(initial, { ...form, group: '  ' }).group).toBe('')
+  })
+
+  it('distinguishes metadata edits from transport edits that require reconnect', () => {
+    const profile = makeSnapshot(1, { name: '训练平台', phase: 'ready' }).profile
+    const form: SaveProfileInput = {
+      connectionId: profile.connectionId,
+      profileRevision: profile.profileRevision,
+      displayName: profile.displayName,
+      color: profile.color,
+      group: profile.group,
+      favorite: profile.favorite,
+      ssh: { ...profile.ssh },
+      remote: { ...profile.remote },
+      local: { ...profile.local },
+      reconnect: { ...profile.reconnect },
+    }
+    expect(profileFormRequiresReconnect(profile, form)).toBe(false)
+    expect(profileFormRequiresReconnect(profile, { ...form, displayName: '改名' })).toBe(false)
+    expect(profileFormRequiresReconnect(profile, { ...form, group: '新分组' })).toBe(false)
+    expect(profileFormRequiresReconnect(profile, { ...form, ssh: { ...form.ssh, port: 2222 } })).toBe(true)
+    expect(profileFormRequiresReconnect(profile, { ...form, remote: { ...form.remote, port: 3081 } })).toBe(true)
+    expect(profileFormRequiresReconnect(profile, { ...form, local: { ...form.local, port: 14001 } })).toBe(true)
+    expect(profileFormRequiresReconnect(profile, { ...form, reconnect: { enabled: false, maxAttempts: 0 } })).toBe(true)
   })
 
   it('enqueue/merge/filter prompt helpers dedupe by id and generation and keep valid prompts', () => {
@@ -773,6 +797,168 @@ describe('App P1 instance catalog', () => {
     expect(vi.mocked(api.connect)).not.toHaveBeenCalled()
     expect(screen.queryByRole('tab', { name: /后台实例/u })).toBeNull()
     expect(lastActiveViewId(api)).toBeNull()
+
+    fireEvent.change(within(dialog).getByLabelText('SSH 端口'), { target: { value: '2222' } })
+    expect(within(dialog).getByRole('button', { name: '保存实例' })).toBeTruthy()
+    expect(within(dialog).queryByRole('button', { name: '保存并重连' })).toBeNull()
+  })
+
+  it('groups basic and connection fields and warns only before an active transport rebuild', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+
+    expect(within(dialog).getByText('基本信息')).toBeTruthy()
+    expect(within(dialog).getByText('连接配置')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: '保存实例' })).toBeTruthy()
+    fireEvent.change(within(dialog).getByLabelText('实例名称'), { target: { value: '仅修改名称' } })
+    expect(within(dialog).getByRole('button', { name: '保存实例' })).toBeTruthy()
+    expect(within(dialog).queryByText(/保存后将重建本地连接和页面/u)).toBeNull()
+
+    fireEvent.change(within(dialog).getByLabelText('SSH 端口'), { target: { value: '2222' } })
+    expect(within(dialog).getByRole('button', { name: '保存并重连' })).toBeTruthy()
+    expect(within(dialog).getByText(/保存后将重建本地连接和页面/u).textContent).toContain('远端 DSH 与 Agent 会继续运行')
+  })
+
+  it('protects unsaved edits across cancel and Escape until the user explicitly discards them', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    fireEvent.change(within(dialog).getByLabelText('实例名称'), { target: { value: '未保存名称' } })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    const confirm = await screen.findByRole('alertdialog', { name: '放弃未保存的修改' })
+    fireEvent.click(within(confirm).getByRole('button', { name: '继续编辑' }))
+    expect(screen.queryByRole('alertdialog', { name: '放弃未保存的修改' })).toBeNull()
+    expect(within(dialog).getByLabelText('实例名称')).toHaveProperty('value', '未保存名称')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await screen.findByRole('alertdialog', { name: '放弃未保存的修改' })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: '放弃未保存的修改' })).toBeNull())
+    expect(within(dialog).getByLabelText('实例名称')).toHaveProperty('value', '未保存名称')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    const thirdConfirm = await screen.findByRole('alertdialog', { name: '放弃未保存的修改' })
+    fireEvent.click(within(thirdConfirm).getByRole('button', { name: '放弃修改' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑实例' })).toBeNull())
+  })
+
+  it('does not treat clearing an initially empty group or note as an unsaved change', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready' })
+    setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    for (const label of ['分组', '备注']) {
+      const input = within(dialog).getByLabelText(label)
+      fireEvent.change(input, { target: { value: '临时内容' } })
+      fireEvent.change(input, { target: { value: '' } })
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑实例' })).toBeNull())
+    expect(screen.queryByRole('alertdialog', { name: '放弃未保存的修改' })).toBeNull()
+  })
+
+  it('does not warn about reconnect while the edited instance is disconnecting', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'disconnecting' })
+    setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '管理实例 训练平台' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '编辑实例' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    fireEvent.change(within(dialog).getByLabelText('SSH 端口'), { target: { value: '2222' } })
+    expect(within(dialog).getByRole('button', { name: '保存实例' })).toBeTruthy()
+    expect(within(dialog).queryByRole('button', { name: '保存并重连' })).toBeNull()
+  })
+
+  it('keeps a pending save and its draft open when global Escape is pressed while busy', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready' })
+    const { api } = setupDesktop([active])
+    let resolveSave!: (profile: ConnectionProfileV1) => void
+    vi.mocked(api.saveProfile).mockImplementationOnce(async () => new Promise((resolve) => { resolveSave = resolve }))
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    fireEvent.change(within(dialog).getByLabelText('实例名称'), { target: { value: '保存中的草稿' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存实例' }))
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByRole('dialog', { name: '编辑实例' })).toBeTruthy()
+    expect(screen.getByLabelText('实例名称')).toHaveProperty('value', '保存中的草稿')
+    expect(screen.queryByRole('alertdialog', { name: '放弃未保存的修改' })).toBeNull()
+    resolveSave(active.profile)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑实例' })).toBeNull())
+  })
+
+  it('preserves a stale draft and reloads the latest revision only on explicit confirmation', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', profileRevision: 5, phase: 'ready', viewState: 'active' })
+    const { api, replaceStoreProfile } = setupDesktop([active])
+    vi.mocked(api.saveProfile).mockRejectedValueOnce(new Error('stale_profile_revision'))
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    fireEvent.change(within(dialog).getByLabelText('实例名称'), { target: { value: '本地草稿' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存实例' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('当前修改已保留'))
+    expect(within(dialog).getByLabelText('实例名称')).toHaveProperty('value', '本地草稿')
+    expect(within(dialog).queryByText(/stale_profile_revision/u)).toBeNull()
+    replaceStoreProfile({ ...active.profile, displayName: '其他窗口最新名称', updatedAt: '2027-01-01T00:00:00.000Z' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '加载最新配置（放弃当前草稿）' }))
+
+    await waitFor(() => expect(screen.getByLabelText('实例名称')).toHaveProperty('value', '其他窗口最新名称'))
+    expect(screen.getByRole('dialog', { name: '编辑实例' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /加载最新配置/u })).toBeNull()
+    expect(vi.mocked(api.listConnections).mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('keeps the stale draft and explains when the edited instance disappears during reload', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready' })
+    const { api } = setupDesktop([active])
+    vi.mocked(api.saveProfile).mockRejectedValueOnce(new Error('stale_profile_revision'))
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    fireEvent.change(within(dialog).getByLabelText('实例名称'), { target: { value: '保留草稿' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存实例' }))
+    await within(dialog).findByRole('alert')
+    vi.mocked(api.listConnections).mockResolvedValue([])
+    fireEvent.click(within(dialog).getByRole('button', { name: '加载最新配置（放弃当前草稿）' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('该实例已不存在，当前修改仍保留'))
+    expect(within(dialog).getByLabelText('实例名称')).toHaveProperty('value', '保留草稿')
+    expect(screen.getByRole('dialog', { name: '编辑实例' })).toBeTruthy()
+  })
+
+  it.each([
+    ['local_port_unavailable', '固定本地端口已被其他实例占用'],
+    ['local_file_reference_required', '通过系统文件选择器重新授权'],
+    ['profile_save_failed', '当前修改已保留，请重试'],
+  ])('presents an actionable save error for %s without exposing the raw code', async (code, copy) => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const { api } = setupDesktop([active])
+    vi.mocked(api.saveProfile).mockRejectedValueOnce(new Error(code))
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存实例' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', expect.stringContaining(copy))
+    expect(within(dialog).queryByText(new RegExp(code, 'u'))).toBeNull()
+    expect(screen.getByRole('dialog', { name: '编辑实例' })).toBeTruthy()
   })
 
   it('opens instance management from the persistent topbar while the remote view is active', async () => {
@@ -1017,6 +1203,8 @@ describe('App P1 instance catalog', () => {
     expect((screen.getByLabelText('实例名称') as HTMLInputElement).value).toBe('未保存草稿名称')
 
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' })
+    const discard = await screen.findByRole('alertdialog', { name: '放弃未保存的修改' })
+    fireEvent.click(within(discard).getByRole('button', { name: '放弃修改' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(isElementInert(document.querySelector<HTMLElement>('aside.sidebar'))).toBe(false)
     await waitFor(() => expect(lastActiveViewId(api)).toBe(a.profile.connectionId))
