@@ -5,6 +5,8 @@ import { Image } from 'react-native';
 // optical height for copy, ratings and the wider linear speaker.
 const CHAT_ICONS = {
   desktop: { source: require('../../assets/tab-icons/devices.png'), aspect: 1 },
+  folder: { source: require('../../assets/chat-icons/workspace-folder.png'), aspect: 1 },
+  folderFilled: { source: require('../../assets/chat-icons/workspace-folder-filled.png'), aspect: 1 },
   newSession: { source: require('../../assets/chat-icons/new-session.png'), aspect: 1 },
   refresh: { source: require('../../assets/chat-icons/refresh.png'), aspect: 1 },
   voice: { source: require('../../assets/chat-icons/voice-input.png'), aspect: 59 / 66 },
