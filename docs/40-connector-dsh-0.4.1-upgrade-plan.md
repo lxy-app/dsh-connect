@@ -1,6 +1,6 @@
 # Connector 适配 DSH 0.4.1-alpha.1 升级方案
 
-- 文档状态：方案已定稿，尚未实施
+- 文档状态：P0 / P1 已实施并通过分层验证；真实 DSH 安装与 Agent 闭环验收未执行
 - 版本：v1.0
 - 日期：2027-01-01
 - 适用范围：`connector/dsh-plugin`、`protocol/`、`server-rs/`、`apps/mobile-shared/`、`apps/mobile/`、`apps/mobile-harmony/`
@@ -177,3 +177,27 @@ Server 与 Mobile 的版本号随发布流程确定，本方案不预设。
 3. 隔离 profile 的真实 DSH 验收并记录证据。
 4. P1 跨组件改动、各层检查与 `make test-e2e`。
 5. 文档同步提交，发布 Connector 0.4.2。
+
+## 9. 实施记录（2027-01-01）
+
+- 分支 `fix/connector-dsh-0.4.1`。P0 提交「fix(connector): 适配 DSH 0.4.1-alpha.1 版本门禁与会话预设退役」，P1 提交「feat: 会话预设扩展 ptc 并退役 cordis 创建」，文档同步单独提交。
+- `package-lock.json` 重新生成：四个 DSH 开发类型包为 `0.4.1-alpha.1`，`@deepseek-ai/cordis` 实际解析 `4.3.1-alpha.2`（满足 peer `~4.3.1-alpha.1`）。
+- 最终行为：创建接受 `standard` / `ptc`，`cordis` 由 Server 返回 400 `invalid_request`（旧 Server 时由 Connector 返回 `unsupported_parameter`），均不触发 Host create；`preset.get` 的 `ready` 接受 `standard` / `cordis` / `ptc`。
+- 手机端：选择器为「跟随桌面默认 / 智能体模式 `ptc` / 传统模式 `standard`」；徽标 `ptc` → 智能体模式，`standard` 与 `cordis` → 传统模式，其余 → 模式未获取。
+
+### 已执行验证
+
+| 层 | 命令 | 结果 |
+|---|---|---|
+| Connector | `npm test`（typecheck + build + node:test） | 447/447 通过 |
+| Rust Server | `make check-server-rs` | 通过（格式、Clippy、515 项测试） |
+| Mobile 主线 | `npm run check`、`npm test`、`npm run build:bundles` | 通过，359/359，bundle 导出成功 |
+| 鸿蒙壳 | `npm run check` | 通过 |
+| 跨组件 | `make test-e2e`（真实 Rust Server + 独立 PG18 容器 + 可控 Host 仿真） | 通过，含 standard/ptc 创建回显、重放/冲突与 cordis 拒绝 |
+
+### 未执行
+
+- 真实 DSH 0.4.1-alpha.1 的安装、插件激活、配对与 Agent 闭环（第 4 节清单）；E2E 的 Host 为仿真。
+- 旧会话 `cordis` 投影 ID、`timeout` 变体到点行为的真实 Host 确认。
+- iOS/Android 原生构建与真机、鸿蒙 HAP 构建与真机。
+

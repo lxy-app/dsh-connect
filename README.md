@@ -46,7 +46,7 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 - **范围授权**：首次接入默认“查看并推进”（`read + prompt + cancel`），也可切换“仅查看”；远程审批 `approve` 和语音 `speech` 默认关闭，工作区不默认全选。保存后立即生效；开启 `speech` 即明确允许使用桌面 DSH 凭据进行语音识别和合成。
 - **用户访问**：通过个人配对码接入的桌面自动归属当前账号，所有者无需访问策略即可按桌面开放范围使用；跨用户共享仍按账号策略配置。同一用户的所有登录手机继承相同权限，策略或桌面范围收窄即时生效。
-- **安全边界**：桌面只发起出站 WSS，无需公网入站端口；Host API 兼容 DSH `^0.4.0-alpha.1`。
+- **安全边界**：桌面只发起出站 WSS，无需公网入站端口；Host API 兼容 DSH `^0.4.1-alpha.1`。
 - **本机专家**：在 DSH Connect「AI 资产 → 专家管理」输入自然语言需求，由独立 Agent 生成 JSON/角色 MD 候选，用户预览并确认后保存到本机；桌面会话输入栏「＋ 专家」及手机已授权工作区的专家选择均只对当前消息生效，手机由 Connector 复核后生成指令。旧 `/expert` 命令、旧组织审核写入已进入退役，未清旧数据。
 
 **Web 控制台 · 个人自助接入，团队统一治理。** 普通用户管理自己的设备和空间，管理员负责共享策略与审计。
@@ -80,7 +80,8 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
    | DSH 版本 | Connector 安装包 |
    | --- | --- |
-   | 0.4.x（含 `0.4.0-alpha.1`） | `@lxyapp/dsh-connect@0.4.1` |
+   | `0.4.1-alpha.1` 及以上 | `@lxyapp/dsh-connect@0.4.2` |
+   | `0.4.0`（含 `0.4.0-alpha.1`） | `@lxyapp/dsh-connect@0.4.1` |
    | `0.3.x` | `@lxyapp/dsh-connect@0.3.3` |
    | `0.2.x` | `@lxyapp/dsh-connect@0.2.x` |
 
@@ -237,7 +238,7 @@ npm start
 
 - **iOS / Android** 使用 Expo SDK 58 Development Build。附件上传已有单元测试与可控 Host 跨端测试记录，拍照、选择附件和上传仍待真机验收。[移动端说明](apps/mobile/README.md) · [附件验证记录](docs/06-mobile-attachments-design.md)
 - **HarmonyOS** 使用 Expo SDK 55 + RNOH 0.84.1，与主线共享业务源码。已在 HUAWEI Mate 80 Pro（HarmonyOS 7 / API 26）验证签名 HAP 安装、账号登录与远程会话；鸿蒙端现支持拍照、选择照片和文件并上传，拍照发送已完成真机验证。语音朗读和远程审批的真机路径也已有验证；语音输入及附件选择的不同设备与异常路径仍需按具体场景复验。手机端使用邮箱密码登录，**无需扫码配对**。[鸿蒙端说明](apps/mobile-harmony/README.md)
-- **桌面** 的 Host API 兼容 DSH `^0.4.0-alpha.1`；插件生命周期及真实 Agent 执行仍按具体版本单独验收。[Connector 说明](connector/dsh-plugin/README.md)
+- **桌面** 的 Host API 兼容 DSH `^0.4.1-alpha.1`；插件生命周期及真实 Agent 执行仍按具体版本单独验收。[Connector 说明](connector/dsh-plugin/README.md)
 
 ## 本地开发
 
