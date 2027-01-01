@@ -12,7 +12,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DevicePickerSheet } from '@shared/components/device-picker-sheet';
-import { DesktopIndicator, DeviceMenuChevron, WorkspaceDisclosureChevron } from '@shared/components/session-header';
+import { DesktopIndicator, DeviceMenuChevron, WorkspaceDisclosureButton } from '@shared/components/session-header';
 import { SortableWorkspaceRow } from '@shared/components/sortable-workspace-row';
 import { ChatIcon } from '@/components/chat-icon';
 import { Typography } from '@/constants/theme';
@@ -437,22 +437,20 @@ export function SessionDrawer({
               return (
                 <View key={workspace.id} style={styles.workspaceGroup}>
                   <View style={styles.workspaceRow}>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityState={{ expanded: open }}
+                    <WorkspaceDisclosureButton
+                      Icon={ChatIcon}
+                      colors={theme}
+                      name={workspace.name}
+                      count={!canRead ? '—' : deviceSessions === undefined ? (selectedDeviceData?.loading ? '…' : '—') : items.length}
+                      selected={workspace.id === workspaceId}
+                      expanded={open}
                       onPress={() => {
                         selectionRef.current = { deviceId, workspaceId: workspace.id };
                         setWorkspaceId(workspace.id);
                         setExpandedWorkspace(open ? '' : workspace.id);
                         setSessionLimit(5);
                       }}
-                      style={[styles.workspaceButton, workspace.id === workspaceId && { backgroundColor: theme.accentSoft }]}
-                    >
-                      <Text style={[styles.workspaceIcon, { color: workspace.id === workspaceId ? theme.accent : theme.textSecondary }]}>▱</Text>
-                      <Text numberOfLines={1} style={[styles.workspaceName, { color: workspace.id === workspaceId ? theme.accent : theme.textSecondary }]}>{workspace.name}</Text>
-                      <Text style={[styles.workspaceCount, { color: theme.textSecondary }]}>{!canRead ? '—' : deviceSessions === undefined ? (selectedDeviceData?.loading ? '…' : '—') : items.length}</Text>
-                      <WorkspaceDisclosureChevron expanded={open} color={theme.textSecondary} />
-                    </Pressable>
+                    />
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`在 ${workspace.name} 中新建会话`}
@@ -545,12 +543,8 @@ const styles = StyleSheet.create({
   sortHint: { paddingHorizontal: 16, paddingBottom: 8, fontSize: Typography.caption, lineHeight: 18 },
   workspaceGroup: { marginBottom: 3 },
   workspaceRow: { flexDirection: 'row', alignItems: 'center' },
-  workspaceButton: { flex: 1, minHeight: 39, flexDirection: 'row', alignItems: 'center', gap: 9, padding: 9, borderRadius: 10 },
   workspaceAdd: { width: 32, height: 36, marginRight: 3, alignItems: 'center', justifyContent: 'center', borderRadius: 9 },
   workspaceAddText: { fontSize: 17, lineHeight: 20 },
-  workspaceIcon: { fontSize: 17 },
-  workspaceName: { flex: 1, fontSize: Typography.body, lineHeight: 20 },
-  workspaceCount: { fontSize: Typography.caption, lineHeight: 18 },
   chevron: { fontSize: 14, lineHeight: 17 },
   sessionGroup: { paddingLeft: 19, paddingVertical: 3 },
   sessionButton: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 9, paddingVertical: 9, borderRadius: 10 },

@@ -50,6 +50,31 @@ export function WorkspaceDisclosureChevron({ expanded, color }: { expanded: bool
   );
 }
 
+export function WorkspaceDisclosureButton({ Icon, colors, name, count, selected, expanded, onPress }: {
+  Icon: ComponentType<{ name: 'folder' | 'folderFilled'; color: string; size: number }>;
+  colors: { accent: string; accentSoft: string; textSecondary: string };
+  name: string;
+  count: number | '—' | '…';
+  selected: boolean;
+  expanded: boolean;
+  onPress: () => void;
+}) {
+  const color = selected ? colors.accent : colors.textSecondary;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected, expanded }}
+      onPress={onPress}
+      style={[styles.workspaceButton, selected && { backgroundColor: colors.accentSoft }]}
+    >
+      <Icon name={selected ? 'folderFilled' : 'folder'} size={18} color={color} />
+      <Text numberOfLines={1} style={[styles.workspaceName, { color }]}>{name}</Text>
+      <Text style={[styles.workspaceCount, { color: colors.textSecondary }]}>{count}</Text>
+      <WorkspaceDisclosureChevron expanded={expanded} color={colors.textSecondary} />
+    </Pressable>
+  );
+}
+
 export function SessionHeader({
   Icon, colors, title, deviceName, workspaceName, online, refreshing, status, onOpenDrawer, onCreate, onRefresh, children,
 }: {
@@ -136,6 +161,9 @@ const styles = StyleSheet.create({
   disclosureArm: { position: 'absolute', top: 8, width: 8, height: 1.8, borderRadius: 1 },
   leftArm: { left: 2.3, transform: [{ rotate: '45deg' }] },
   rightArm: { right: 2.3, transform: [{ rotate: '-45deg' }] },
+  workspaceButton: { flex: 1, minHeight: 39, flexDirection: 'row', alignItems: 'center', gap: 8, padding: 9, borderRadius: 10 },
+  workspaceName: { flex: 1, fontSize: 14, lineHeight: 20 },
+  workspaceCount: { fontSize: 12, lineHeight: 18 },
   workspaceDisclosure: { width: 18, height: 18, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   // The down-facing two-stroke chevron needs a slight optical lift after rotation.
   workspaceDisclosureExpanded: { top: -1, transform: [{ rotate: '90deg' }] },

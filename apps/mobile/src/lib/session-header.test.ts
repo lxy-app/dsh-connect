@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type * as PickerModule from '@shared/components/device-picker-sheet';
 import type { AgentPresetBadge as PresetBadge } from '@shared/components/agent-preset-badge';
-import type { SessionHeader as Header, WorkspaceDisclosureChevron as WorkspaceChevron } from '@shared/components/session-header';
+import type * as HeaderModule from '@shared/components/session-header';
 import type { ComponentProps } from 'react';
 
 // Render the same shared TSX with React Native Web in the headless test process.
@@ -24,17 +24,14 @@ function loadComponent<T>(name: string): T {
   });
   return exports;
 }
-const header = loadComponent<{
-  SessionHeader: typeof Header;
-  WorkspaceDisclosureChevron: typeof WorkspaceChevron;
-}>('session-header');
+const header = loadComponent<typeof HeaderModule>('session-header');
 const { DevicePickerSheet } = loadComponent<typeof PickerModule>('device-picker-sheet');
 const { AgentPresetBadge } = loadComponent<{ AgentPresetBadge: typeof PresetBadge }>('agent-preset-badge');
 const { renderToStaticMarkup } = load('react-dom/server');
 const { Text } = load('react-native-web');
 const statusLabel = (label: string) => load('react').createElement(Text, null, label);
 
-const defaults: ComponentProps<typeof Header> = {
+const defaults: ComponentProps<typeof header.SessionHeader> = {
   Icon: () => null,
   colors: { text: '#fff', textSecondary: '#999', surface: '#222', background: '#111', success: '#0c8', statusNeutral: '#777' },
   title: '评估产品付费方案', deviceName: '李伟的 Mac mini', workspaceName: 'memflow', online: true,
@@ -50,6 +47,28 @@ test('compact header shows device before workspace and exposes distinct drawer, 
   assert.match(html, />李伟的 Mac mini<.*>memflow</s);
   for (const label of ['打开会话侧边栏', '新建会话', '刷新对话', '评估产品付费方案，李伟的 Mac mini，设备在线，memflow']) {
     assert.ok(html.includes(`aria-label="${label}"`));
+  }
+});
+
+test('workspace folder follows selection even when the current workspace is collapsed', () => {
+  const { StyleSheet } = load('react-native-web');
+  const colors = { accent: '#F4F6F8', accentSoft: '#353B43', textSecondary: '#9C9C9C' };
+  for (const [selected, expanded, value] of [[false, false, '—'], [true, false, 120], [true, true, '…']] as const) {
+    const button = header.WorkspaceDisclosureButton({
+      Icon: () => null, colors, name: 'DSH Connect', count: value, selected, expanded, onPress() {},
+    });
+    const [folder, name, count, chevron] = button.props.children;
+    const style = StyleSheet.flatten(button.props.style);
+    assert.equal(style.gap, 8);
+    assert.equal(style.backgroundColor, selected ? colors.accentSoft : undefined);
+    assert.equal(folder.props.name, selected ? 'folderFilled' : 'folder');
+    assert.equal(folder.props.size, 18);
+    assert.equal(folder.props.color, selected ? colors.accent : colors.textSecondary);
+    assert.equal(StyleSheet.flatten(name.props.style).color, folder.props.color);
+    assert.equal(count.props.children, value);
+    assert.equal(chevron.props.expanded, expanded);
+    assert.equal(button.props.accessibilityState.selected, selected);
+    assert.equal(button.props.accessibilityState.expanded, expanded);
   }
 });
 
