@@ -37,6 +37,56 @@ export interface SessionSyncInput {
 export const SESSION_SYNC_DEFAULT_LIMIT = 100;
 export const SESSION_SYNC_MAX_LIMIT = 200;
 
+export const SESSION_MESSAGE_FETCH_DEFAULT_LIMIT = 32_768;
+export const SESSION_MESSAGE_FETCH_MIN_LIMIT = 1_024;
+export const SESSION_MESSAGE_FETCH_MAX_LIMIT = 49_152;
+
+export interface SessionMessageFetchInputParams {
+  readonly sessionId?: unknown;
+  readonly workspaceId?: unknown;
+  readonly seq?: unknown;
+  readonly offsetBytes?: unknown;
+  readonly limitBytes?: unknown;
+}
+
+export interface SessionMessageFetchInput {
+  readonly sessionId: string;
+  readonly workspaceId: string;
+  readonly seq: number;
+  readonly offsetBytes: number;
+  readonly limitBytes: number;
+}
+
+/** Strict v1 `session.message.fetch` params: real JSON integers only, never coerced strings. */
+export function sessionMessageFetchInput(params: unknown): SessionMessageFetchInput {
+  if (!isRecord(params) || Array.isArray(params)) {
+    throw protocolError('invalid_request', 'command params must be an object');
+  }
+  assertAllowedKeys(params, ['sessionId', 'workspaceId', 'seq', 'offsetBytes', 'limitBytes']);
+  const sessionId = sessionAddress(params.sessionId).sessionId;
+  const workspaceId = requiredText(params.workspaceId, 'workspaceId', 128);
+  const seq = strictNonNegativeInt(params.seq, 'seq');
+  const offsetBytes = params.offsetBytes === undefined
+    ? 0
+    : strictNonNegativeInt(params.offsetBytes, 'offsetBytes');
+  let limitBytes = SESSION_MESSAGE_FETCH_DEFAULT_LIMIT;
+  if (params.limitBytes !== undefined) {
+    if (typeof params.limitBytes !== 'number' || !Number.isSafeInteger(params.limitBytes)
+      || params.limitBytes < SESSION_MESSAGE_FETCH_MIN_LIMIT || params.limitBytes > SESSION_MESSAGE_FETCH_MAX_LIMIT) {
+      throw protocolError('invalid_request', `limitBytes must be an integer between ${SESSION_MESSAGE_FETCH_MIN_LIMIT} and ${SESSION_MESSAGE_FETCH_MAX_LIMIT}`);
+    }
+    limitBytes = params.limitBytes;
+  }
+  return { sessionId, workspaceId, seq, offsetBytes, limitBytes };
+}
+
+function strictNonNegativeInt(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw protocolError('invalid_request', `${name} must be a non-negative safe integer`);
+  }
+  return value;
+}
+
 /**
  * Strict v1 `session.sync` params: only sessionId, workspaceId, afterSeq and limit.
  * `afterSeq` and `limit` must be real JSON integers (never coerced from strings or booleans).

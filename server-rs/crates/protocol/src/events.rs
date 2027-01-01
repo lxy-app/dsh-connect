@@ -96,6 +96,19 @@ pub struct SessionSyncParams {
 }
 
 #[derive(Debug, Serialize)]
+pub struct SessionMessageFetchParams {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
+    pub seq: u64,
+    #[serde(rename = "offsetBytes")]
+    pub offset_bytes: u64,
+    #[serde(rename = "limitBytes")]
+    pub limit_bytes: u32,
+}
+
+#[derive(Debug, Serialize)]
 pub struct EventErrorFrame {
     pub v: u32,
     #[serde(rename = "type")]

@@ -97,6 +97,11 @@ Connector 的 `SessionSyncResult` 不含路由身份；Server 在 RPC 前后重�
 - snapshot 对齐基准窗口；projectionVersion 变化时先清缓存再重建。
 - WSS 的临时流文本不写持久游标，持久事件和 turn/end 触发增量追平。
 
+### P1：轮次生命周期元数据与超长正文无损补拉
+
+- `/sync` 与 `/messages` 响应可携带顶层 `turns: MobileTurnInfo[]`（与 `messages` 分离），记录 `turn/start`/`turn/end` 的 `startSeq`/`endSeq`、`reason`、`durationMs` 和安全 `errorMessage`；客户端按 `turn` 合并且**已关闭事实不被旧开放事实覆盖**。因此即使没有新的 assistant 消息，迟到的 `turn/end`（中止/失败/token 上限/中断）也能到达移动端状态条，并抑制非 `completed` 轮次的自动朗读。
+- 超过 32 KiB UTF-8 的单条正文在列表中返回 `partialText: true` + 内联预览（<=12 KiB）与 `fullTextBytes`，不再截断正文后冒充全文；客户端自动经 `GET /v1/mobile/sessions/{sessionId}/message-content`（command `session.message.fetch`）按 UTF-8 对齐字节分片拉取全文，严格核对连续偏移后整体替换该消息的 `text`（同一 `seq`，兼容现有按 seq 去重与缓存），补全前暂停该轮手动/自动全文朗读。`projectionVersion` 随该投影升级为 3，触发旧缓存自动快照重建。
+
 完整协议见 [protocol/README.md](../protocol/README.md)。
 
 ## 验证记录

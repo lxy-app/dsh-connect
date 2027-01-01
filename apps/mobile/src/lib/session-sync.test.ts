@@ -98,28 +98,49 @@ test('an empty authoritative page repairs a cursor that was ahead of the log', a
   assert.deepEqual(result.transcript.messages, []);
 });
 
-test('large snapshots and delta batches keep every upsert before slicing latest 30', async () => {
-  const messages = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, index) => ({
-    id: `m${start + index}`, seq: start + index, role: 'assistant', text: `message ${start + index}`,
-    occurredAt: new Date(Date.UTC(2026, 0, 1, 0, 0, start + index)).toISOString(),
-  }));
+test('large snapshots and delta batches keep every upsert and slice on complete-turn boundaries', async () => {
+  // Two 25-message turns (1 prompt + 24 assistant messages each).
+  const turnMessages = (start: number, turn: number) => Array.from({ length: 25 }, (_, index) => {
+    const seq = start + index;
+    return {
+      id: `m${seq}`,
+      seq,
+      role: index === 0 ? 'user' : 'assistant',
+      text: `turn ${turn} message ${index}`,
+      ...(index === 0 ? {} : { turn }),
+      occurredAt: new Date(Date.UTC(2026, 0, 1, 0, 0, seq)).toISOString(),
+    };
+  });
   const snapshot = await readSessionSyncLatest({
     current: null,
     cursor: null,
-    request: async () => page({ mode: 'snapshot', messages: messages(1, 45), throughSeq: 45 }),
+    request: async () => page({ mode: 'snapshot', messages: turnMessages(1, 1), throughSeq: 25 }),
   });
-  assert.equal(snapshot.upsertMessages.length, 45);
-  assert.deepEqual(snapshot.transcript.messages.map((message) => message.seq), messages(16, 45).map((message) => message.seq));
+  assert.equal(snapshot.upsertMessages.length, 25);
+  assert.equal(snapshot.transcript.messages.length, 25);
 
-  const pages = [
-    page({ messages: messages(46, 85), throughSeq: 85, hasMore: true }),
-    page({ messages: messages(86, 110), throughSeq: 110 }),
-  ];
+  // Appending a second 25-message turn keeps the newest complete turn (25 >= ...)
+  // plus whichever earlier complete turn crosses the 30-message target; the
+  // first turn (25 messages) is retained whole because trimming back from
+  // index 20 expands to the start of turn 1.
+  const second = turnMessages(26, 2);
   const delta = await readSessionSyncLatest({
     current: snapshot.transcript,
-    cursor: { projectionVersion: 1, throughSeq: 45 },
-    request: async () => pages.shift()!,
+    cursor: { projectionVersion: 1, throughSeq: 25 },
+    request: async () => page({ messages: second, throughSeq: 50 }),
   });
-  assert.equal(delta.upsertMessages.length, 65);
-  assert.deepEqual(delta.transcript.messages.map((message) => message.seq), messages(81, 110).map((message) => message.seq));
+  assert.equal(delta.upsertMessages.length, 25);
+  assert.deepEqual(delta.transcript.messages.map((m) => m.seq), Array.from({ length: 50 }, (_, i) => i + 1));
+
+  // Three turns (75 messages): trimming from anchor index 45 lands mid-turn 2,
+  // so it expands back to the start of turn 2 (seq 26) and keeps turns 2 and 3.
+  const third = turnMessages(51, 3);
+  const three = await readSessionSyncLatest({
+    current: delta.transcript,
+    cursor: { projectionVersion: 1, throughSeq: 50 },
+    request: async () => page({ messages: third, throughSeq: 75, historyHasMore: false }),
+  });
+  assert.deepEqual(three.transcript.messages.map((m) => m.seq), Array.from({ length: 50 }, (_, i) => i + 26));
+  assert.equal(three.transcript.nextCursor, '26');
+  assert.equal(three.transcript.hasMore, true);
 });

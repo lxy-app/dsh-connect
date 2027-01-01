@@ -214,12 +214,41 @@ export type MobileMessage = {
   durationMs?: number;
   /** DSH turn ordinal; folds one turn into one card. */
   turn?: number;
+  /** DSH step ordinal within the turn when projected from event.data.step. */
+  step?: number;
   attachments?: MobileAttachment[];
   /** Display-only metadata; missing or invalid values fall back to raw text. */
   expert?: MobileExpertDisplay;
   /** Synthesized message that only carries a turn's delivered files. */
   delivery?: boolean;
+  /** True when text is an inline preview; full text is fetched via /message-content. */
+  partialText?: boolean;
+  /** Total UTF-8 byte length of the full text when partialText is true. */
+  fullTextBytes?: number;
   occurredAt: string;
+};
+
+/** Persistent-log lifecycle facts of one DSH turn (top-level `turns` on transcript/sync). */
+export type MobileTurnInfo = {
+  turn: number;
+  startSeq?: number;
+  startTime?: string;
+  endSeq?: number;
+  endTime?: string;
+  reason?: string;
+  durationMs?: number;
+  errorMessage?: string;
+};
+
+/** One UTF-8-boundary-aligned byte slice of a complete message text. */
+export type MobileMessageContent = {
+  sessionId: string;
+  seq: number;
+  offsetBytes: number;
+  nextOffsetBytes: number;
+  fullBytes: number;
+  done: boolean;
+  text: string;
 };
 
 export type MobileMessageFeedbackRating = 'positive' | 'negative';
@@ -313,6 +342,7 @@ export type MobileTranscript = {
   turnEndSeq?: number;
   truncated?: boolean;
   expertRejected?: MobileExpertRejection;
+  turns?: MobileTurnInfo[];
 };
 
 /** Mode of GET /v1/mobile/sessions/{sessionId}/sync. */
@@ -335,7 +365,7 @@ export type MobileSessionSyncMode = 'snapshot' | 'delta';
  */
 export type MobileSessionSyncResult = Pick<
   MobileTranscript,
-  'sessionId' | 'deviceId' | 'workspaceId' | 'active' | 'turnEndSeq' | 'truncated' | 'expertRejected'
+  'sessionId' | 'deviceId' | 'workspaceId' | 'active' | 'turnEndSeq' | 'truncated' | 'expertRejected' | 'turns'
 > & {
   mode: MobileSessionSyncMode;
   messages: MobileMessage[];

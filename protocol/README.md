@@ -326,6 +326,13 @@ Legacy unchanged:   GET /v1/mobile/sessions/{sessionId}/messages (session.transc
 - **新 App + 新 Server + 旧 Connector**：旧 Connector 拒绝未知的 `session.sync` 方法（`method_not_found`），Server 归一化为 `method_not_supported`（HTTP `502`，`error.code="method_not_supported"`）。新 App 捕获到 `method_not_supported` 后同样回退到 `/messages` + `/v1/mobile/events/ws` 路径，历史翻页继续使用 `/messages` 的 `cursor`/`nextCursor`；不得因此改用盲目重发 prompt 或把它当作权限拒绝（403）处理。
 - 回退仅切换消息读取通道；prompt、审批、反馈、队列、模型选择等既有接口与权限语义均不受影响。
 
+### 轮次生命周期元数据与超长正文无损补拉（P1 增量）
+
+- `MobileTranscriptResponse.turns?` 与 `MobileSessionSyncResponse.turns?`（command `session.sync` 结果同字段）：可选 `MobileTurnInfo[]`，记录窗口内观测到的 `turn/start`、`turn/end` 生命周期事实（`turn` 序号、`startSeq`/`startTime`、`endSeq`/`endTime`、`reason`（`turn/end` 的 `reason.kind` 字符串）、`durationMs`、失败时 <=200 字符的单行 `errorMessage`）。它与 `messages` 分离下发，避免 `delta` 按 `message.seq > afterSeq` 过滤时丢失后到的 `turn/end` 状态，也避免伪造消息 `seq` 或重复行。客户端按 `turn` 合并：`endSeq` 存在即表示已关闭，**旧的未关闭事实不得覆盖已关闭事实**，同级事实取 `endSeq`/`startSeq` 更高者。
+- `MobileMessage.step?`（正整数）取自 Host `event.data.step`；`MobileMessage.partialText?`/`fullTextBytes?` 表示该条 `text` 只是超过内联阈值（32 KiB UTF-8）的大段正文预览（默认前 12 KiB），全文可通过下列接口无损拉取。页级 `truncated` 仍只表示正文字符被页字节硬预算裁短，普通分页和 `partialText` 预览均不置 `truncated`。
+- 只读非持久命令 `session.message.fetch`（`SessionMessageFetchParams`：`sessionId`、`workspaceId`、`seq` 必填，`offsetBytes?` 默认 `0`，`limitBytes?` 默认 `32768`、范围 `1024..49152`，`additionalProperties: false`）与 REST `GET /v1/mobile/sessions/{sessionId}/message-content`（query 另含 `deviceId`、`workspaceId`，严格拒绝未知参数）返回 `MobileMessageContentResponse`（`sessionId`、`seq`、`offsetBytes`、`nextOffsetBytes`、`fullBytes`、`done`、`text`）。`nextOffsetBytes - offsetBytes` 恒等于 `text` 的 UTF-8 字节数，两个偏移均对齐 UTF-8 字符边界；`done=true` 当且仅当 `nextOffsetBytes === fullBytes`。单条全文 UTF-8 上限为 8 MiB（超过返回 `payload_too_large`）。
+- Server 对 `/message-content` 在 RPC 前后重验 `read` 权限并校验返回分片的偏移连续性、字节长度与 `done` 一致性，失败关闭返回 500；`permission_denied`/`workspace_forbidden`/`workspace_mismatch` 归一化为 403 `forbidden`，`session-not-found`/消息非 transcript 事件归一化为 404 `not_found`，旧 Connector 的 `method_not_found` 归一化为 `method_not_supported`（HTTP 502，客户端保留预览并可重试，不伪造全文）。
+
 ## Web 个人自助与空间显示 v1
 
 `/v1/me/*` 复用 Web Admin session 认证，任何 active 角色只能操作本人资源；Mobile token 不能调用，bootstrap token 不作为个人账号。接口为：

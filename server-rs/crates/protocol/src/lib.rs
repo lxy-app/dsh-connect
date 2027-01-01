@@ -39,7 +39,7 @@ pub use connector::{
 };
 pub use events::{
     EventErrorFrame, EventFrame, FollowResultFrame, SessionFollowParams, SessionListParams,
-    SessionSyncParams, SessionTranscriptParams, SessionUnfollowParams,
+    SessionMessageFetchParams, SessionSyncParams, SessionTranscriptParams, SessionUnfollowParams,
 };
 pub use expert::{
     MobileGeneratedExpert, MobileGeneratedExpertListResponse, MobileGeneratedExpertRef,
@@ -95,7 +95,8 @@ pub use speech::{
 };
 pub use transcript::{
     ConnectorSessionSync, ConnectorTranscript, MobileExpertDisplay, MobileExpertRejection,
-    MobileMessage, MobileSessionSyncResponse, MobileTranscriptResponse,
+    MobileMessage, MobileMessageContent, MobileSessionSyncResponse, MobileTranscriptResponse,
+    MobileTurnInfo,
 };
 
 /// Current WebSocket and REST error-envelope version.

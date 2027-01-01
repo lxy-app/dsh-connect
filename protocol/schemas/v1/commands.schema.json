@@ -33,6 +33,7 @@
             "session.page",
             "session.transcript",
             "session.sync",
+            "session.message.fetch",
             "session.prompt",
             "session.model.catalog",
             "session.model.select",
@@ -584,9 +585,26 @@
         "truncated": {"type": "boolean"},
         "expertRejected": {"$ref": "mobile.schema.json#/$defs/MobileExpertRejection"},
         "historyCursor": {"type": "string", "minLength": 1, "maxLength": 4096},
-        "historyHasMore": {"type": "boolean"}
+        "historyHasMore": {"type": "boolean"},
+        "turns": {"type": "array", "items": {"$ref": "mobile.schema.json#/$defs/MobileTurnInfo"}}
       },
       "additionalProperties": false
+    },
+    "SessionMessageFetchParams": {
+      "description": "Strict params for read-only non-durable command session.message.fetch (requires read scope; additionalProperties: false). Reads one append-origin user/assistant message at persistent log seq and returns a UTF-8-boundary-aligned byte slice so arbitrarily long replies never require silent truncation.",
+      "type": "object",
+      "required": ["sessionId", "workspaceId", "seq"],
+      "properties": {
+        "sessionId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workspaceId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "offsetBytes": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 0},
+        "limitBytes": {"type": "integer", "minimum": 1024, "maximum": 49152, "default": 32768}
+      },
+      "additionalProperties": false
+    },
+    "SessionMessageFetchResult": {
+      "$ref": "mobile.schema.json#/$defs/MobileMessageContentResponse"
     },
     "ExpertLocalListParams": {"$ref": "expert.schema.json#/$defs/ExpertLocalListParams"},
     "SessionExpertPromptParams": {"$ref": "expert.schema.json#/$defs/SessionExpertPromptParams"},

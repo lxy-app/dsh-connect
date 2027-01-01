@@ -101,7 +101,7 @@ test('component executes measurement, repeated collapse and expansion, and strea
   assert.equal(StyleSheet.flatten(parts.viewport.props.style).overflow, 'hidden');
   assert.equal(StyleSheet.flatten(parts.content.props.style).position, 'absolute');
   assert.match(rendered.html, /完整 Markdown 正文/);
-  assert.match(rendered.html, /后续内容已收起/);
+  assert.match(rendered.html, /已收起部分内容/);
   assert.match(rendered.html, /aria-label="展开长消息"/);
   assert.ok(rendered.html.indexOf('完整 Markdown 正文') < rendered.html.indexOf('附件区'));
   assert.ok(rendered.html.indexOf('附件区') < rendered.html.indexOf('展开全文'));
@@ -117,16 +117,16 @@ test('component executes measurement, repeated collapse and expansion, and strea
   assert.equal(StyleSheet.flatten(parts.viewport.props.style).height, undefined);
   assert.equal(StyleSheet.flatten(parts.content.props.style).position, undefined);
   assert.match(rendered.html, /aria-label="收起长消息"/);
-  assert.doesNotMatch(rendered.html, /后续内容已收起/);
+  assert.doesNotMatch(rendered.html, /已收起部分内容/);
   parts.toggle.props.onPress();
   assert.equal(state.expanded, false);
   assert.match(renderBody(state).html, /aria-label="展开长消息"/);
 
   rendered = renderBody(state, true);
   assert.equal(StyleSheet.flatten(bodyViewport(rendered.element).props.style).height, undefined);
-  assert.doesNotMatch(rendered.html, /展开长消息|后续内容已收起/);
+  assert.doesNotMatch(rendered.html, /展开长消息|已收起部分内容/);
   state.contentHeight = 100;
-  assert.doesNotMatch(renderBody(state).html, /展开长消息|后续内容已收起/);
+  assert.doesNotMatch(renderBody(state).html, /展开长消息|已收起部分内容/);
 });
 
 test('shared message body clips layout without truncating or duplicating its child', () => {
@@ -139,26 +139,25 @@ test('shared message body clips layout without truncating or duplicating its chi
   assert.doesNotMatch(componentSource, /maxHeight: MESSAGE_BODY_PREVIEW_HEIGHT/);
   assert.match(componentSource, /accessibilityState=\{\{ expanded \}\}/);
   assert.ok(componentSource.indexOf('{afterBody}') < componentSource.indexOf('{collapsible ? ('));
-  assert.match(componentSource, /后续内容已收起，展开继续阅读/);
+  assert.match(componentSource, /… 已收起部分内容，点击展开全部/);
   assert.match(componentSource, /展开全文（\$\{textLength\} 字）/);
   assert.doesNotMatch(componentSource, /numberOfLines|markdownToPlainText|\.slice\(|\.substring\(/);
 });
 
-test('both TurnCards keep the complete final Markdown and existing attachments/actions outside the viewport', () => {
+test('both TurnCards render every reply continuously inside one collapsible body with attachments/actions outside the viewport', () => {
   for (const shell of ['mobile', 'mobile-harmony']) {
     const source = readFileSync(new URL(`../../../${shell}/src/components/turn-card.tsx`, import.meta.url), 'utf8');
-    assert.match(source, /\{finalText \|\| group\.attachments\.length > 0 \? \([\s\S]*?<CollapsibleMessageBody/);
-    assert.doesNotMatch(source, /\{finalText \? \(\s*<CollapsibleMessageBody/);
-    assert.match(source, /<CollapsibleMessageBody[\s\S]*?>\s*\{finalText \? \(\s*<MarkdownText[\s\S]*?text=\{finalText\}[\s\S]*?<\/CollapsibleMessageBody>/);
-    assert.match(source, /key=\{`\$\{playbackScope\}:turn-\$\{group\.key\}:final-\$\{group\.final\?\.id \?\? ''\}`\}/);
+    assert.match(source, /\{replyMarkdown \|\| group\.attachments\.length > 0 \? \([\s\S]*?<CollapsibleMessageBody/);
+    assert.match(source, /key=\{`\$\{playbackScope\}:turn-\$\{group\.key\}:body`\}/);
+    assert.match(source, /textLength=\{replyMarkdown\.length\}/);
+    assert.match(source, /\{group\.replies\.map\(\(message\) => \([\s\S]*?<MarkdownText[\s\S]*?text=\{message\.text\}/);
     assert.match(source, /streaming=\{running\}/);
-    assert.match(source, /textLength=\{finalText\.length\}/);
     assert.ok(source.indexOf('afterBody={') < source.indexOf('<AttachmentGrid'));
     assert.ok(source.indexOf('<AttachmentGrid') < source.indexOf('</CollapsibleMessageBody>'));
     assert.ok(source.indexOf('</CollapsibleMessageBody>') < source.indexOf('<ReplyActionBar'));
     assert.match(source, /<MarkdownText streaming text=\{liveText\} \/>/);
-    assert.match(source, /<ProcessGroupSection/);
-    assert.doesNotMatch(source, /COLLAPSE_CHARS|renderedAsMarkdown|numberOfLines=\{14\}/);
+    assert.match(source, /expanded: processOpen/);
+    assert.doesNotMatch(source, /numberOfLines=\{4\}|group\.parts|COLLAPSE_CHARS|renderedAsMarkdown|numberOfLines=\{14\}/);
   }
 });
 

@@ -591,7 +591,7 @@ async function main(): Promise<void> {
     assert.equal(syncSnapshot.mode, 'snapshot');
     assert.equal(syncSnapshot.throughSeq, 5);
     assert.equal(syncSnapshot.hasMore, false);
-    assert.equal(syncSnapshot.projectionVersion, 1);
+    assert.equal(syncSnapshot.projectionVersion, 3);
     assert.deepEqual(syncSnapshot.messages.map((message) => message.role), ['user', 'assistant']);
     assert.equal(syncSnapshot.historyHasMore ?? false, false);
     for (const afterSeq of [4, 5, 100]) {
@@ -614,6 +614,41 @@ async function main(): Promise<void> {
       { headers: { Authorization: `Bearer ${phone.accessToken}` } },
     );
     assert.equal(unknownSync.status, 400);
+
+    // P1 turn lifecycle metadata and message-content byte slices relay through real Server WS/HTTP.
+    type TurnFact = { readonly turn: number; readonly startSeq?: number; readonly endSeq?: number; readonly reason?: string; readonly durationMs?: number };
+    const transcriptTurns = (mobileTranscript as unknown as { readonly turns?: readonly TurnFact[] }).turns;
+    const syncTurns = (syncSnapshot as MobileSync & { readonly turns?: readonly TurnFact[] }).turns;
+    for (const facts of [transcriptTurns, syncTurns]) {
+      assert.ok(facts, 'turns lifecycle facts must survive Rust DTO serialization');
+      const fact = facts.find((item) => item.turn === 1);
+      assert.equal(fact?.startSeq, 2);
+      assert.equal(fact?.endSeq, 5);
+      assert.equal(fact?.reason, 'completed');
+      assert.equal(fact?.durationMs, 1_500);
+    }
+    const contentBase = `/v1/mobile/sessions/${existingSessionId}/message-content?deviceId=${deviceId}&workspaceId=ws-1`;
+    const contentSlice = await mobileRequest<{
+      readonly sessionId: string; readonly seq: number; readonly offsetBytes: number;
+      readonly nextOffsetBytes: number; readonly fullBytes: number; readonly done: boolean; readonly text: string;
+    }>(`${contentBase}&seq=4&limitBytes=4096`, phone.accessToken);
+    assert.deepEqual(contentSlice, {
+      sessionId: existingSessionId, seq: 4, offsetBytes: 0, nextOffsetBytes: 15, fullBytes: 15, done: true, text: 'existing answer',
+    });
+    for (const badQuery of ['seq=-1', 'seq=abc', 'limitBytes=100', 'seq=4&unknown=1']) {
+      await assert.rejects(
+        mobileRequest(`${contentBase}&${badQuery}`, phone.accessToken),
+        /400 invalid_request/,
+        badQuery,
+      );
+    }
+    await assert.rejects(mobileRequest(`${contentBase}&seq=4`, 'wrong-token'), /401/);
+    await assert.rejects(
+      mobileRequest(`/v1/mobile/sessions/${existingSessionId}/message-content?deviceId=${deviceId}&workspaceId=ws-2&seq=4`, phone.accessToken),
+      /403 forbidden/,
+    );
+    // seq=2 is turn/start, not a transcript message -> Connector not_found -> HTTP 404.
+    await assert.rejects(mobileRequest(`${contentBase}&seq=2`, phone.accessToken), /404 not_found/);
 
     // Message feedback is relayed through the controlled Host service. Server checks
     // the mobile prompt grant; Connector enforces real workspaceRegistry ownership.
@@ -1107,6 +1142,8 @@ async function main(): Promise<void> {
         'mobile feedback list/put/delete + process replay + cache-loss CAS/absent retry + forbidden + conflict + missing Host capability',
         'phone image/file upload → Connector download → Host receipts → attachment-only prompt',
         'present attachment → Host bytes → upload → mobile download + attachment.ready',
+        'session.sync turns lifecycle metadata relay through Server + Mobile DTOs',
+        'message-content full-text slices + 400/401/403/404 fail-closed through real Server WS',
         'offline fast failure',
       ],
       host: 'controlled Host simulation; real DSH smoke test remains separate',

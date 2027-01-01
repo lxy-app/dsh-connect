@@ -75,6 +75,22 @@ export function markdownToPlainText(source: string): string {
     .trim();
 }
 
+/**
+ * Flattens Markdown into prose for read-aloud, following DSH read-aloud's
+ * rules: code blocks, tables, images, dividers and formulas are skipped;
+ * paragraphs, headings, quotes and list items keep their inline wording.
+ * Returns an empty string when nothing speakable remains.
+ */
+export function markdownToSpeechText(source: string): string {
+  if (!source) return '';
+  const text = blocksToSpeechText(parseMarkdown(source))
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+  return /[A-Za-z0-9\u3400-\u9fff]/.test(text) ? text : '';
+}
+
 function parseBlocks(lines: string[]): MarkdownBlock[] {
   const blocks: MarkdownBlock[] = [];
   let index = 0;
@@ -772,6 +788,57 @@ function listItemToPlainText(item: MarkdownListItem, ordered: boolean, number: n
     .join('\n');
 }
 
+function blocksToSpeechText(blocks: MarkdownBlock[]): string {
+  return blocks
+    .map(blockToSpeechText)
+    .filter((value) => value.length > 0)
+    .join('\n');
+}
+
+function blockToSpeechText(block: MarkdownBlock): string {
+  switch (block.type) {
+    case 'paragraph':
+    case 'heading':
+      return stripFormulas(inlineToSpeechText(parseInline(block.text))).trim();
+    case 'quote':
+      return blocksToSpeechText(block.blocks);
+    case 'list':
+      return block.items
+        .map((item) => blocksToSpeechText(item.blocks).replace(/\n+/g, ' ').trim())
+        .filter(Boolean)
+        .join('\n');
+    case 'code':
+    case 'table':
+    case 'divider':
+      return '';
+  }
+}
+
+function stripFormulas(value: string): string {
+  return value
+    .replace(/\$\$[^$]+?\$\$/g, ' ')
+    .replace(/(^|[^$\w])(\$(?!\s)([^$\n]+?)\$(?!\d))/g, (match, prefix: string, _whole: string, inline: string) => {
+      if (/\s$/.test(inline)) return match;
+      return `${prefix}${inline.length <= 20 ? inline : ''}`;
+    });
+}
+
+function inlineToSpeechText(nodes: MarkdownInline[]): string {
+  return nodes.map((node) => {
+    switch (node.type) {
+      case 'text':
+      case 'code':
+        return node.text;
+      case 'strong':
+      case 'em':
+      case 'del':
+      case 'link':
+        return inlineToSpeechText(node.children);
+      case 'image':
+        return '';
+    }
+  }).join('');
+}
 function inlineToPlainText(nodes: MarkdownInline[]): string {
   return nodes.map((node) => {
     switch (node.type) {

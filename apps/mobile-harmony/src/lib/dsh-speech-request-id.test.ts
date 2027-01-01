@@ -19,7 +19,10 @@ import * as promptAttachments from '@shared/lib/prompt-attachments';
 import * as sessionSync from '@shared/lib/session-sync';
 import * as sessionSyncPolicy from '@shared/lib/session-sync-policy';
 import * as sessionSyncState from '@shared/lib/session-sync-state';
-import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
+import * as turnGrouping from '@shared/lib/turn-grouping';
+import { DshSpeechQueue } from '@shared/lib/dsh-speech-queue';
+import * as turnInfoLib from '@shared/lib/turn-info';
+import * as messageFullTextLib from '@shared/lib/message-full-text';
 import { normalizeVolcTtsVoice, VOLC_TTS_DEFAULT_VOICE } from './volc-tts-voices';
 import { VOLC_TTS_DEFAULT_ENDPOINT, VOLC_TTS_RESOURCE_ID } from './volc-tts';
 import * as voicePlayback from './voice-playback';
@@ -431,7 +434,7 @@ function chatScreenModules(
     '@/lib/volc-asr': { openVolcAsrSession: () => { throw new Error('unexpected Volc ASR'); } },
     '@/lib/attachment-picker': { pickAttachments: async () => [] },
     '@/lib/attachment-preview': { attachmentPreviewKind: () => 'file' },
-    '@/lib/markdown': { markdownToPlainText: (text: string) => text },
+    '@/lib/markdown': { markdownToPlainText: (text: string) => text, markdownToSpeechText: (text: string) => text },
     '@/lib/voice-gesture': { shouldCancelVoiceGesture },
     '@/lib/session-stream': { openSessionStream: () => ({ close: () => undefined }) },
     '@/lib/mobile-api': network.mobileApiModule,
@@ -444,7 +447,9 @@ function chatScreenModules(
     '@shared/lib/interaction-feedback': { interactionBelongsToSession },
     '@shared/lib/generated-expert': generatedExpert,
     '@shared/lib/prompt-attachments': promptAttachments,
-    '@shared/lib/turn-grouping': { groupTurns, runningTurnIndex, shouldShowTimeDivider },
+    '@shared/lib/turn-grouping': turnGrouping,
+    '@shared/lib/turn-info': turnInfoLib,
+    '@shared/lib/message-full-text': messageFullTextLib,
     '@shared/lib/pending-reply': { resolvePendingReply },
     '@shared/lib/session-model': { modelLabel },
     '@shared/lib/format': { formatTime },
@@ -523,6 +528,7 @@ test('DSH pause and resume keep the same playback and one start requestId across
     '@/lib/audio-compat': { activateAudioLockScreen: () => undefined, audioStatusError: () => null, clearAudioLockScreen: () => undefined },
     '@/lib/audio-session': { PAUSED_AUDIO_MODE: {}, PLAYBACK_AUDIO_MODE: {} },
     '@/lib/speech-segments': { speechSegmentsForPlatform: (text: string) => [text] },
+    '@shared/lib/dsh-speech-queue': { DshSpeechQueue },
     '@/lib/harmony-stream-player': { HarmonyStreamPlayer: class { static isAvailable = true; } },
     '@/lib/volc-pcm-player': { VolcPcmPlayer: class {} },
     '@/lib/volc-tts-cache': {

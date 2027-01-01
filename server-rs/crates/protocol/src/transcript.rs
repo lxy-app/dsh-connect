@@ -13,6 +13,8 @@ pub struct ConnectorTranscript {
     pub active: bool,
     #[serde(default, deserialize_with = "null_default", rename = "turnEndSeq")]
     pub turn_end_seq: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<MobileTurnInfo>,
     #[serde(default, deserialize_with = "null_default")]
     pub truncated: bool,
     #[serde(default, rename = "expertRejected")]
@@ -35,6 +37,8 @@ pub struct MobileTranscriptResponse {
     pub active: bool,
     #[serde(rename = "turnEndSeq", skip_serializing_if = "is_zero")]
     pub turn_end_seq: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<MobileTurnInfo>,
     #[serde(skip_serializing_if = "is_false")]
     pub truncated: bool,
     #[serde(rename = "expertRejected", skip_serializing_if = "Option::is_none")]
@@ -60,6 +64,8 @@ pub struct ConnectorSessionSync {
     pub active: bool,
     #[serde(default, deserialize_with = "null_default", rename = "turnEndSeq")]
     pub turn_end_seq: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<MobileTurnInfo>,
     #[serde(default, deserialize_with = "null_default")]
     pub truncated: bool,
     #[serde(default, rename = "expertRejected")]
@@ -89,6 +95,8 @@ pub struct MobileSessionSyncResponse {
     pub active: bool,
     #[serde(rename = "turnEndSeq", skip_serializing_if = "is_zero")]
     pub turn_end_seq: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<MobileTurnInfo>,
     #[serde(skip_serializing_if = "is_false")]
     pub truncated: bool,
     #[serde(rename = "expertRejected", skip_serializing_if = "Option::is_none")]
@@ -117,6 +125,7 @@ impl MobileSessionSyncResponse {
             projection_version: sync.projection_version,
             active: sync.active,
             turn_end_seq: sync.turn_end_seq,
+            turns: sync.turns,
             truncated: sync.truncated,
             expert_rejected: sync.expert_rejected,
             history_cursor: sync.history_cursor,
@@ -141,6 +150,7 @@ impl MobileTranscriptResponse {
             next_cursor: transcript.next_cursor,
             active: transcript.active,
             turn_end_seq: transcript.turn_end_seq,
+            turns: transcript.turns,
             truncated: transcript.truncated,
             expert_rejected: transcript.expert_rejected,
         }
@@ -210,6 +220,8 @@ pub struct MobileMessage {
         skip_serializing_if = "is_zero_i64"
     )]
     pub turn: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<i64>,
     #[serde(
         default,
         deserialize_with = "null_default",
@@ -228,6 +240,10 @@ pub struct MobileMessage {
         skip_serializing_if = "is_false"
     )]
     pub delivery: bool,
+    #[serde(default, rename = "partialText", skip_serializing_if = "is_false")]
+    pub partial_text: bool,
+    #[serde(default, rename = "fullTextBytes", skip_serializing_if = "is_zero_i64")]
+    pub full_text_bytes: i64,
     #[serde(
         default = "zero_time",
         deserialize_with = "rfc3339",
@@ -235,6 +251,48 @@ pub struct MobileMessage {
         serialize_with = "format_rfc3339"
     )]
     pub occurred_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MobileTurnInfo {
+    pub turn: u64,
+    #[serde(default, rename = "startSeq", skip_serializing_if = "Option::is_none")]
+    pub start_seq: Option<u64>,
+    #[serde(default, rename = "startTime", skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<String>,
+    #[serde(default, rename = "endSeq", skip_serializing_if = "Option::is_none")]
+    pub end_seq: Option<u64>,
+    #[serde(default, rename = "endTime", skip_serializing_if = "Option::is_none")]
+    pub end_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        rename = "durationMs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub duration_ms: Option<u64>,
+    #[serde(
+        default,
+        rename = "errorMessage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MobileMessageContent {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub seq: u64,
+    #[serde(rename = "offsetBytes")]
+    pub offset_bytes: u64,
+    #[serde(rename = "nextOffsetBytes")]
+    pub next_offset_bytes: u64,
+    #[serde(rename = "fullBytes")]
+    pub full_bytes: u64,
+    pub done: bool,
+    pub text: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

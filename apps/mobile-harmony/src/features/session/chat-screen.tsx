@@ -67,7 +67,9 @@ import { parseMobileSessionSyncCursor, readSessionSyncLatest } from '@shared/lib
 import { initialSessionSyncState, recordSessionSyncFailure, recordSessionSyncSuccess } from '@shared/lib/session-sync-state';
 import { sessionPollIntervalMs, shouldOpenSessionStream } from '@shared/lib/session-sync-policy';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
-import { groupTurns, runningTurnIndex, shouldShowTimeDivider } from '@shared/lib/turn-grouping';
+import { groupTurns, recentTurnMessages, runningTurnIndex, shouldShowTimeDivider, turnReplyMarkdown, turnSpeechTargets } from '@shared/lib/turn-grouping';
+import { mergeTurnInfoList, turnReasonAllowsAutoPlay } from '@shared/lib/turn-info';
+import { readFullMessageContent } from '@shared/lib/message-full-text';
 import { useResponsiveLayout } from '@shared/hooks/use-responsive-layout';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
 import {
@@ -87,6 +89,7 @@ import {
   createRequestId,
   describeMobileApiError,
   getMobileTranscript,
+  getMobileMessageContent,
   getMobileSessionSync,
   getMobileMessageFeedback,
   putMobileMessageFeedback,
@@ -105,7 +108,7 @@ import {
 } from '@/lib/mobile-api';
 import { DshAsrUploadSession } from '@shared/lib/dsh-asr-upload';
 import { formatTime } from '@shared/lib/format';
-import { markdownToPlainText } from '@/lib/markdown';
+import { markdownToPlainText, markdownToSpeechText } from '@/lib/markdown';
 import { resolvePendingReply } from '@shared/lib/pending-reply';
 import { modelLabel } from '@shared/lib/session-model';
 import { shouldCancelVoiceGesture } from '@/lib/voice-gesture';
@@ -118,7 +121,7 @@ import { AttachmentViewer, type AttachmentViewerSelection } from '@/components/a
 import type { AttachmentAuth } from '@/components/attachment-grid';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import { useVoice } from '@/providers/voice-provider';
-import type { MobileGeneratedExpert, MobileMessage, MobileMessageFeedbackRating, MobileSession, MobileTranscript } from '@shared/types/mobile';
+import type { MobileGeneratedExpert, MobileMessage, MobileMessageFeedbackRating, MobileSession, MobileTranscript, MobileTurnInfo } from '@shared/types/mobile';
 
 const VOICE_WAVE_BARS = [6, 6, 10, 6, 14, 10, 20, 10, 14, 6, 10, 20, 14, 10, 6, 14, 20, 10, 6, 14, 10, 20, 10, 6, 6] as const;
 
@@ -186,6 +189,10 @@ function ChatScreenContent() {
   const [transcript, setTranscript] = useState<MobileTranscript | null>(null);
   const [deviceOnline, setDeviceOnline] = useState<boolean>();
   const [older, setOlder] = useState<MobileMessage[]>([]);
+  const [turnInfos, setTurnInfos] = useState<readonly MobileTurnInfo[]>([]);
+  const [fullTextState, setFullTextState] = useState<{ scope: string; items: Map<number, string>; errors: Set<number> }>(() => ({
+    scope: playbackScope, items: new Map(), errors: new Set(),
+  }));
   const [olderCursor, setOlderCursor] = useState<string | undefined>();
   const [olderHasMore, setOlderHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -559,8 +566,15 @@ function ChatScreenContent() {
         void refreshQueue().catch(() => undefined);
       }
       try {
-        const readLegacy = () => authorized((serverUrl, token) =>
-          getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }));
+        const readLegacy = async () => {
+          const page = await authorized((serverUrl, token) =>
+            getMobileTranscript(serverUrl, token, sessionId, { deviceId, workspaceId, limit: 30 }));
+          const messages = recentTurnMessages(page.messages, 30);
+          const trimmedOlder = messages.length < page.messages.length && messages[0] !== undefined;
+          return trimmedOlder && messages[0]
+            ? { ...page, messages, nextCursor: String(messages[0].seq), hasMore: true }
+            : { ...page, messages };
+        };
         let next: MobileTranscript;
         let nextUpsertMessages: MobileMessage[] | undefined;
         let resetProjection = false;
@@ -589,8 +603,12 @@ function ChatScreenContent() {
         const previousLatest = transcriptRef.current?.messages ?? [];
         transcriptRef.current = next;
         setTranscript(next);
+        setTurnInfos((prev) => mergeTurnInfoList(resetProjection ? [] : prev, next.turns ?? []));
         if (resetProjection) {
           setOlder([]);
+          cursorInitialized.current = true;
+          setOlderCursor(next.nextCursor);
+          setOlderHasMore(next.hasMore);
         } else {
           const latestIds = new Set(next.messages.map((message) => message.seq));
           setOlder((current) => dedupeAndSortMobileMessages([...current, ...previousLatest, ...incomingMessages])
@@ -765,7 +783,13 @@ function ChatScreenContent() {
     workspaceId,
   ]);
 
-  const messages = useMemo(() => {
+  const partialInflightRef = useRef<Set<string>>(new Set());
+  const scopeRef = useRef(playbackScope);
+  useEffect(() => {
+    scopeRef.current = playbackScope;
+  }, [playbackScope]);
+
+  const rawMessages = useMemo(() => {
     const map = new Map<number, MobileMessage>();
     for (const message of [...older, ...(transcript?.messages ?? [])]) {
       map.set(message.seq, message);
@@ -780,15 +804,90 @@ function ChatScreenContent() {
     return result;
   }, [older, optimistic, transcript]);
 
+  const currentFullTexts = useMemo(
+    () => (fullTextState.scope === playbackScope ? fullTextState.items : new Map<number, string>()),
+    [fullTextState, playbackScope],
+  );
+  const currentPartialErrors = useMemo(
+    () => (fullTextState.scope === playbackScope ? fullTextState.errors : new Set<number>()),
+    [fullTextState, playbackScope],
+  );
+  const messages = useMemo(() => {
+    if (currentFullTexts.size === 0) return rawMessages;
+    return rawMessages.map((message) => {
+      if (message.partialText !== true) return message;
+      const full = currentFullTexts.get(message.seq);
+      return full !== undefined ? { ...message, text: full, partialText: false } : message;
+    });
+  }, [currentFullTexts, rawMessages]);
+
   const conversation = useMemo(
     () => messages.filter((message) => !(message.role === 'user' && isInjectedContext(message.text))),
     [messages],
   );
-  const turns = useMemo(() => groupTurns(conversation), [conversation]);
+  const turns = useMemo(() => groupTurns(conversation, turnInfos), [conversation, turnInfos]);
+
+  const hydratePartial = useCallback((target: MobileMessage) => {
+    const scopeAtStart = playbackScope;
+    const inflightKey = `${scopeAtStart}:${target.seq}`;
+    if (partialInflightRef.current.has(inflightKey)) return;
+    partialInflightRef.current.add(inflightKey);
+    void (async () => {
+      try {
+        const full = await readFullMessageContent(
+          (offsetBytes, limitBytes) => authorized((serverUrl, token) =>
+            getMobileMessageContent(serverUrl, token, sessionId, {
+              deviceId, workspaceId, seq: target.seq, offsetBytes, limitBytes,
+            })),
+          { expectedSessionId: sessionId, expectedSeq: target.seq },
+        );
+        if (scopeRef.current !== scopeAtStart) return;
+        setFullTextState((prev) => {
+          if (scopeRef.current !== scopeAtStart) return prev;
+          const items = new Map(prev.scope === scopeAtStart ? prev.items : new Map<number, string>());
+          items.set(target.seq, full);
+          const errors = new Set(prev.scope === scopeAtStart ? prev.errors : []);
+          errors.delete(target.seq);
+          return { scope: scopeAtStart, items, errors };
+        });
+      } catch {
+        if (scopeRef.current !== scopeAtStart) return;
+        setFullTextState((prev) => {
+          if (scopeRef.current !== scopeAtStart) return prev;
+          const items = prev.scope === scopeAtStart ? prev.items : new Map<number, string>();
+          const errors = new Set(prev.scope === scopeAtStart ? prev.errors : []);
+          errors.add(target.seq);
+          return { scope: scopeAtStart, items, errors };
+        });
+      } finally {
+        partialInflightRef.current.delete(inflightKey);
+      }
+    })();
+  }, [authorized, deviceId, playbackScope, sessionId, workspaceId]);
+
+  useEffect(() => {
+    for (const message of rawMessages) {
+      if (message.partialText !== true) continue;
+      if (currentFullTexts.has(message.seq) || currentPartialErrors.has(message.seq)) continue;
+      hydratePartial(message);
+    }
+  }, [currentFullTexts, currentPartialErrors, hydratePartial, rawMessages]);
+
+  const retryPartial = useCallback((seq: number) => {
+    const target = rawMessages.find((message) => message.seq === seq);
+    if (!target) return;
+    setFullTextState((prev) => {
+      if (prev.scope !== playbackScope) return prev;
+      const errors = new Set(prev.errors);
+      errors.delete(seq);
+      return { ...prev, errors };
+    });
+    hydratePartial(target);
+  }, [hydratePartial, playbackScope, rawMessages]);
   const runningIndex = runningTurnIndex(turns, transcript?.active === true);
   const runningTurn = runningIndex >= 0 ? turns[runningIndex] : undefined;
   const runningHasContent = Boolean(
-    runningTurn && (runningTurn.steps.length > 0 || runningTurn.final || runningTurn.attachments.length > 0),
+    runningTurn && (runningTurn.steps.length > 0 || runningTurn.replies.length > 0 || runningTurn.attachments.length > 0),
   );
 
   const waitSeconds = pendingReply
@@ -835,34 +934,43 @@ function ChatScreenContent() {
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       if (index === runningIndex) continue;
       const group = turns[index];
-      if (group?.final && group.final.text.trim().length > 0) return group;
+      if (group && group.replies.length > 0) return group;
     }
     return undefined;
   }, [turns, runningIndex]);
   useEffect(() => {
-    const latest = lastCompletedTurn?.final;
-    if (!latest || !lastCompletedTurn) return;
+    const completed = lastCompletedTurn;
+    if (!completed || completed.replies.length === 0) return;
+    const closing = completed.closing;
+    const lastReply = completed.replies.at(-1);
+    const anchorSeq = closing?.seq ?? lastReply?.seq ?? 0;
     if (!speechInitialized.current) {
       speechInitialized.current = true;
-      lastSpokenSeq.current = latest.seq;
+      lastSpokenSeq.current = anchorSeq;
       return;
     }
-    if (latest.seq === lastSpokenSeq.current) return;
+    if (anchorSeq === lastSpokenSeq.current) return;
     if (!voiceHydrated || !voiceSettings.autoPlay) {
-      lastSpokenSeq.current = latest.seq;
+      lastSpokenSeq.current = anchorSeq;
       return;
     }
     // Do not start TTS over an active recording. Leave the sequence pending so
     // enabling auto-play is not required again after the recording ends.
     if (voiceMode || transcript?.active || streamText) return;
-    lastSpokenSeq.current = latest.seq;
-    if (voiceSettings.ttsProvider === 'dsh' && latest.idPersistent !== true) {
-      lastSpokenSeq.current = latest.seq;
+    const speechText = markdownToSpeechText(turnReplyMarkdown(completed));
+    const targets = turnSpeechTargets(completed, { deviceId, workspaceId, sessionId });
+    const firstTarget = targets[0];
+    if (!turnReasonAllowsAutoPlay(completed.endReason)) {
+      lastSpokenSeq.current = anchorSeq;
       return;
     }
-    void speak(markdownToPlainText(latest.text), {
-      key: `${playbackScope}:turn-${lastCompletedTurn.key}`,
-      ...(voiceSettings.ttsProvider === 'dsh' ? { target: { deviceId, workspaceId, sessionId, messageId: latest.id } } : {}),
+    // Wait until partialText previews finish hydrating so auto-play reads full text.
+    if (completed.replies.some((message) => message.partialText === true)) return;
+    if (!speechText || (voiceSettings.ttsProvider === 'dsh' && !firstTarget)) return;
+    lastSpokenSeq.current = anchorSeq;
+    void speak(speechText, {
+      key: `${playbackScope}:turn-${completed.key}`,
+      ...(voiceSettings.ttsProvider === 'dsh' && firstTarget ? { target: firstTarget, targets } : {}),
     }).catch((cause: unknown) => {
       Alert.alert('语音播报失败', cause instanceof Error ? cause.message : '请稍后重试。');
     });
@@ -887,6 +995,7 @@ function ChatScreenContent() {
       });
       setOlderCursor(page.nextCursor);
       setOlderHasMore(page.hasMore);
+      setTurnInfos((prev) => mergeTurnInfoList(prev, page.turns ?? []));
     } catch (cause) {
       Alert.alert('加载更早消息失败', describeMobileApiError(cause));
     } finally {
@@ -1525,12 +1634,14 @@ function ChatScreenContent() {
                   speechTarget={{ deviceId, workspaceId, sessionId }}
                   running={running}
                   readAloudDisabled={voiceMode}
-                  feedback={group.final ? messageFeedback.state.items[group.final.id] ?? null : null}
+                  feedback={group.closing ? messageFeedback.state.items[group.closing.id] ?? null : null}
                   feedbackVisible={canPrompt && messageFeedback.state.status !== 'unavailable'}
                   feedbackDisabled={messageFeedback.state.busyId !== null
                     || messageFeedback.state.status === 'idle' || messageFeedback.state.status === 'loading'}
-                  feedbackBusy={group.final?.id !== undefined && messageFeedback.state.busyId === group.final.id}
+                  feedbackBusy={group.closing?.id !== undefined && messageFeedback.state.busyId === group.closing.id}
                   onFeedback={openFeedback}
+                  partialErrors={currentPartialErrors}
+                  onRetryPartial={retryPartial}
                 />
               </View>
             );

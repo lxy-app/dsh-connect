@@ -58,6 +58,7 @@ import {
   presetGetInput,
   promptInput,
   sessionSyncInput,
+  sessionMessageFetchInput,
   generatedExpertListInput,
   generatedExpertRefInput,
   sessionAddress,
@@ -72,6 +73,7 @@ import type {
   SessionModelCatalogInputParams,
   SessionModelSelectInputParams,
   SessionSyncInputParams,
+  SessionMessageFetchInput,
 } from './input-validation.js';
 import { PromptAttachmentAdmitter } from './prompt-attachments.js';
 import type { AttachmentByteDownloader } from './prompt-attachments.js';
@@ -127,11 +129,39 @@ export interface TranscriptMessage {
   readonly durationMs?: number;
   /** DSH turn ordinal so the App can fold one turn into one card. */
   readonly turn?: number;
+  /** DSH step ordinal from event.data.step when present. */
+  readonly step?: number;
   readonly attachments?: readonly TranscriptAttachment[];
   /** Optional display-only expert projection; text always retains the raw command. */
   readonly expert?: TranscriptExpertDisplay;
   readonly delivery?: boolean;
+  /** True when `text` is an inline preview; full text is read via `message.fetch`. */
+  readonly partialText?: boolean;
+  /** Total UTF-8 byte length of full text when `partialText` is true. */
+  readonly fullTextBytes?: number;
   readonly occurredAt: string;
+}
+
+/** Lifecycle facts of one DSH turn derived from persistent turn/start and turn/end events. */
+export interface TranscriptTurnInfo {
+  readonly turn: number;
+  readonly startSeq?: number;
+  readonly startTime?: string;
+  readonly endSeq?: number;
+  readonly endTime?: string;
+  readonly reason?: string;
+  readonly durationMs?: number;
+  readonly errorMessage?: string;
+}
+
+export interface MessageContentResult {
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly offsetBytes: number;
+  readonly nextOffsetBytes: number;
+  readonly fullBytes: number;
+  readonly done: boolean;
+  readonly text: string;
 }
 
 /** Display-safe projection; the desktop path never appears here. */
@@ -157,11 +187,12 @@ export interface TranscriptResult {
   readonly turnEndSeq?: number;
   readonly truncated?: boolean;
   readonly expertRejected?: { readonly reason: GeneratedExpertRejection; readonly at: number };
+  readonly turns?: readonly TranscriptTurnInfo[];
 }
 
 export type SessionSyncParams = SessionSyncInputParams;
 
-export const SESSION_SYNC_PROJECTION_VERSION = 1;
+export const SESSION_SYNC_PROJECTION_VERSION = 3;
 
 export interface SessionSyncResult {
   readonly mode: 'snapshot' | 'delta';
@@ -175,6 +206,7 @@ export interface SessionSyncResult {
   readonly expertRejected?: { readonly reason: GeneratedExpertRejection; readonly at: number };
   readonly historyCursor?: string;
   readonly historyHasMore?: boolean;
+  readonly turns?: readonly TranscriptTurnInfo[];
 }
 
 export interface SessionPromptParams extends PromptInputParams {
@@ -488,7 +520,11 @@ export class HostSessionAdapter {
     const sessionId = sessionAddress(params.sessionId).sessionId;
     const workspaceId = await this.#authorizeSession(sessionId, 'read', params.workspaceId);
     const running = await this.#sessionRunning(sessionId, signal);
-    const result = await this.#controller.events(pageInput(params), signal);
+    const pageRequest = pageInput(params);
+    const result = await this.#controller.events({
+      ...pageRequest,
+      turnWindow: pageRequest.turnWindow ?? defaultTurnWindow(pageRequest.maxMessages ?? 50),
+    }, signal);
     return this.#projectTranscriptWindow({
       sessionId,
       workspaceId,
@@ -497,6 +533,73 @@ export class HostSessionAdapter {
       running,
       signal,
     });
+  }
+
+  /**
+   * Serves read-only `session.message.fetch`: one UTF-8-boundary-aligned byte slice
+   * of an append-origin user/assistant message's full text (same link rewriting
+   * rules as inline messages, capped at 8 MiB total).
+   */
+  async 'message.fetch'(
+    params: SessionMessageFetchInput,
+    { signal }: { readonly signal: AbortSignal },
+  ): Promise<MessageContentResult> {
+    const input = sessionMessageFetchInput(params);
+    const workspaceId = await this.#authorizeSession(input.sessionId, 'read', input.workspaceId);
+    // Host events() has no exact-seq lookup; exclusive beforeSeq=seq+1 with
+    // maxMessages=1 bounds the page to records ending at seq (seq itself included).
+    const page = await this.#controller.events({
+      address: sessionAddress(input.sessionId),
+      beforeSeq: input.seq + 1,
+      maxMessages: 1,
+    }, signal);
+    const event = page.records.find((item) => item.event.seq === input.seq)?.event;
+    if (!event || (event.type !== 'user/message' && event.type !== 'assistant/message') || !isAppendTranscriptEvent(event)) {
+      throw protocolError('not_found', 'Message not found in session transcript');
+    }
+    const data = isRecord(event.data) ? event.data : {};
+    if (event.type === 'user/message') {
+      const source = isRecord(data.source) ? data.source : undefined;
+      const kind = typeof source?.kind === 'string' ? source.kind : undefined;
+      if (kind !== undefined && kind !== 'user') {
+        throw protocolError('not_found', 'Message is not user-authored');
+      }
+    }
+    const payload = isRecord(data.message) ? data.message : data;
+    let fullText = messageText(payload.content);
+    if (this.#attachments && fullText.includes('](')) {
+      const candidates = extractAttachmentCandidates(page.records, {
+        sessionId: input.sessionId,
+        ...(this.#attachments.toolAllowlist ? { toolAllowlist: this.#attachments.toolAllowlist } : {}),
+      }).filter((candidate) => candidate.turn <= 0 || candidate.seq <= event.seq);
+      fullText = rewriteAttachmentLinks(fullText, candidates, this.#workspaceRoot(workspaceId));
+    }
+    const bytes = Buffer.from(fullText, 'utf8');
+    const total = bytes.length;
+    if (total > MAX_MESSAGE_FETCH_FULL_BYTES) {
+      throw protocolError('payload_too_large', 'Message text exceeds the 8 MiB fetch limit');
+    }
+    if (input.offsetBytes > total) {
+      throw protocolError('invalid_request', 'offsetBytes exceeds message text length');
+    }
+    if (input.offsetBytes > 0 && input.offsetBytes < total && isUtf8Continuation(bytes.at(input.offsetBytes))) {
+      // Keep Connector and Server validation aligned: callers may only resume
+      // from an offset returned by a previous UTF-8-aligned slice.
+      throw protocolError('invalid_request', 'offsetBytes must be a UTF-8 code point boundary');
+    }
+    let start = input.offsetBytes;
+    while (start < total && isUtf8Continuation(bytes.at(start))) start += 1;
+    let end = Math.min(total, start + input.limitBytes);
+    while (end > start && end < total && isUtf8Continuation(bytes.at(end))) end -= 1;
+    return {
+      sessionId: input.sessionId,
+      seq: input.seq,
+      offsetBytes: start,
+      nextOffsetBytes: end,
+      fullBytes: total,
+      done: end >= total,
+      text: bytes.subarray(start, end).toString('utf8'),
+    };
   }
 
   /**
@@ -527,7 +630,11 @@ export class HostSessionAdapter {
     running: boolean | undefined,
     signal: AbortSignal,
   ): Promise<SessionSyncResult> {
-    const result = await this.#controller.events({ address: sessionAddress(sessionId), maxMessages: limit }, signal);
+    const result = await this.#controller.events({
+      address: sessionAddress(sessionId),
+      maxMessages: limit,
+      turnWindow: defaultTurnWindow(limit),
+    }, signal);
     const projected = await this.#projectTranscriptWindow({
       sessionId,
       workspaceId,
@@ -548,6 +655,7 @@ export class HostSessionAdapter {
       ...(projected.expertRejected === undefined ? {} : { expertRejected: projected.expertRejected }),
       ...(projected.nextCursor === undefined ? {} : { historyCursor: projected.nextCursor }),
       historyHasMore: projected.hasMore,
+      ...(projected.turns && projected.turns.length > 0 ? { turns: projected.turns } : {}),
     };
   }
 
@@ -682,6 +790,7 @@ export class HostSessionAdapter {
         continue;
       }
       if (event.type === 'tool/result') {
+        if (!isAppendTranscriptEvent(event)) continue;
         const data = isRecord(event.data) ? event.data : {};
         const payload = isRecord(data.message) ? data.message : data;
         if (typeof payload.toolCallId === 'string' && payload.toolCallId) pendingContextCalls.delete(payload.toolCallId);
@@ -700,6 +809,7 @@ export class HostSessionAdapter {
         continue;
       }
       if (event.type === 'tool/result') {
+        if (!isAppendTranscriptEvent(event)) continue;
         const data = isRecord(event.data) ? event.data : {};
         const payload = isRecord(data.message) ? data.message : data;
         const callId = typeof payload.toolCallId === 'string' ? payload.toolCallId : '';
@@ -764,7 +874,8 @@ export class HostSessionAdapter {
     const messages: TranscriptMessage[] = [];
     const messageTurns = new WeakMap<TranscriptMessage, number>();
     const workspaceRoot = this.#workspaceRoot(workspaceId);
-    const calls = new Map<string, { readonly name: string; readonly summary: string; readonly turn: number; readonly startedAt: number }>();
+    const calls = new Map<string, { readonly name: string; readonly summary: string; readonly turn: number; readonly startedAt: number; readonly step?: number }>();
+    const turnFacts = new Map<number, MutableTurnFact>();
     let active = false;
     let turnEndSeq = 0;
     let truncated = false;
@@ -780,11 +891,54 @@ export class HostSessionAdapter {
         currentTurn = Number.isSafeInteger(declaredTurn) && declaredTurn > 0 ? declaredTurn : nextTurn;
         nextTurn = Math.max(nextTurn, currentTurn + 1);
         active = true;
+        if (!turnFacts.has(currentTurn)) {
+          turnFacts.set(currentTurn, {
+            turn: currentTurn,
+            startSeq: Number.isSafeInteger(seq) && seq >= 0 ? seq : undefined,
+            startTimeMs: Number.isFinite(event.time) ? event.time : undefined,
+            startTime: Number.isFinite(event.time) ? new Date(event.time).toISOString() : undefined,
+            endSeq: undefined,
+            endTime: undefined,
+            reason: undefined,
+            durationMs: undefined,
+            errorMessage: undefined,
+          });
+        }
         continue;
       }
       if (event.type === 'turn/end') {
         active = false;
         if (Number.isSafeInteger(seq) && seq > turnEndSeq) turnEndSeq = seq;
+        const data = isRecord(event.data) ? event.data : {};
+        const declaredTurn = positiveInt(data.turn);
+        const endedTurn = declaredTurn ?? (currentTurn > 0 ? currentTurn : undefined);
+        if (endedTurn !== undefined) {
+          const reason = isRecord(data.reason) ? data.reason : undefined;
+          const rawKind = typeof reason?.kind === 'string' ? reason.kind.trim() : '';
+          const kind = rawKind ? rawKind.slice(0, 64) : 'completed';
+          const fact = turnFacts.get(endedTurn) ?? {
+            turn: endedTurn,
+            startSeq: undefined,
+            startTimeMs: undefined,
+            startTime: undefined,
+            endSeq: undefined,
+            endTime: undefined,
+            reason: undefined,
+            durationMs: undefined,
+            errorMessage: undefined,
+          };
+          if (Number.isSafeInteger(seq) && seq >= 0) fact.endSeq = seq;
+          if (Number.isFinite(event.time)) fact.endTime = new Date(event.time).toISOString();
+          fact.reason = kind;
+          if (fact.startTimeMs !== undefined && Number.isFinite(event.time)) {
+            fact.durationMs = Math.min(MAX_TURN_DURATION_MS, Math.max(1_000, event.time - fact.startTimeMs));
+          }
+          if (kind === 'error' && isRecord(reason?.error) && typeof reason.error.message === 'string') {
+            const summary = singleLine(reason.error.message, workspaceRoot);
+            if (summary) fact.errorMessage = summary;
+          }
+          turnFacts.set(endedTurn, fact);
+        }
         continue;
       }
       // Tool calls collapse into one-line steps: the phone shows what ran and
@@ -793,15 +947,19 @@ export class HostSessionAdapter {
         const data = isRecord(event.data) ? event.data : {};
         const callId = typeof data.callId === 'string' ? data.callId : '';
         if (!callId) continue;
+        const callTurn = positiveInt(data.turn) ?? currentTurn;
+        const callStep = positiveInt(data.step);
         calls.set(callId, {
           name: typeof data.name === 'string' && data.name ? data.name : 'tool',
           summary: summarizeToolArguments(data.arguments, workspaceRoot),
-          turn: currentTurn,
+          turn: callTurn,
           startedAt: event.time,
+          ...(callStep !== undefined ? { step: callStep } : {}),
         });
         continue;
       }
       if (event.type === 'tool/result') {
+        if (!isAppendTranscriptEvent(event)) continue;
         const data = isRecord(event.data) ? event.data : {};
         const payload = isRecord(data.message) ? data.message : data;
         const callId = typeof payload.toolCallId === 'string' ? payload.toolCallId : '';
@@ -821,6 +979,7 @@ export class HostSessionAdapter {
           status: payload.isError === true ? 'error' : 'ok',
           ...(Number.isFinite(elapsed) && elapsed > 0 ? { durationMs: Math.min(elapsed, MAX_TOOL_DURATION_MS) } : {}),
           ...(call.turn > 0 ? { turn: call.turn } : {}),
+          ...(call.step !== undefined ? { step: call.step } : {}),
           occurredAt: new Date(event.time).toISOString(),
         };
         messages.push(message);
@@ -828,8 +987,11 @@ export class HostSessionAdapter {
         continue;
       }
       // Reasoning blocks stay on the desktop: only user-authored text and the
-      // assistant's visible reply belong in the mobile transcript.
+      // assistant's visible reply belong in the mobile transcript. Replacement
+      // surface copies (compaction/rewrites) are model-only and must not appear
+      // as extra chat bubbles on the phone.
       if (event.type !== 'user/message' && event.type !== 'assistant/message') continue;
+      if (!isAppendTranscriptEvent(event)) continue;
       const data = isRecord(event.data) ? event.data : {};
       if (event.type === 'user/message') {
         // DSH also records injected runtime/time/skill context as user/message.
@@ -852,28 +1014,37 @@ export class HostSessionAdapter {
       const expert = event.type === 'user/message' && this.#expertDisplay
         ? await this.#expertDisplay.project(text).catch(() => undefined)
         : undefined;
+      // Oversized replies are previewed inline (still well under page budgets)
+      // with partialText metadata so the App fetches the complete text via
+      // session.message.fetch and replaces `text` wholesale by seq.
+      const fullBytes = Buffer.byteLength(text, 'utf8');
+      const partial = fullBytes > MAX_INLINE_MESSAGE_BYTES;
+      const displayText = partial ? utf8Prefix(text, PREVIEW_MESSAGE_BYTES) : text;
+      const assistantTurn = event.type === 'assistant/message' ? (positiveInt(data.turn) ?? currentTurn) : currentTurn;
+      const step = event.type === 'assistant/message' ? positiveInt(data.step) : undefined;
       const message: TranscriptMessage = {
         // Keep the historical display fallback; only a real Host id gains the marker.
         id: persistentId ?? `message-${seq}`,
         ...(persistentId === undefined ? {} : { idPersistent: true }),
         seq,
         role: event.type === 'user/message' ? 'user' : 'assistant',
-        text,
+        text: displayText,
         ...(messageAttachments.length > 0 ? { attachments: messageAttachments } : {}),
         ...(expert === undefined ? {} : { expert }),
-        // A user message is recorded before its own turn/start, so the current
-        // ordinal still belongs to the previous turn; only steps and replies
-        // carry a turn number.
-        ...(event.type === 'assistant/message' && currentTurn > 0 ? { turn: currentTurn } : {}),
+        // A user message is recorded before its own turn/start; explicit
+        // event.data.turn is authoritative for assistant messages across pages.
+        ...(event.type === 'assistant/message' && assistantTurn > 0 ? { turn: assistantTurn } : {}),
+        ...(step !== undefined ? { step } : {}),
+        ...(partial ? { partialText: true, fullTextBytes: fullBytes } : {}),
         occurredAt: new Date(event.time).toISOString(),
       };
       messages.push(message);
-      messageTurns.set(message, currentTurn);
+      messageTurns.set(message, assistantTurn);
     }
 
     // Keep the newest conversation and let older content load through the
-    // normal cursor path. The previous implementation filled the budget from
-    // the oldest record and then dropped the newest replies.
+    // normal cursor path. Whole older messages moved past the window edge are
+    // normal cursor paging (hasMore/nextCursor), never text truncation.
     let total = messages.reduce((sum, message) => sum + message.text.length, 0);
     let firstVisible = 0;
     while (firstVisible < messages.length - 1 && total > MAX_TRANSCRIPT_CHARS) {
@@ -881,16 +1052,6 @@ export class HostSessionAdapter {
       firstVisible += 1;
     }
     let visible = messages.slice(firstVisible);
-    const only = visible[0];
-    if (visible.length === 1 && only !== undefined && only.text.length > MAX_TRANSCRIPT_CHARS) {
-      const shortened: TranscriptMessage = {
-        ...only,
-        text: truncate(only.text, MAX_TRANSCRIPT_CHARS),
-      };
-      visible = [shortened];
-      messageTurns.set(shortened, messageTurns.get(only) ?? 0);
-      truncated = true;
-    }
     if (this.#attachments) {
       await this.#attachDeclarations(sessionId, workspaceId, records, visible, messageTurns, signal);
     }
@@ -910,6 +1071,7 @@ export class HostSessionAdapter {
       ...(turnEndSeq > 0 ? { turnEndSeq } : {}),
       ...(truncated ? { truncated: true } : {}),
       ...(expertRejected === null ? {} : { expertRejected }),
+      ...(turnFacts.size > 0 ? { turns: [...turnFacts.values()].sort((a, b) => a.turn - b.turn).map(toTurnInfo) } : {}),
     };
   }
 
@@ -1901,9 +2063,12 @@ function throwSessionAgentError(error: { readonly code: string; readonly message
 const MAX_TRANSCRIPT_CHARS = 45_000;
 const MAX_ATTACHMENTS_PER_TRANSCRIPT = 12;
 const DEFAULT_MAX_ATTACHMENT_BYTES = 20 << 20;
-const MAX_MESSAGE_CHARS = 4_000;
 const MAX_TOOL_SUMMARY_CHARS = 120;
 const MAX_TOOL_DURATION_MS = 24 * 60 * 60 * 1_000;
+const MAX_TURN_DURATION_MS = 7 * 24 * 60 * 60 * 1_000;
+const MAX_INLINE_MESSAGE_BYTES = 32 * 1024;
+const PREVIEW_MESSAGE_BYTES = 12 * 1024;
+const MAX_MESSAGE_FETCH_FULL_BYTES = 8 * 1024 * 1024;
 
 // Reserve one of the four bounded Host event reads for a snapshot fallback, so
 // session.sync never exceeds four controller.events() calls in any outcome.
@@ -1965,10 +2130,11 @@ function syncDeltaResult(
     ...(projected.turnEndSeq === undefined ? {} : { turnEndSeq: projected.turnEndSeq }),
     ...(projected.truncated === undefined ? {} : { truncated: projected.truncated }),
     ...(projected.expertRejected === undefined ? {} : { expertRejected: projected.expertRejected }),
+    ...(projected.turns && projected.turns.length > 0 ? { turns: projected.turns } : {}),
   };
 }
 
-function truncate(value: string, limit = MAX_MESSAGE_CHARS): string {
+function truncate(value: string, limit: number): string {
   if (limit <= 0) return '';
   return value.length <= limit ? value : `${value.slice(0, Math.max(0, limit - 1))}…`;
 }
@@ -2045,6 +2211,62 @@ function externalEventPayload(event: SessionWireEvent): unknown {
   return changed ? { ...event.data, content } : event.data;
 }
 
+/**
+ * Append-origin human transcript events have `surfaceOp: 'append'`. Logs
+ * written before surface markers omit the field and remain readable.
+ * Replacement copies (`{ op: 'replace' }`) are model-only compaction/rewrite
+ * nodes and never belong in the phone's human transcript.
+ */
+function defaultTurnWindow(maxMessages: number): TurnWindow {
+  return { minMessages: Math.max(1, Math.min(20, maxMessages)), minTurns: 1 };
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+interface MutableTurnFact {
+  turn: number;
+  startSeq: number | undefined;
+  startTimeMs: number | undefined;
+  startTime: string | undefined;
+  endSeq: number | undefined;
+  endTime: string | undefined;
+  reason: string | undefined;
+  durationMs: number | undefined;
+  errorMessage: string | undefined;
+}
+
+function toTurnInfo(fact: MutableTurnFact): TranscriptTurnInfo {
+  return {
+    turn: fact.turn,
+    ...(fact.startSeq !== undefined ? { startSeq: fact.startSeq } : {}),
+    ...(fact.startTime !== undefined ? { startTime: fact.startTime } : {}),
+    ...(fact.endSeq !== undefined ? { endSeq: fact.endSeq } : {}),
+    ...(fact.endTime !== undefined ? { endTime: fact.endTime } : {}),
+    ...(fact.reason !== undefined ? { reason: fact.reason } : {}),
+    ...(fact.durationMs !== undefined ? { durationMs: fact.durationMs } : {}),
+    ...(fact.errorMessage !== undefined ? { errorMessage: fact.errorMessage } : {}),
+  };
+}
+
+function isUtf8Continuation(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80;
+}
+
+/** Exact string prefix with UTF-8 size <= maxBytes; never splits a code point. */
+function utf8Prefix(value: string, maxBytes: number): string {
+  const bytes = Buffer.from(value, 'utf8');
+  if (bytes.length <= maxBytes) return value;
+  let end = maxBytes;
+  while (end > 0 && isUtf8Continuation(bytes.at(end))) end -= 1;
+  return bytes.subarray(0, end).toString('utf8');
+}
+
+function isAppendTranscriptEvent(event: SessionWireEvent): boolean {
+  return event.surfaceOp === undefined || event.surfaceOp === 'append';
+}
+
 function messageText(content: unknown): string {
   if (!Array.isArray(content)) return '';
   const parts: string[] = [];
@@ -2054,7 +2276,10 @@ function messageText(content: unknown): string {
       parts.push(block.text);
     }
   }
-  return truncate(parts.join('\n'));
+  // Never silently cut individual replies (previously 4,000 chars). Pages are
+  // bounded by the UTF-8 byte budget in fitTranscriptBudget, which flags any
+  // genuine single-message text cut explicitly via `truncated`.
+  return parts.join('\n');
 }
 
 /** Reject attachment parts when no admitter is configured, keeping text prompts working. */
