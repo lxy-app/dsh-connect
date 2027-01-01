@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type ComponentType } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { MobileMessageFeedback, MobileMessageFeedbackRating } from '../types/mobile';
 
 export type ReplyActionIconName = 'copy' | 'check' | 'thumbUp' | 'thumbDown' | 'read' | 'play' | 'stop';
 export type ReplyActionIcon = ComponentType<{ name: ReplyActionIconName; color: string; size?: number }>;
-export type ReplyVoiceAction = 'start' | 'cancel' | 'pause' | 'resume' | 'stop';
 
 const REPLY_ACTION_ICON_SIZE = 16;
 
@@ -25,28 +24,10 @@ type Props = {
   feedbackDisabled: boolean;
   feedbackBusy: boolean;
   onFeedback: (rating: MobileMessageFeedbackRating) => void;
-  voiceAction: ReplyVoiceAction;
-  voiceDisabled: boolean;
-  onVoice: () => Promise<void>;
+  voiceButton: React.ReactNode;
   colors: Colors;
   Icon: ReplyActionIcon;
   notify: (title: string, message: string) => void;
-};
-
-const VOICE_LABELS: Record<ReplyVoiceAction, string> = {
-  start: '朗读回复',
-  cancel: '取消朗读准备',
-  pause: '暂停朗读',
-  resume: '继续朗读',
-  stop: '停止朗读',
-};
-
-const VOICE_HINTS: Record<ReplyVoiceAction, string> = {
-  start: '朗读当前回复',
-  cancel: '正在准备，点击取消',
-  pause: '正在朗读，点击暂停',
-  resume: '已暂停，点击继续',
-  stop: '当前语音不支持暂停，点击停止',
 };
 
 /** Four equal icon controls in normal document flow; no floating action or visible voice label. */
@@ -59,9 +40,7 @@ export function ReplyActionBar({
   feedbackDisabled,
   feedbackBusy,
   onFeedback,
-  voiceAction,
-  voiceDisabled,
-  onVoice,
+  voiceButton,
   colors,
   Icon,
   notify,
@@ -87,12 +66,6 @@ export function ReplyActionBar({
     } finally {
       setCopying(false);
     }
-  };
-
-  const runVoice = (): void => {
-    void onVoice().catch((error: unknown) => {
-      notify('语音播报失败', error instanceof Error ? error.message : '请稍后重试。');
-    });
   };
 
   return (
@@ -131,27 +104,7 @@ export function ReplyActionBar({
           </Action>
         </>
       ) : null}
-      <Action
-        label={VOICE_LABELS[voiceAction]}
-        hint={VOICE_HINTS[voiceAction]}
-        disabled={voiceDisabled}
-        busy={voiceAction === 'cancel'}
-        selected={voiceAction !== 'start'}
-        colors={colors}
-        onPress={runVoice}
-      >
-        {voiceAction === 'cancel' ? (
-          <ActivityIndicator color={colors.accent} size={16} />
-        ) : voiceAction === 'pause' ? (
-          <VoiceWave color={colors.accent} />
-        ) : voiceAction === 'resume' ? (
-          <Icon name="play" color={colors.accent} size={17} />
-        ) : voiceAction === 'stop' ? (
-          <Icon name="stop" color={colors.accent} size={16} />
-        ) : (
-          <Icon name="read" color={colors.textSecondary} size={REPLY_ACTION_ICON_SIZE} />
-        )}
-      </Action>
+      {voiceButton}
       <Text style={[styles.elapsed, { color: colors.textSecondary }]}>{elapsed}</Text>
     </View>
   );
@@ -196,23 +149,10 @@ function Action({
   );
 }
 
-/** WorkBuddy-style four-bar waveform; it is an icon, not a widened text button. */
-export function VoiceWave({ color }: { color: string }) {
-  return (
-    <View style={styles.wave} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      {[7, 14, 10, 17].map((height, index) => (
-        <View key={`${height}-${index}`} style={[styles.waveBar, { height, backgroundColor: color }]} />
-      ))}
-    </View>
-  );
-}
-
 // 36pt visuals + 4pt hitSlop + 8pt gaps create non-overlapping 44pt touch targets.
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, marginTop: 4 },
   action: { width: 36, height: 36, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.45 },
   elapsed: { marginLeft: 'auto', paddingLeft: 8, fontSize: 12, lineHeight: 18, fontVariant: ['tabular-nums'] },
-  wave: { height: 18, flexDirection: 'row', alignItems: 'center', gap: 2 },
-  waveBar: { width: 2, borderRadius: 1 },
 });

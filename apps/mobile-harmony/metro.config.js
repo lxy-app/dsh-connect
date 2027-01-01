@@ -47,6 +47,10 @@ if (resolveRequest && resolveRequest.harmonyRuntime && !resolveRequest.harmonyRu
 
 // tsconfig paths 提供共享 TSX 类型声明；精确运行时入口仍由鸿蒙锁定实现承担。
 const runtimeModules = new Map([
+  // Shared PNGs need the same asset registry as images inside the shell.
+  [merged.transformer.assetRegistryPath, isHarmony
+    ? require.resolve('@react-native-oh/react-native-harmony/Libraries/Image/AssetRegistry')
+    : require.resolve(merged.transformer.assetRegistryPath)],
   ['react', path.resolve(projectRoot, 'node_modules/react-harmony/index.js')],
   ['react/jsx-runtime', path.resolve(projectRoot, 'node_modules/react-harmony/jsx-runtime.js')],
   ['react/jsx-dev-runtime', path.resolve(projectRoot, 'node_modules/react-harmony/jsx-dev-runtime.js')],

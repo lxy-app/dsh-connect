@@ -31,6 +31,7 @@ export class DshPcmPlayer {
   private pendingBytes = 0;
   private audioBytes = 0;
   private pulling = false;
+  private paused = false;
   private inputFinished = false;
   private stopped = false;
   private failed = false;
@@ -88,6 +89,25 @@ export class DshPcmPlayer {
     }
   }
 
+  async pause(): Promise<void> {
+    if (this.nativeEpoch === null || this.paused || this.stopped || this.failed) return;
+    this.paused = true;
+    try {
+      await HarmonyPcmOutputNative.pause();
+    } catch (cause) {
+      this.paused = false;
+      void this.pull();
+      throw cause;
+    }
+  }
+
+  async resume(): Promise<void> {
+    if (this.nativeEpoch === null || !this.paused || this.stopped || this.failed) return;
+    await HarmonyPcmOutputNative.resume();
+    this.paused = false;
+    void this.pull();
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
@@ -101,10 +121,10 @@ export class DshPcmPlayer {
   }
 
   private async pull(): Promise<void> {
-    if (this.pulling || this.stopped || this.failed || this.inputFinished) return;
+    if (this.pulling || this.paused || this.stopped || this.failed || this.inputFinished) return;
     this.pulling = true;
     try {
-      while (!this.stopped && !this.failed && !this.inputFinished && this.pendingBytes < MAX_PENDING_BYTES) {
+      while (!this.paused && !this.stopped && !this.failed && !this.inputFinished && this.pendingBytes < MAX_PENDING_BYTES) {
         const playbackId = this.playbackId;
         if (!playbackId) throw new Error('DSH 播放会话尚未建立。');
         const result = await this.transport.next(playbackId, this.requestId(), this.controller.signal);

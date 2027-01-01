@@ -18,6 +18,8 @@ class FakePlaylist {
   readonly statusListeners = new Set<StatusListener>();
   readonly trackListeners = new Set<TrackListener>();
   currentIndex = 0;
+  currentTime = 0;
+  readonly commands: string[] = [];
   destroyed = false;
   nextCalls = 0;
 
@@ -34,7 +36,9 @@ class FakePlaylist {
   }
   setActiveForLockScreen(): void {}
   clearLockScreenControls(): void {}
-  play(): void {}
+  play(): void { this.commands.push('play'); }
+  pause(): void { this.commands.push('pause'); }
+  clear(): void { this.commands.push('clear'); this.sources.length = 0; }
   next(): void {
     assert.ok(this.currentIndex + 1 < this.sources.length);
     const previousIndex = this.currentIndex;
@@ -42,7 +46,7 @@ class FakePlaylist {
     this.nextCalls += 1;
     for (const listener of this.trackListeners) listener({ previousIndex, currentIndex: this.currentIndex });
   }
-  destroy(): void { this.destroyed = true; }
+  destroy(): void { this.commands.push('destroy'); this.destroyed = true; }
   finishCurrent(): void {
     for (const listener of this.statusListeners) listener({ currentIndex: this.currentIndex, didJustFinish: true });
   }
@@ -110,7 +114,7 @@ function createPlayerHarness(gateSecondWrite = true) {
     Error,
   });
 
-  type Player = { start(): Promise<void>; stop(): Promise<void> };
+  type Player = { start(): Promise<void>; pause(): void; resume(): void; stop(): Promise<void> };
   type Transport = {
     start(signal: AbortSignal): Promise<{ playbackId: string; sampleRate: number; segmentCount: number; dispatchBelowMs: number; voice: string }>;
     next(playbackId: string, requestId: string, signal: AbortSignal): Promise<{ frames: string[]; done: boolean; segmentIndex: number }>;
@@ -186,6 +190,84 @@ test('DSH player waits for the final tail write before advancing or finishing', 
   assert.equal(playlist.destroyed, true);
   assert.equal(stopped, 'playback-1');
   assert.deepEqual(errors, []);
+});
+
+test('DSH pause keeps the native position and playback ID, suspends pulls and stops audio before disposal', async () => {
+  const harness = createPlayerHarness(false);
+  const frame = Buffer.alloc(9_600).toString('base64');
+  let starts = 0;
+  let pulls = 0;
+  let stops = 0;
+  let releasePull!: () => void;
+  const gate = new Promise<void>((resolve) => { releasePull = resolve; });
+  const player = new harness.PlayerClass({
+    start: async () => {
+      starts++;
+      return { playbackId: 'original', sampleRate: 24_000, segmentCount: 1, dispatchBelowMs: 0, voice: 'stella' };
+    },
+    next: async (id) => {
+      assert.equal(id, 'original');
+      if (++pulls === 4) await gate;
+      return { frames: [frame, frame], done: false, segmentIndex: 0 };
+    },
+    stop: async () => { stops++; },
+  }, () => `request-${pulls}`, {
+    onPlaying() {}, onFinished: () => assert.fail('Unexpected end of playback'), onError: assert.fail,
+  });
+  await player.start();
+  await waitFor(() => pulls === 4);
+  const playlist = harness.playlists[0]!;
+  playlist.currentTime = 0.42;
+  player.pause();
+  assert.deepEqual(playlist.commands, ['play', 'pause']);
+  releasePull();
+  await tick();
+  assert.equal(pulls, 4, 'finish an in-flight batch but do not fetch more');
+  assert.equal(stops, 0);
+  player.resume();
+  await waitFor(() => pulls > 4);
+  assert.equal(starts, 1);
+  assert.equal(harness.playlists.length, 1);
+  assert.equal(playlist.currentTime, 0.42);
+  assert.equal(playlist.nextCalls, 0);
+  assert.deepEqual(playlist.commands, ['play', 'pause', 'play']);
+  const stopping = player.stop();
+  assert.deepEqual(playlist.commands.slice(-3), ['pause', 'clear', 'destroy']);
+  await stopping;
+  assert.equal(stops, 1);
+  player.resume();
+  assert.equal(playlist.commands.at(-1), 'destroy');
+});
+
+test('a late final WAV cannot restart paused speech or skip a track already selected by iOS', async () => {
+  const harness = createPlayerHarness();
+  let pulls = 0;
+  let finished = 0;
+  const frame = Buffer.alloc(9_600).toString('base64');
+  const player = new harness.PlayerClass({
+    start: async () => ({ playbackId: 'tail', sampleRate: 24_000, segmentCount: 1, dispatchBelowMs: 0, voice: 'stella' }),
+    next: async () => ({ frames: [frame, frame], done: ++pulls === 3, segmentIndex: 0 }),
+    stop: async () => undefined,
+  }, () => `request-${pulls}`, {
+    onPlaying() {}, onFinished: () => { finished++; }, onError: assert.fail,
+  });
+  await player.start();
+  await harness.tailWriting;
+  const playlist = harness.playlists[0]!;
+  playlist.finishCurrent();
+  player.pause();
+  harness.releaseTail();
+  await tick();
+  assert.equal(playlist.sources.length, 2);
+  assert.deepEqual(playlist.commands, ['play', 'pause']);
+  assert.equal(finished, 0);
+  playlist.currentIndex = 1;
+  player.resume();
+  assert.equal(playlist.nextCalls, 0);
+  assert.deepEqual(playlist.commands, ['play', 'pause', 'play']);
+  playlist.finishCurrent();
+  await tick();
+  assert.equal(finished, 1);
 });
 
 test('DSH player pauses at the Host look-ahead and resumes after track changes without overlapping pulls', async () => {

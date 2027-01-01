@@ -9,8 +9,7 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { markdownToPlainText } from '@/lib/markdown';
 import { copyReplyText } from '@/lib/clipboard';
-import { voiceControlAction } from '@/lib/voice-playback';
-import { useVoice } from '@/providers/voice-provider';
+import { ReadAloudButton } from '@/components/read-aloud-button';
 import { CollapsibleMessageBody } from '@shared/components/collapsible-message-body';
 import { ReplyActionBar } from '@shared/components/reply-action-bar';
 import {
@@ -61,22 +60,6 @@ export function TurnCard({
   const finalText = group.final?.text ?? '';
   const preview = useMemo(() => markdownToPlainText(finalText), [finalText]);
   const playbackKey = `${playbackScope}:turn-${group.key}`;
-  const { hydrated, settings, playback, speak, pauseSpeaking, resumeSpeaking, stopSpeaking } = useVoice();
-  const voiceAction = voiceControlAction(playback, playbackKey);
-  const runVoice = async (): Promise<void> => {
-    if (voiceAction === 'cancel' || voiceAction === 'stop') {
-      await stopSpeaking();
-    } else if (voiceAction === 'pause') {
-      await pauseSpeaking();
-    } else if (voiceAction === 'resume') {
-      await resumeSpeaking();
-    } else {
-      const target = settings.ttsProvider === 'dsh' && group.final?.idPersistent === true
-        ? { ...speechTarget, messageId: group.final.id }
-        : undefined;
-      await speak(preview, { key: playbackKey, ...(target ? { target } : {}) });
-    }
-  };
 
   const imageAttachments = useMemo(
     () => group.attachments.filter((attachment) => attachment.kind === 'image'),
@@ -194,9 +177,16 @@ export function TurnCard({
               onFeedback={(rating) => {
                 if (group.final?.idPersistent === true) onFeedback(group.final.id, rating);
               }}
-              voiceAction={voiceAction}
-              voiceDisabled={!hydrated || readAloudDisabled || (settings.ttsProvider === 'dsh' && (running || group.final?.idPersistent !== true))}
-              onVoice={runVoice}
+              voiceButton={
+                <ReadAloudButton
+                  text={preview}
+                  playbackKey={playbackKey}
+                  disabled={readAloudDisabled}
+                  target={!running && group.final.idPersistent === true
+                    ? { ...speechTarget, messageId: group.final.id }
+                    : undefined}
+                />
+              }
               colors={theme}
               Icon={ChatIcon}
               notify={Alert.alert}

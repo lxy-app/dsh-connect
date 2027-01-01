@@ -25,6 +25,7 @@ import { ModelSheet } from '@/features/session/model-sheet';
 import { MoreOptionsSheet } from '@/features/session/more-options-sheet';
 import { useNewSessionModel } from '@/features/session/use-new-session-model';
 import { useVoiceTranscription } from '@/features/session/use-voice-transcription';
+import { ModelIcon } from '@shared/components/model-icon';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { pickAttachments, type AttachmentSource } from '@/lib/attachment-picker';
@@ -234,6 +235,7 @@ export function NewSessionScreen() {
     load: expertTarget ? loadGeneratedExperts : null,
     describeError: describeMobileApiError,
   });
+  const currentModelName = modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : undefined;
   const openModelSheet = useCallback(() => {
     Keyboard.dismiss();
     setModelSheetOpen(true);
@@ -799,9 +801,9 @@ export function NewSessionScreen() {
                   >
                     <ChatIcon name={voice.voiceMode ? 'keyboard' : 'voice'} color={theme.text} size={20} />
                   </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel={`切换模型，当前 ${modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '跟随桌面默认'}`} onPress={openModelSheet} style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}>
-                    <Text style={[styles.modelPickerMark, { color: theme.text }]}>◈</Text>
-                    <Text numberOfLines={1} style={[styles.modelPickerText, { color: theme.text }]}>{modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '选择模型'}</Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel={`切换模型，当前 ${currentModelName ?? '跟随桌面默认'}`} onPress={openModelSheet} style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}>
+                    <ModelIcon selection={modelCatalog?.effective} name={currentModelName} color={theme.text} />
+                    <Text numberOfLines={1} style={[styles.modelPickerText, { color: theme.text }]}>{currentModelName ?? '选择模型'}</Text>
                     <Text style={[styles.modelPickerChevron, { color: theme.textSecondary }]}>⌄</Text>
                   </Pressable>
                   <View style={styles.composerActionSpacer} />
@@ -812,7 +814,7 @@ export function NewSessionScreen() {
               ) : (
                 <Pressable accessibilityRole="button" accessibilityLabel="选择会话模型" disabled={voice.voiceMode} onPress={openModelSheet} style={[styles.promptMeta, { borderTopColor: theme.border }]}>
                   <Text style={[styles.promptMetaText, { color: theme.textSecondary }]}>
-                    {voice.voiceMode ? '语音转写后仍可编辑 · 创建前请确认内容' : `创建后立即发送 · ${modelCatalog ? `模型：${modelLabel(modelCatalog, modelCatalog.effective)}` : '模型跟随桌面默认'} ›`}
+                    {voice.voiceMode ? '语音转写后仍可编辑 · 创建前请确认内容' : `创建后立即发送 · ${modelCatalog ? `模型：${currentModelName}` : '模型跟随桌面默认'} ›`}
                   </Text>
                 </Pressable>
               )}
@@ -934,7 +936,6 @@ const styles = StyleSheet.create({
   focusedIconButton: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   focusedPlus: { fontSize: 28, lineHeight: 30, fontWeight: '400' },
   modelPicker: { flexShrink: 1, minWidth: 0, height: 38, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 },
-  modelPickerMark: { fontSize: 21, lineHeight: 24 },
   modelPickerText: { flexShrink: 1, fontSize: Typography.control, lineHeight: 21, fontWeight: '500' },
   modelPickerChevron: { fontSize: 18, lineHeight: 20, marginTop: -5 },
   composerActionSpacer: { flex: 1, minWidth: 2 },

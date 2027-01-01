@@ -28,7 +28,6 @@ import { SessionQueueOverlay } from '@shared/components/session-queue-overlay';
 import { useSessionQueue } from '@shared/hooks/use-session-queue';
 import type { QueueAction } from '@shared/lib/session-queue';
 import { SessionInteractionLayer } from '@shared/components/session-interaction-layer';
-import { ReplyPlaybackBar } from '@shared/components/reply-playback-bar';
 import { StopExecutionButton } from '@shared/components/stop-execution-button';
 import { useMessageFeedback } from '@shared/hooks/use-message-feedback';
 import type { MessageFeedbackClient, MessageFeedbackDraft } from '@shared/lib/message-feedback';
@@ -53,6 +52,7 @@ import {
   generatedExpertSelectionKey,
   isDefiniteGeneratedExpertError,
 } from '@shared/lib/generated-expert';
+import { ModelIcon } from '@shared/components/model-icon';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { useKeyboardInset } from '@/hooks/use-keyboard-inset';
@@ -139,7 +139,7 @@ function ChatScreenContent() {
   // Attachment images need a live bearer token in their request headers, so the
   // screen resolves one connection snapshot and refreshes it with the session.
   const [attachmentAuth, setAttachmentAuth] = useState<AttachmentAuth | null>(null);
-  const { settings: voiceSettings, hydrated: voiceHydrated, speak, playback, pauseSpeaking, resumeSpeaking, stopSpeaking, restorePlaybackAudioMode } = useVoice();
+  const { settings: voiceSettings, hydrated: voiceHydrated, speak, pauseSpeaking, stopSpeaking, restorePlaybackAudioMode } = useVoice();
   const { interactions, pendingCount, feedback, busyId, decide } = useInteractions();
   const params = useLocalSearchParams<{
     sessionId: string;
@@ -271,7 +271,6 @@ function ChatScreenContent() {
   const cacheReady = cacheScope === null || cacheReadScope === cacheScope;
   const streamText = assistantStream.text;
   const scrollRef = useRef<ComponentRef<typeof ScrollView> | null>(null);
-  const turnOffsets = useRef(new Map<string, number>());
   const stickToBottom = useRef(true);
 
   useEffect(() => {
@@ -537,6 +536,7 @@ function ChatScreenContent() {
       mountedRef.current = false;
     };
   }, []);
+  const currentModelName = modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : undefined;
   const openModelSheet = useCallback(() => {
     Keyboard.dismiss();
     setModelSheetOpen(true);
@@ -1424,18 +1424,7 @@ function ChatScreenContent() {
   const changeTab = (next: HomeTab) => {
     if (next !== 'sessions') router.navigate({ pathname: '/', params: { tab: next } });
   };
-  const sessionPlayback = playback?.key?.startsWith(`${playbackScope}:turn-`) ? playback : null;
   const activeFeedbackDraft = feedbackDraftScope === playbackScope ? feedbackDraft : null;
-  const locatePlayingReply = (): void => {
-    const key = sessionPlayback?.key;
-    const offset = key ? turnOffsets.current.get(key) : undefined;
-    if (offset === undefined) {
-      Alert.alert('暂时无法定位', '正在朗读的回复尚未出现在当前消息列表中。');
-      return;
-    }
-    stickToBottom.current = false;
-    scrollRef.current?.scrollTo({ y: Math.max(0, offset - 8), animated: true });
-  };
   const voiceActive = voiceMode && (voicePreparing || voiceListening || voiceStopping);
   const queueInset = !voiceActive && queue.items.length > 0 ? queueHeight : 0;
   const showSend =
@@ -1545,10 +1534,7 @@ function ChatScreenContent() {
               ? formatTime(new Date(group.startedAt).toISOString())
               : '';
             return (
-              <View
-                key={group.key}
-                onLayout={(event) => turnOffsets.current.set(`${playbackScope}:turn-${group.key}`, event.nativeEvent.layout.y)}
-              >
+              <View key={group.key}>
                 {timeLabel ? (
                   <Text style={[styles.timeDivider, { color: theme.statusNeutral }]}>{timeLabel}</Text>
                 ) : null}
@@ -1650,19 +1636,6 @@ function ChatScreenContent() {
         keyboardBehavior={Platform.OS === 'ios' ? undefined : 'height'}
         onDecision={decide}
       />
-
-      {sessionPlayback ? (
-        <ReplyPlaybackBar
-          status={sessionPlayback.status}
-          canPause={sessionPlayback.canPause}
-          colors={theme}
-          onPause={pauseSpeaking}
-          onResume={resumeSpeaking}
-          onStop={stopSpeaking}
-          onLocate={locatePlayingReply}
-          notify={Alert.alert}
-        />
-      ) : null}
 
       <View style={[styles.composerDock, { backgroundColor: canPrompt ? theme.background : theme.surface }]}>
         {canPrompt ? (
@@ -1848,13 +1821,13 @@ function ChatScreenContent() {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`切换模型，当前 ${modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '跟随桌面默认'}`}
+                  accessibilityLabel={`切换模型，当前 ${currentModelName ?? '跟随桌面默认'}`}
                   onPress={openModelSheet}
                   style={({ pressed }) => [styles.modelPicker, pressed && styles.pressed]}
                 >
-                  <Text style={[styles.modelPickerMark, { color: theme.text }]}>◈</Text>
+                  <ModelIcon selection={modelCatalog?.effective} name={currentModelName} color={theme.text} />
                   <Text numberOfLines={1} style={[styles.modelPickerText, { color: theme.text }]}>
-                    {modelCatalog ? modelLabel(modelCatalog, modelCatalog.effective) : '选择模型'}
+                    {currentModelName ?? '选择模型'}
                   </Text>
                   <Text style={[styles.modelPickerChevron, { color: theme.textSecondary }]}>⌄</Text>
                 </Pressable>
@@ -1911,7 +1884,7 @@ function ChatScreenContent() {
                 style={({ pressed }) => [styles.readOnlyModelAction, { backgroundColor: theme.surfaceMuted }, pressed && styles.pressed]}
               >
                 <Text style={[styles.readOnlyModelActionText, { color: theme.accent }]}>
-                  {modelCatalog ? `会话模型 · ${modelLabel(modelCatalog, modelCatalog.effective)}` : '查看会话模型'}
+                  {modelCatalog ? `会话模型 · ${currentModelName}` : '查看会话模型'}
                 </Text>
               </Pressable>
             </View>
@@ -2093,7 +2066,7 @@ function MessageRow({
         ) : null}
         {!user ? (
           <View style={styles.messageFooter}>
-            <ReadAloudButton text={preview} playbackKey={`${playbackScope}:message-${message.seq}`} style={styles.messageTts} />
+            <ReadAloudButton text={preview} playbackKey={`${playbackScope}:message-${message.seq}`} />
           </View>
         ) : null}
       </View>
@@ -2258,14 +2231,6 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-end',
     opacity: 0.75,
   },
-  messageTts: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-    paddingVertical: 4,
-    marginLeft: -4,
-    borderRadius: 8,
-  },
   waitingHead: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2410,10 +2375,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 4,
-  },
-  modelPickerMark: {
-    fontSize: 21,
-    lineHeight: 24,
   },
   modelPickerText: {
     flexShrink: 1,

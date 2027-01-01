@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ModelIcon } from '@shared/components/model-icon';
 import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import {
@@ -164,19 +165,17 @@ export function ModelSheet({
                             accessibilityState={{ disabled: !candidate || !canAttempt(candidate), selected, busy: routeBusy }}
                             disabled={!candidate || !canAttempt(candidate)}
                             onPress={() => attempt(candidate)}
-                            style={({ pressed }) => [styles.modelRow, { backgroundColor: pressed ? theme.surfaceMuted : 'transparent' }, (!candidate || !canAttempt(candidate)) && styles.disabled]}
+                            style={({ pressed }) => [styles.modelRow, { backgroundColor: pressed || selected ? theme.surfaceMuted : 'transparent' }, (!candidate || !canAttempt(candidate)) && styles.disabled]}
                           >
-                            <View style={[styles.providerMark, { backgroundColor: theme.surfaceMuted }]}>
-                              <Text style={[styles.providerMarkText, { color: theme.text }]}>{group.name.slice(0, 1).toUpperCase()}</Text>
-                            </View>
+                            <ModelIcon selection={route} name={model.name} color={theme.text} />
                             <Text numberOfLines={1} style={[styles.modelName, { color: theme.text }]}>{model.name}</Text>
                             {model.badge ? (
                               <View style={[styles.badge, { backgroundColor: theme.accentSoft }]}>
-                                <Text numberOfLines={1} style={[styles.badgeText, { color: theme.success }]}>{modelBadgeText(model.badge.text)}</Text>
+                                <Text numberOfLines={1} style={[styles.badgeText, { color: theme.textSecondary }]}>{modelBadgeText(model.badge.text)}</Text>
                               </View>
                             ) : null}
                             <View style={styles.modelTrailing}>
-                              {routeBusy ? <ActivityIndicator color={theme.accent} size="small" /> : selected ? <Text style={[styles.selected, { color: theme.success }]}>✓</Text> : null}
+                              {routeBusy ? <ActivityIndicator color={theme.accent} size="small" /> : selected ? <Text style={[styles.selected, { color: theme.text }]}>✓</Text> : null}
                             </View>
                           </Pressable>
                         );
@@ -320,9 +319,7 @@ const styles = StyleSheet.create({
   catalogContent: { paddingBottom: 8, gap: 8 },
   group: { gap: 2 },
   groupTitle: { fontSize: Typography.caption, lineHeight: 18, fontWeight: '600', paddingHorizontal: 4, marginVertical: 4 },
-  modelRow: { minHeight: 58, borderRadius: 12, paddingHorizontal: 2, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  providerMark: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
-  providerMarkText: { fontSize: Typography.control, lineHeight: 20, fontWeight: '700' },
+  modelRow: { minHeight: 58, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 10 },
   modelName: { flexShrink: 1, fontSize: 16, lineHeight: 22, fontWeight: '500' },
   modelTrailing: { marginLeft: 'auto', width: 24, alignItems: 'flex-end' },
   badge: { borderRadius: 5, paddingHorizontal: 6, paddingVertical: 2, maxWidth: 110 },

@@ -160,7 +160,7 @@ function VoiceSettingsContent() {
         ) : form.ttsProvider === 'system' ? (
           <Text style={[styles.note, { color: theme.textSecondary }]}>系统 TTS 无需 API Key，可直接朗读回复。</Text>
         ) : (
-          <Text style={[styles.note, { color: theme.textSecondary }]}>使用桌面 DSH 当前音色与凭据朗读已完成的持久回复，支持开始和停止，不支持暂停、语速或任意文本试听。</Text>
+          <Text style={[styles.note, { color: theme.textSecondary }]}>使用桌面 DSH 当前音色与凭据朗读已完成的持久回复。轻点声波暂停，再点继续，长按停止。不支持调整语速或任意文本试听。</Text>
         )}
       </Section>
 

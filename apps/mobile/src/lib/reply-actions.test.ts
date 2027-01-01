@@ -7,7 +7,8 @@ import ts from 'typescript';
 
 import type { MessageFeedbackForm as Form } from '@shared/components/message-feedback-form';
 import type { ReplyActionBar as ActionBar } from '@shared/components/reply-action-bar';
-import type { ReplyPlaybackBar as PlaybackBar } from '@shared/components/reply-playback-bar';
+import type { ReplyVoiceButton as VoiceButton } from '@shared/components/reply-voice-button';
+import type { VoiceControlAction } from '@shared/lib/voice-playback';
 import * as feedbackLogic from '@shared/lib/message-feedback';
 
 const load = createRequire(import.meta.url);
@@ -30,7 +31,7 @@ function loadComponent<T>(name: string): T {
 
 const { ReplyActionBar } = loadComponent<{ ReplyActionBar: typeof ActionBar }>('reply-action-bar');
 const { MessageFeedbackForm } = loadComponent<{ MessageFeedbackForm: typeof Form }>('message-feedback-form');
-const { ReplyPlaybackBar } = loadComponent<{ ReplyPlaybackBar: typeof PlaybackBar }>('reply-playback-bar');
+const { ReplyVoiceButton } = loadComponent<{ ReplyVoiceButton: typeof VoiceButton }>('reply-voice-button');
 const actionSource = readFileSync(new URL('../../../mobile-shared/components/reply-action-bar.tsx', import.meta.url), 'utf8');
 const formSource = readFileSync(new URL('../../../mobile-shared/components/message-feedback-form.tsx', import.meta.url), 'utf8');
 const React = load('react') as typeof import('react');
@@ -42,11 +43,16 @@ const colors = {
 const Icon = ({ name, size }: { name: string; size?: number }) => React.createElement('span', { 'data-reply-icon': name, 'data-reply-icon-size': size });
 const noopAsync = async () => undefined;
 
-function renderAction(overrides: Record<string, unknown> = {}): string {
+const voiceProps = {
+  onStart: noopAsync, onPause: noopAsync, onResume: noopAsync, onStop: noopAsync,
+  disabled: false, colors, Icon, notify() {},
+};
+
+function renderAction({ voiceAction = 'start', ...overrides }: { voiceAction?: VoiceControlAction } & Record<string, unknown> = {}): string {
   return renderToStaticMarkup(React.createElement(ReplyActionBar, {
     copyText: '最终回复原文', copy: async () => true, elapsed: '用时 3 秒',
     feedback: null, feedbackVisible: true, feedbackDisabled: false, feedbackBusy: false,
-    onFeedback() {}, voiceAction: 'start' as const, voiceDisabled: false, onVoice: noopAsync,
+    onFeedback() {}, voiceButton: React.createElement(ReplyVoiceButton, { ...voiceProps, action: voiceAction }),
     colors, Icon, notify() {}, ...overrides,
   }));
 }
@@ -102,10 +108,12 @@ test('feedback form has seven cancellable radio categories, optional details and
   assert.match(formSource, /accessibilityHint="再次点击可取消选择"/);
 });
 
-test('both TurnCards remove the header read button and pass only final text/id to bottom actions', () => {
+test('both TurnCards keep read-aloud inside the footer and restrict DSH to completed persistent messages', () => {
   for (const shell of ['mobile', 'mobile-harmony']) {
     const source = readFileSync(new URL(`../../../${shell}/src/components/turn-card.tsx`, import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /import \{ ReadAloudButton \}/);
+    assert.ok(source.indexOf('<ReadAloudButton') > source.indexOf('<ReplyActionBar'));
+    assert.match(source, /target=\{!running && group\.final\.idPersistent === true/);
+    assert.match(source, /messageId: group\.final\.id/);
     assert.match(source, /copyText=\{finalText\}/);
     assert.match(source, /onFeedback\(group\.final\.id, rating\)/);
     assert.match(source, /feedbackVisible=\{feedbackVisible && !running && group\.final\.idPersistent === true\}/);
@@ -125,19 +133,47 @@ test('feedback drafts are isolated by session without a setState effect', () => 
   }
 });
 
-test('playback bar exposes locate and honest stop-only behavior when pause is unsupported', () => {
-  const html = renderToStaticMarkup(React.createElement(ReplyPlaybackBar, {
-    status: 'playing', canPause: false, colors, onPause: noopAsync, onResume: noopAsync, onStop: noopAsync,
-    onLocate() {}, notify() {},
-  }));
-  assert.match(html, /正在朗读回复/);
-  assert.match(html, /aria-label="定位到正在朗读的回复"/);
-  assert.match(html, /aria-label="停止朗读"/);
-  assert.doesNotMatch(html, /aria-label="暂停朗读"|aria-label="继续朗读"/);
-  const preparing = renderToStaticMarkup(React.createElement(ReplyPlaybackBar, {
-    status: 'preparing', canPause: true, colors, onPause: noopAsync, onResume: noopAsync, onStop: noopAsync,
-    onLocate() {}, notify() {},
-  }));
-  assert.match(preparing, /正在准备朗读/);
-  assert.match(preparing, /aria-label="取消朗读准备"/);
+test('active playback uses a five-bar wave, including stop-only speech, and pause shows play', () => {
+  for (const action of ['pause', 'stop'] as const) {
+    const html = renderAction({ voiceAction: action });
+    assert.match(html, action === 'pause' ? /aria-label="暂停朗读"/ : /aria-label="停止朗读"/);
+    assert.equal(html.match(/scaleY\(/g)?.length, 5);
+    assert.doesNotMatch(html, /data-reply-icon="(play|stop|read)"/);
+  }
+  const paused = renderAction({ voiceAction: 'resume' });
+  assert.match(paused, /data-reply-icon="play"/);
+  assert.doesNotMatch(paused, /scaleY\(/);
+});
+
+test('one button handles taps, holding and accessible stop without stopping a different reply', () => {
+  const calls: string[] = [];
+  const button = (action: VoiceControlAction, disabled = false) => ReplyVoiceButton({
+    ...voiceProps, action, disabled,
+    onStart: async () => { calls.push('start'); },
+    onPause: async () => { calls.push('pause'); },
+    onResume: async () => { calls.push('resume'); },
+    onStop: async () => { calls.push('stop'); },
+  }).props;
+  for (const action of ['start', 'pause', 'resume', 'stop', 'cancel'] as const) {
+    button(action).onPress();
+  }
+  assert.deepEqual(calls, ['start', 'pause', 'resume', 'stop', 'stop']);
+  calls.length = 0;
+  button('start').onLongPress();
+  button('pause', true).onLongPress();
+  assert.equal(calls.length, 0);
+  for (const action of ['pause', 'resume', 'stop'] as const) {
+    const control = button(action);
+    assert.equal(control.delayLongPress, 550);
+    control.onLongPress();
+  }
+  button('resume').onAccessibilityAction({ nativeEvent: { actionName: 'stop' } });
+  assert.deepEqual(calls, ['stop', 'stop', 'stop', 'stop']);
+});
+
+test('neither chat shell mounts a separate playback bar or tracks playback offsets', () => {
+  for (const shell of ['mobile', 'mobile-harmony']) {
+    const source = readFileSync(new URL(`../../../${shell}/src/features/session/chat-screen.tsx`, import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /ReplyPlaybackBar|locatePlayingReply|turnOffsets/);
+  }
 });

@@ -12,10 +12,13 @@ type NativeListener = (event: { epoch: number }) => void;
 function createHarness() {
   const listeners = new Map<string, Set<NativeListener>>();
   const writeReleases: (() => void)[] = [];
+  const commands: string[] = [];
   const native = {
     isAvailable: true,
     start: async () => 1,
-    stop: async () => undefined,
+    pause: async () => { commands.push('pause'); },
+    resume: async () => { commands.push('resume'); },
+    stop: async () => { commands.push('stop'); },
     finish: async () => undefined,
     addListener(event: string, listener: NativeListener) {
       const entries = listeners.get(event) ?? new Set<NativeListener>();
@@ -48,7 +51,7 @@ function createHarness() {
     Promise,
     Error,
   });
-  type Player = { start(): Promise<void>; stop(): Promise<void> };
+  type Player = { start(): Promise<void>; pause(): Promise<void>; resume(): Promise<void>; stop(): Promise<void> };
   type Transport = {
     start(signal: AbortSignal): Promise<{ playbackId: string; sampleRate: number; segmentCount: number; dispatchBelowMs: number; voice: string }>;
     next(playbackId: string, requestId: string, signal: AbortSignal): Promise<{ frames: string[]; done: boolean; segmentIndex: number }>;
@@ -63,6 +66,7 @@ function createHarness() {
   ) => Player;
   return {
     PlayerClass,
+    commands,
     writeReleases,
     emitStarted: () => { for (const listener of listeners.get('onStarted') ?? []) listener({ epoch: 1 }); },
   };
@@ -102,10 +106,16 @@ test('Harmony DSH player accepts a complete two-frame pull at the soft pending w
   harness.emitStarted();
   await starting;
 
+  await player.pause();
   // Completing one native write leaves 86,400 pending. The next response adds 19,200.
   harness.writeReleases[0]?.();
+  await tick();
+  assert.equal(pulls, 5, 'paused output must not refill from the Host');
+  assert.deepEqual(harness.commands, ['pause']);
+  await player.resume();
   await waitFor(() => pulls === 6);
   await tick();
   assert.deepEqual(errors, []);
   await player.stop();
+  assert.deepEqual(harness.commands, ['pause', 'resume', 'stop']);
 });

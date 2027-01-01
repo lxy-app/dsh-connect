@@ -7,6 +7,7 @@
 - `types/mobile.ts`：移动协议与业务类型。
 - `lib/turn-grouping.ts`：会话消息按 turn 分组。
 - `lib/session-model.ts`：模型选择、目录与错误处理。
+- `lib/model-brand.ts`、`components/model-icon.tsx`：按模型 ID、显示名、提供方依次识别品牌，用主题文字色显示本地单色图标。品牌图形来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)，见 [许可说明](assets/model-icons/LICENSE)。两端 Metro 为共享 PNG 映射各自的资源注册模块。
 - `lib/generated-expert.ts`：本机生成专家的目录/拒绝元数据解析、搜索、选择键、发送前正文检查与确定失败判定。
 - `hooks/use-generated-experts.ts`：按设备/工作区目标懒加载本机专家目录，隔离跨目标迟到结果。
 - `components/generated-expert-picker.tsx`：按消息选择本机专家的共享入口、已选 chip 与弹层；仅依赖 React / React Native，主题与安全区由壳注入。
@@ -27,7 +28,7 @@
 - `components/device-picker-sheet.tsx`：点击抽屉顶部设备行打开设备选择面板。手机使用底部面板，鸿蒙常驻主栏使用居中面板；点选设备后返回工作区列表。
 - `components/session-master-detail.tsx`：会话主栏与详情的通用容器，不持有路由或会话状态。
 - `components/reply-action-bar.tsx`：最终回复的复制、反馈与朗读纯图标操作条；图标、Clipboard、主题与提示由壳注入。
-- `components/reply-playback-bar.tsx`：输入区上方的定位、暂停/继续与停止控制条。
+- `components/reply-voice-button.tsx`：回复内的朗读按钮，播放时显示五条动态声波，响应系统减少动态效果设置。轻点执行当前动作，长按停止。
 - `components/message-feedback-form.tsx`：七类单选反馈、可选详情与对话日志披露；Modal 壳由平台提供。
 - `lib/message-feedback.ts`、`hooks/use-message-feedback.ts`：按 Session 懒加载、权威版本恢复与稳定请求身份。
 - `lib/voice-playback.ts`：播放按钮状态、系统 TTS 平台暂停能力与音频状态归一化。

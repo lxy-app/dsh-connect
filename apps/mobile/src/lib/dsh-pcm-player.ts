@@ -21,7 +21,7 @@ type Handlers = {
 
 const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
 
-/** Start/stop-only, pull-backpressured PCM playback for DSH Host read-aloud. */
+/** Pause the local queue without cancelling the Host's pull-driven PCM stream. */
 export class DshPcmPlayer {
   private readonly controller = new AbortController();
   private playlist: AudioPlaylist | null = null;
@@ -37,7 +37,8 @@ export class DshPcmPlayer {
   private audioBytes = 0;
   private inputFinished = false;
   private finalizingInput = false;
-  private waitingForNext = false;
+  private waitingAfter: number | null = null;
+  private paused = false;
   private pulling = false;
   private stopped = false;
   private failed = false;
@@ -77,29 +78,50 @@ export class DshPcmPlayer {
     }
   }
 
+  pause(): void {
+    if (!this.playlist || this.paused || this.stopped || this.failed) return;
+    this.playlist.pause();
+    this.paused = true;
+  }
+
+  resume(): void {
+    if (!this.playlist || !this.paused || this.stopped || this.failed) return;
+    this.paused = false;
+    if (this.waitingAfter === null) this.playlist.play();
+    else this.continuePlayback();
+    void this.pull();
+  }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    const playlist = this.playlist;
+    this.playlist = null;
+    // On iOS destroy() unregisters the playlist but can leave AVQueuePlayer audible until GC.
+    playlist?.pause();
     this.controller.abort();
     const playbackId = this.playbackId;
     this.playbackId = null;
     if (playbackId) void this.transport.stop(playbackId).catch(() => undefined);
     if (!this.startSettled) this.rejectStart(new Error('播放已停止。'));
-    const playlist = this.playlist;
-    this.playlist = null;
     if (playlist) {
       playlist.clearLockScreenControls();
+      playlist.clear();
       playlist.destroy();
     }
     for (const uri of this.files.values()) this.deleteFile(uri);
     this.files.clear();
   }
 
+  private canPull(): boolean {
+    return !this.paused && !this.stopped && !this.failed && !this.inputFinished && this.files.size < this.bufferedWavFiles;
+  }
+
   private async pull(): Promise<void> {
-    if (this.pulling || this.stopped || this.failed || this.inputFinished) return;
+    if (this.pulling || !this.canPull()) return;
     this.pulling = true;
     try {
-      while (!this.stopped && !this.failed && !this.inputFinished && this.files.size < this.bufferedWavFiles) {
+      while (this.canPull()) {
         const playbackId = this.playbackId;
         if (!playbackId) throw new Error('DSH 播放会话尚未建立。');
         const result = await this.transport.next(playbackId, this.requestId(), this.controller.signal);
@@ -111,7 +133,7 @@ export class DshPcmPlayer {
       this.fail(cause instanceof Error ? cause : new Error('DSH 音频流读取失败。'));
     } finally {
       this.pulling = false;
-      if (!this.stopped && !this.failed && this.files.size < this.bufferedWavFiles && !this.inputFinished) {
+      if (this.canPull()) {
         // A track transition may have requested pull() while another pull was draining.
         void this.pull();
       }
@@ -158,11 +180,7 @@ export class DshPcmPlayer {
     const index = this.queuedCount++;
     this.files.set(index, uri);
     existing.add({ uri });
-    if (this.waitingForNext) {
-      existing.next();
-      existing.play();
-      this.waitingForNext = false;
-    }
+    this.continuePlayback();
   }
 
   private startPlaylist(uri: string): void {
@@ -172,6 +190,7 @@ export class DshPcmPlayer {
     this.files.set(0, uri);
     this.queuedCount = 1;
     playlist.addListener('trackChanged', ({ previousIndex }) => {
+      if (this.playlist !== playlist) return;
       this.deleteTrackedFile(previousIndex);
       void this.pull();
     });
@@ -183,12 +202,9 @@ export class DshPcmPlayer {
         return;
       }
       if (status.didJustFinish) {
-        if (this.inputFinished && !this.finalizingInput && status.currentIndex >= this.queuedCount - 1) {
-          void this.stop().then(() => this.handlers.onFinished());
-        } else {
-          this.waitingForNext = true;
-          void this.pull();
-        }
+        this.waitingAfter = status.currentIndex;
+        this.continuePlayback();
+        void this.pull();
         return;
       }
       if (status.playing && !this.started) {
@@ -217,19 +233,20 @@ export class DshPcmPlayer {
     this.finalizingInput = false;
     if (this.stopped || this.failed) return;
     if (this.audioBytes === 0) throw new Error('DSH 未返回可播放的音频。');
-    this.continueFinalPlayback();
+    this.continuePlayback();
   }
 
-  private continueFinalPlayback(): void {
-    if (!this.waitingForNext) return;
+  private continuePlayback(): void {
+    const finished = this.waitingAfter;
     const playlist = this.playlist;
-    if (!playlist) return;
-    if (playlist.currentIndex + 1 < this.queuedCount) {
-      playlist.next();
+    if (finished === null || !playlist || this.paused) return;
+    if (finished + 1 < this.queuedCount) {
+      this.waitingAfter = null;
+      // AVQueuePlayer may have selected the newly appended item after running dry.
+      if (playlist.currentIndex === finished) playlist.next();
       playlist.play();
-      this.waitingForNext = false;
-    } else if (playlist.currentIndex >= this.queuedCount - 1) {
-      this.waitingForNext = false;
+    } else if (this.inputFinished && !this.finalizingInput) {
+      this.waitingAfter = null;
       void this.stop().then(() => this.handlers.onFinished());
     }
   }

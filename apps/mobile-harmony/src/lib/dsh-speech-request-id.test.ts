@@ -495,12 +495,23 @@ test('chat-screen DSH ASR start generates one requestId per logical start across
   assertStartRetryIds(network.state.asrStarts, 'asr_start', 2);
 });
 
-test('voice-provider DSH TTS start generates one requestId per logical speak across 401 refresh replay', async (t) => {
+test('DSH pause and resume keep the same playback and one start requestId across 401 replay', async (t) => {
   const network = createNetworkHarness(t);
+  const actions: string[] = [];
   class FakeDshPcmPlayer {
-    constructor(private readonly transport: { start(signal: AbortSignal): Promise<unknown>; stop(playbackId: string): Promise<void> }) {}
-    async start(): Promise<void> { await this.transport.start(new AbortController().signal); }
-    async stop(): Promise<void> { return undefined; }
+    constructor(
+      private readonly transport: { start(signal: AbortSignal): Promise<unknown> },
+      _requestId: () => string,
+      _applyPlaybackMode: () => Promise<void>,
+      private readonly handlers: { onPlaying(): void },
+    ) {}
+    async start(): Promise<void> {
+      await this.transport.start(new AbortController().signal);
+      this.handlers.onPlaying();
+    }
+    async pause(): Promise<void> { actions.push('pause'); }
+    async resume(): Promise<void> { actions.push('resume'); }
+    async stop(): Promise<void> { actions.push('stop'); }
   }
   const hookRuntime = createHookRuntime();
   const common = createCommonVoiceMocks(network);
@@ -532,13 +543,28 @@ test('voice-provider DSH TTS start generates one requestId per logical speak acr
   const providerElement = hookRuntime.render(() => VoiceProvider({ children: null }));
   const contextValue = providerElement.props.value as {
     settings: VoiceSettings;
-    speak: (text: string, options?: { overrides?: VoiceSettings; target?: { deviceId: string; workspaceId: string; sessionId: string; messageId: string } }) => Promise<void>;
+    pauseSpeaking: () => Promise<void>;
+    resumeSpeaking: () => Promise<void>;
+    speak: (text: string, options?: { key?: string; overrides?: VoiceSettings; target?: { deviceId: string; workspaceId: string; sessionId: string; messageId: string } }) => Promise<void>;
     stopSpeaking: () => Promise<void>;
   };
   const target = { deviceId: 'dev-1', workspaceId: 'ws-1', sessionId: 'sess-1', messageId: 'msg-1' };
 
-  await contextValue.speak('第一条回复', { overrides: common.dshVoiceSettings, target });
+  const readAction = () => {
+    const value = hookRuntime.render(() => VoiceProvider({ children: null })).props.value as { playback: voicePlayback.VoicePlayback | null };
+    return voicePlayback.voiceControlAction(value.playback, 'turn-1');
+  };
+  await contextValue.speak('第一条回复', { key: 'turn-1', overrides: common.dshVoiceSettings, target });
+  assert.equal(readAction(), 'pause');
+  await contextValue.pauseSpeaking();
+  assert.equal(readAction(), 'resume');
+  assert.deepEqual(actions, ['pause']);
+  await contextValue.resumeSpeaking();
+  assert.equal(readAction(), 'pause');
+  assert.deepEqual(actions, ['pause', 'resume']);
   await contextValue.stopSpeaking();
+  assert.equal(readAction(), 'start');
+  assert.deepEqual(actions, ['pause', 'resume', 'stop']);
   network.state.currentToken = 'expired-token';
   await contextValue.speak('第二条回复', { overrides: common.dshVoiceSettings, target });
   await contextValue.stopSpeaking();

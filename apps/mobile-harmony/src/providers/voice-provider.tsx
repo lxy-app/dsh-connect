@@ -232,22 +232,25 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
 
   const pauseSpeaking = useCallback(async (options?: { forRecording?: boolean }) => {
     const current = playbackRef.current;
+    // Recording takes over the audio session. A manual pause keeps the DSH queue intact.
+    if (current?.status === 'preparing' || (current?.provider === 'dsh' && options?.forRecording)) {
+      await stopSpeaking();
+      if (options?.forRecording) await waitForRecordingAudioSession();
+      return;
+    }
     if (!current || current.status === 'paused') {
       if (options?.forRecording) await waitForRecordingAudioSession();
       return;
     }
-    if (current.status === 'preparing') {
-      await stopSpeaking();
-      if (options?.forRecording) await waitForRecordingAudioSession();
-      return;
-    }
-    if (current.provider === 'dsh') {
-      await stopSpeaking();
-      if (options?.forRecording) await waitForRecordingAudioSession();
-      return;
-    }
     const generation = playbackGeneration.current;
-    if (current.provider === 'system') {
+    if (current.provider === 'dsh') {
+      const player = dshPlayerRef.current;
+      if (!player) return;
+      await player.pause();
+      if (generation !== playbackGeneration.current || playbackRef.current !== current) return;
+      changePlaybackStatus(generation, 'paused');
+      await applyAudioMode(PAUSED_AUDIO_MODE);
+    } else if (current.provider === 'system') {
       // expo-speech has no pause/resume implementation on Android or HarmonyOS.
       if (!systemSpeechCanPause(Platform.OS)) {
         await stopSpeaking();
@@ -282,7 +285,11 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     const harmonyPlayer = harmonyPlayerRef.current;
     await applyAudioMode(PLAYBACK_AUDIO_MODE);
     if (generation !== playbackGeneration.current || playbackRef.current !== current) return;
-    if (current.provider === 'system') {
+    if (current.provider === 'dsh') {
+      const dshPlayer = dshPlayerRef.current;
+      if (!dshPlayer) return;
+      await dshPlayer.resume();
+    } else if (current.provider === 'system') {
       if (!systemSpeechCanPause(Platform.OS)) {
         await stopSpeaking();
         return;
@@ -322,7 +329,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       key,
       status: 'preparing',
       provider: config.ttsProvider,
-      canPause: config.ttsProvider === 'volcengine' || systemSpeechCanPause(Platform.OS),
+      canPause: config.ttsProvider !== 'system' || systemSpeechCanPause(Platform.OS),
     });
     const settle = () => {
       if (generation === playbackGeneration.current) markPlayback(null);
