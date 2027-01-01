@@ -95,7 +95,7 @@ const [port, localPortA, localPortB] = await freePorts(3)
 writeFileSync(resolve(userData, 'profiles.json'), JSON.stringify({
   schemaVersion: 1,
   profiles: [
-    fixtureProfile(A, 'Home Demo', '#928BFF', localPortA),
+    fixtureProfile(A, 'Home Demo', '#4176e6', localPortA),
     fixtureProfile(B, 'Remote Demo', '#55C798', localPortB),
   ],
 }, null, 2))

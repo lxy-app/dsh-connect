@@ -118,7 +118,7 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
       record.closed = true
       if (this.views.get(record.connectionId) === record) this.views.delete(record.connectionId)
     })
-    view.setBackgroundColor('#121215')
+    view.setBackgroundColor('#151517')
     view.setVisible(false)
     this.views.set(record.connectionId, record)
     try {

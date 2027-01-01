@@ -39,6 +39,15 @@
 - Linux 容器内 supervisor 40 单测 + 17 e2e、Askpass 9 + 10 已通过（共 76 项），包含进程组与父死清理；Windows 原生桌面、Windows/Linux 的 Electron/凭据/签名/打包验收仍未执行。Apple 公证、自动更新和 arm64/universal2 也未执行，签名与发布包状态见 `docs/35`。
 - 单元测试、fixture、构建和 Electron smoke 均不等于真实 SSH / DSH / 签名验收。
 
+## 界面风格
+
+本地壳的配色、圆角、字号和控件尺寸对齐 DSH 原生主题（`dsh-client-ui-theme` 的 light / dark token），不使用紫色品牌色：深色主题页面底色 `#151517`、实例栏 `#1B1B1C`，浅色主题为 `#FFFFFF` / `#F9FAFB`，主按钮、焦点环和状态色都取 DSH 对应主题的值。这些取值是复制而不是引用：远端 DSH Web 是独立的 `WebContentsView`，壳不向它注入 CSS，也不修改远端 `app.asar`。
+
+- 实例默认色是 DSH 蓝 `#4176E6`。2026-12 的旧默认紫色 `#928BFF` 只在显示时映射为当前默认色（`resolveProfileColor`），不改写已保存的 Profile；其他自定义颜色原样显示。
+- 主题：本地壳同时提供浅色与深色两套 token，默认跟随系统外观；实例栏底部的「外观」可切换系统 / 浅色 / 深色，偏好保存在本地。壳的主题与远端 DSH 的主题互相独立。
+- 左上角品牌标是产品应用图标（`apps/mobile/assets/images/icon.png`）：浅色主题用原图标，深色主题用反色版（炭黑底 + 暖白标）。两版由 `scripts/build-brand-icons.py` 生成到 `src/renderer/assets/`。
+- 应用图标沿用 DSH Connect 现有图标，不属于本地壳样式。
+
 ## 运行
 
 要求 Node.js 24。不要从仓库根目录假设 npm workspace；使用 `--prefix` 或进入本目录。

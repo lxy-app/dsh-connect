@@ -101,7 +101,7 @@ export class WindowContextRegistry {
       bounds: { ...DEFAULT_SHELL_BOUNDS },
       presentation: { mode: 'normal', controls: 'collapsed' },
       normalBounds: { ...DEFAULT_SHELL_BOUNDS },
-      shellBackground: '#101013',
+      shellBackground: '#151517',
       lastFocusedOrder: order,
       registrationOrder: order,
     }

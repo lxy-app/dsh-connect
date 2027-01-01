@@ -93,7 +93,7 @@ async function createDesktopApplication(): Promise<void> {
       minWidth: 840,
       minHeight: 600,
       show: false,
-      backgroundColor: '#101013',
+      backgroundColor: '#151517',
       title: 'DSH Connect',
     })
     const shellView = new WebContentsView({
@@ -142,7 +142,7 @@ async function createDesktopApplication(): Promise<void> {
   const layoutShellForWindow = (ctx: ShellWindowContext): void => {
     if (quitting || ctx.window.isDestroyed() || ctx.shellView.webContents.isDestroyed()) return
     const content = fullContentBounds(ctx)
-    const background = ctx.presentation.mode === 'immersive' ? '#00000000' : '#101013'
+    const background = ctx.presentation.mode === 'immersive' ? '#00000000' : '#151517'
     if (ctx.shellBackground !== background) {
       ctx.shellView.setBackgroundColor(background)
       ctx.shellBackground = background
