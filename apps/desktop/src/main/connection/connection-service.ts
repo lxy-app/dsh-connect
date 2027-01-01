@@ -410,10 +410,35 @@ export class ConnectionService {
 
   async removeProfile(connectionId: string): Promise<void> {
     const profile = this.profiles.get(connectionId) ?? await this.options.store.get(connectionId)
-    await this.disconnect(connectionId)
+    try {
+      await this.disconnect(connectionId)
+    } catch (cause) {
+      throw new Error('profile_disconnect_failed', { cause })
+    }
     await this.enqueue(connectionId, async () => {
-      await this.options.views?.clearWebData(profile)
-      await this.options.store.delete(connectionId)
+      // Re-check inside the per-connection queue so a connect queued after disconnect cannot slip
+      // between the guard and destructive cleanup. Never drop a still-live listener handle.
+      const disconnectedRuntime = this.runtimes.get(connectionId)
+      if (
+        this.listeners.has(connectionId) ||
+        (disconnectedRuntime !== undefined && disconnectedRuntime.phase !== 'disconnected')
+      ) {
+        throw new Error('profile_disconnect_failed')
+      }
+      try {
+        await this.options.views?.clearWebData(profile)
+      } catch (cause) {
+        throw new Error('profile_web_data_clear_failed', { cause })
+      }
+      try {
+        await this.options.store.delete(connectionId)
+      } catch (cause) {
+        // Another window may have committed the same deletion after this operation's disconnect.
+        // The desired end state already exists; finish local cleanup and broadcast success normally.
+        if (!(cause instanceof Error && cause.message === 'profile_not_found')) {
+          throw new Error('profile_store_delete_failed', { cause })
+        }
+      }
       this.profiles.delete(connectionId)
       this.runtimes.delete(connectionId)
       this.listeners.delete(connectionId)

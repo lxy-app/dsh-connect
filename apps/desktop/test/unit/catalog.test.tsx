@@ -137,7 +137,9 @@ function setupDesktop(initial: ShellConnectionSnapshot[], initialPrompts: ShellI
       items = items.map((item, idx) => idx === index ? { ...item, profile: nextProfile } : item)
       return nextProfile
     }),
-    deleteProfile: vi.fn(async () => undefined),
+    deleteProfile: vi.fn(async (connectionId: string) => {
+      items = items.filter((item) => item.profile.connectionId !== connectionId)
+    }),
     clearWebData: vi.fn(async () => undefined),
     testConnection: vi.fn(async () => undefined),
     respondHostKey: vi.fn(async () => undefined),
@@ -752,6 +754,135 @@ describe('App P1 instance catalog', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存实例' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑实例' })).toBeNull())
     expect(must(vi.mocked(api.saveProfile).mock.calls.at(-1)?.[0]).group).toBe('运维')
+  })
+
+  it('opens a non-active card editor without connecting or changing the current tab', async () => {
+    const active = makeSnapshot(1, { name: '当前实例', phase: 'ready', viewState: 'active' })
+    const other = makeSnapshot(2, { name: '后台实例', phase: 'disconnected' })
+    const { api } = setupDesktop([active, other])
+    render(<App />)
+    await within(sidebarNav()).findByText('后台实例')
+
+    fireEvent.click(screen.getByRole('button', { name: '管理实例 后台实例' }))
+    const menu = screen.getByRole('menu', { name: '管理实例 后台实例' })
+    expect(lastActiveViewId(api)).toBeNull()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '编辑实例' }))
+
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    expect(within(dialog).getByLabelText('实例名称')).toHaveProperty('value', '后台实例')
+    expect(vi.mocked(api.connect)).not.toHaveBeenCalled()
+    expect(screen.queryByRole('tab', { name: /后台实例/u })).toBeNull()
+    expect(lastActiveViewId(api)).toBeNull()
+  })
+
+  it('opens instance management from the persistent topbar while the remote view is active', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const { api } = setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+
+    fireEvent.click(screen.getByTitle('编辑或删除当前实例'))
+    const menu = screen.getByRole('menu', { name: '管理实例 训练平台' })
+    expect(lastActiveViewId(api)).toBeNull()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '编辑实例' }))
+    expect(await screen.findByRole('dialog', { name: '编辑实例' })).toBeTruthy()
+    expect(lastActiveViewId(api)).toBeNull()
+  })
+
+  it('supports card context menu, menu keyboard navigation and Escape', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    setupDesktop([active])
+    render(<App />)
+    const item = await within(sidebarNav()).findByRole('button', { name: /训练平台/u })
+
+    fireEvent.contextMenu(item, { clientX: 80, clientY: 120 })
+    const menu = screen.getByRole('menu', { name: '管理实例 训练平台' })
+    const edit = within(menu).getByRole('menuitem', { name: '编辑实例' })
+    const remove = within(menu).getByRole('menuitem', { name: '删除实例' })
+    expect(document.activeElement).toBe(edit)
+    fireEvent.keyDown(menu, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(remove)
+    fireEvent.keyDown(menu, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(edit)
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(screen.queryByRole('menu', { name: '管理实例 训练平台' })).toBeNull()
+  })
+
+  it('deletes through the named confirmation dialog and removes the instance and tab', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const other = makeSnapshot(2, { name: '保留实例', phase: 'ready', viewState: 'active' })
+    const { api } = setupDesktop([active, other])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+
+    const cardAction = must(screen.getAllByRole('button', { name: '管理实例 训练平台' })
+      .find((element) => element.title === '编辑或删除实例'))
+    fireEvent.click(cardAction)
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除实例' }))
+    const dialog = screen.getByRole('dialog', { name: '删除实例 训练平台' })
+    expect(dialog.textContent).toContain('不会停止远端 DSH 或 Agent')
+    expect(lastActiveViewId(api)).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除实例' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除实例 训练平台' })).toBeNull())
+    expect(vi.mocked(api.deleteProfile)).toHaveBeenCalledWith(active.profile.connectionId)
+    expect(screen.queryByText('训练平台')).toBeNull()
+    expect(screen.getAllByText('保留实例').length).toBeGreaterThan(0)
+    expect(vi.mocked(api.deleteProfile)).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['profile_disconnect_failed', '实例配置和 Web 数据仍保留'],
+    ['profile_web_data_clear_failed', '本地 Web 数据未清除，实例配置仍保留'],
+    ['profile_store_delete_failed', '本地 Web 数据已清除，但实例配置删除失败'],
+  ])('keeps the deletion dialog open with stage-specific feedback for %s', async (code, copy) => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const { api } = setupDesktop([active])
+    vi.mocked(api.deleteProfile).mockRejectedValueOnce(new Error(code))
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+
+    fireEvent.click(screen.getByTitle('编辑或删除当前实例'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除实例' }))
+    const dialog = screen.getByRole('dialog', { name: '删除实例 训练平台' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除实例' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', expect.stringContaining(copy))
+    expect(within(dialog).getByRole('button', { name: '删除实例' })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('dialog', { name: '删除实例 训练平台' })).toBeTruthy()
+  })
+
+  it('keeps instance menus mounted but hidden and inert behind a security prompt', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const { emitPrompt } = setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByTitle('编辑或删除当前实例'))
+    const menu = screen.getByRole('menu', { name: '管理实例 训练平台' })
+
+    act(() => emitPrompt(makePrompt(90, 1, 1, 'ready', 'host_key')))
+
+    expect(await screen.findByRole('dialog', { name: '确认请求 90' })).toBeTruthy()
+    const layer = menu.closest('.modal-layer')
+    expect(layer?.hasAttribute('hidden')).toBe(true)
+    expect(isElementInert(layer instanceof HTMLElement ? layer : null)).toBe(true)
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  })
+
+  it('closes and refreshes when deletion reports that the profile no longer exists', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const { api } = setupDesktop([active])
+    vi.mocked(api.deleteProfile).mockRejectedValueOnce(new Error('profile_not_found'))
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByTitle('编辑或删除当前实例'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除实例' }))
+    const dialog = screen.getByRole('dialog', { name: '删除实例 训练平台' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除实例' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '删除实例 训练平台' })).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(vi.mocked(api.listConnections).mock.calls.length).toBeGreaterThan(1)
   })
 
   it('cleans prompt queue by generation even when phase stays identical and ignores late older prompts', async () => {
