@@ -56,15 +56,31 @@ export function remoteWebPreferences(partition: string, devTools: boolean): WebP
   }
 }
 
+const sessionPolicyRegistrations = new WeakMap<Session, { owner: InstanceWebPolicyOwner }>()
+
+/**
+ * Persistent partitions reuse the same Session across view rebuilds and hibernate/wake cycles.
+ * EventEmitter listeners must be registered at most once per Session (reading a live owner cell),
+ * otherwise every wake adds another set of listeners and eventually trips MaxListenersExceededWarning.
+ */
 export function configureInstanceSession(session: Session, owner: InstanceWebPolicyOwner): void {
   session.setPermissionCheckHandler(() => false)
   session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   session.setDevicePermissionHandler(() => false)
+
+  const existing = sessionPolicyRegistrations.get(session)
+  if (existing !== undefined) {
+    existing.owner = owner
+    return
+  }
+
+  const entry = { owner }
+  sessionPolicyRegistrations.set(session, entry)
   session.on('select-usb-device', (event) => event.preventDefault())
   session.on('select-hid-device', (event) => event.preventDefault())
   session.on('select-serial-port', (event) => event.preventDefault())
   session.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = owner.isNetworkAllowed() && isExpectedInstanceUrl(details.url, owner.localOrigin())
+    const allowed = entry.owner.isNetworkAllowed() && isExpectedInstanceUrl(details.url, entry.owner.localOrigin())
     callback({ cancel: !allowed })
   })
   session.on('will-download', (event) => {

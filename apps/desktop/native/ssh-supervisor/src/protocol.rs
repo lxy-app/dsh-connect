@@ -63,6 +63,10 @@ pub struct StartMasterParams {
     pub port: Option<u64>,
     #[serde(default, rename = "privateKeyPath")]
     pub private_key_path: Option<String>,
+    #[serde(default, rename = "configPath")]
+    pub config_path: Option<String>,
+    #[serde(default, rename = "homePath")]
+    pub home_path: Option<String>,
     #[serde(default, rename = "authMethod")]
     pub auth_method: Option<String>,
     #[serde(default, rename = "authMode")]
@@ -97,6 +101,17 @@ impl StartMasterParams {
         }
         if let Some(key) = &self.private_key_path {
             validate_abs_path(key)?;
+        }
+        if let Some(config) = &self.config_path {
+            validate_abs_path(config)?;
+        }
+        if let Some(home) = &self.home_path {
+            validate_abs_path(home)?;
+            if home == "/" {
+                return Err(SupervisorError::profile(
+                    "homePath must not be filesystem root",
+                ));
+            }
         }
         if let Some(askpass) = &self.askpass_path {
             validate_abs_path(askpass)?;
@@ -218,6 +233,8 @@ impl StartMasterParams {
             self.user.as_deref(),
             u64::from(port),
             self.private_key_path.as_deref(),
+            self.config_path.as_deref(),
+            self.home_path.as_deref(),
             &system_kh,
             self.app_known_hosts_path.as_deref(),
             global_kh,
@@ -658,6 +675,129 @@ mod tests {
         .unwrap_err();
         assert_eq!(inj.error.code, "profile_invalid");
         assert_eq!(inj.id, Some(RequestId::Str("m6".into())));
+    }
+
+    #[test]
+    fn validates_and_propagates_config_path_to_spec_and_all_ssh_invocations() {
+        let config_path = "/Users/test/Library/Application Support/SSH/custom config";
+        let ok = parse(json!({
+            "id": "mc1", "cmd": "start_master", "attemptId": "ac1", "target": "custom-alias",
+            "user": "dev", "port": 2222, "authMethod": "agent", "configPath": config_path
+        }))
+        .unwrap();
+        match ok {
+            ControlRequest::StartMaster(m) => {
+                assert_eq!(m.spec.config_path.as_deref(), Some(config_path));
+                let master =
+                    crate::argv::build_master_args(&m.spec, "/tmp/dshc-test/m.sock", m.auth.mode)
+                        .unwrap();
+                let channel = crate::argv::build_channel_args(
+                    &m.spec,
+                    "/tmp/dshc-test/m.sock",
+                    "127.0.0.1",
+                    3080,
+                )
+                .unwrap();
+                let check =
+                    crate::argv::build_master_check_args(&m.spec, "/tmp/dshc-test/m.sock").unwrap();
+                for args in [master, channel, check] {
+                    assert!(args.windows(2).any(|w| w == ["-F", config_path]));
+                    assert_eq!(args.last().map(String::as_str), Some("custom-alias"));
+                }
+            }
+            _ => panic!("expected StartMaster"),
+        }
+
+        // Omitted configPath leaves spec without -F.
+        let default_master = parse(json!({
+            "id": "mc2", "cmd": "start_master", "attemptId": "ac2", "target": "example.invalid"
+        }))
+        .unwrap();
+        match default_master {
+            ControlRequest::StartMaster(m) => {
+                assert!(m.spec.config_path.is_none());
+                assert!(!crate::argv::build_master_args(
+                    &m.spec,
+                    "/tmp/dshc-test/m.sock",
+                    m.auth.mode
+                )
+                .unwrap()
+                .contains(&"-F".to_owned()));
+            }
+            _ => panic!("expected StartMaster"),
+        }
+
+        // Non-absolute, empty, leading-dash, control-char and overlong paths fail closed.
+        for bad in [
+            "relative.conf",
+            "../config",
+            "",
+            "-F",
+            "/tmp/bad\nconf",
+            "/tmp/bad\0conf",
+        ] {
+            let err = parse(json!({
+                "id": "mcbad", "cmd": "start_master", "attemptId": "acb", "target": "example.invalid",
+                "configPath": bad
+            }))
+            .unwrap_err();
+            assert_eq!(err.error.code, "profile_invalid", "bad configPath {bad:?}");
+        }
+        let overlong = format!("/{}", "a".repeat(1024));
+        assert!(parse(json!({
+            "id": "mclong", "cmd": "start_master", "attemptId": "acl", "target": "example.invalid",
+            "configPath": overlong
+        }))
+        .is_err());
+
+        // Non-string configPath fails JSON/schema parsing (deny_unknown_fields/type strictness).
+        assert!(parse(json!({
+            "id": "mctype", "cmd": "start_master", "attemptId": "act", "target": "example.invalid",
+            "configPath": 123
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn validates_home_path_and_keeps_real_home_for_system_known_hosts_default() {
+        for bad_home in ["", "relative", "/", "-home", "/tmp/a\nb"] {
+            assert!(parse(json!({
+                "id": "mh", "cmd": "start_master", "attemptId": "ah", "target": "example.invalid",
+                "homePath": bad_home
+            }))
+            .is_err());
+        }
+        assert!(parse(json!({
+            "id": "mht", "cmd": "start_master", "attemptId": "aht", "target": "example.invalid",
+            "homePath": 42
+        }))
+        .is_err());
+        let ok_home = parse(json!({
+            "id": "mhok", "cmd": "start_master", "attemptId": "ahok", "target": "example.invalid",
+            "homePath": "/tmp/dshc-pj-home-unit/home"
+        }))
+        .unwrap();
+        match ok_home {
+            ControlRequest::StartMaster(m) => {
+                assert_eq!(
+                    m.spec.home_path.as_deref(),
+                    Some("/tmp/dshc-pj-home-unit/home")
+                );
+            }
+            _ => panic!("expected StartMaster"),
+        }
+        // Default home (user real HOME) is used for system known_hosts default, NOT spec.home_path override.
+        let ok_no_kh = parse(json!({
+            "id": "mhk", "cmd": "start_master", "attemptId": "ahk", "target": "example.invalid",
+            "homePath": "/tmp/dshc-pj-home-unit/home2"
+        }))
+        .unwrap();
+        match ok_no_kh {
+            ControlRequest::StartMaster(m) => {
+                assert_eq!(m.spec.system_known_hosts, "/Users/test/.ssh/known_hosts");
+            }
+            _ => panic!("expected StartMaster"),
+        }
     }
 
     #[test]

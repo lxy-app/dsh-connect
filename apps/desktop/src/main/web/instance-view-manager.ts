@@ -1,4 +1,4 @@
-import { app, BaseWindow, dialog, session, shell, WebContentsView } from 'electron'
+import { app, BaseWindow, dialog, session, shell, WebContentsView, type WebContents } from 'electron'
 import type { ConnectionProfileV1 } from '../../shared/profile.js'
 import type { ShellRect } from '../../shared/shell-contract.js'
 import type { InstanceViewManager } from '../connection/connection-service.js'
@@ -11,85 +11,228 @@ import {
 
 interface InstanceViewRecord {
   view: WebContentsView
+  contents: WebContents
+  hostWindow: BaseWindow
+  ownerWindowId: number
+  connectionId: string
   generation: number
+  webContentsId: number
+  intentionalClose: boolean
+  closed: boolean
 }
 
+interface WindowLayoutState {
+  activeId: string | null
+  bounds: ShellRect
+  focusedId: string | null
+}
+
+const INITIAL_VIEW_BOUNDS: ShellRect = { x: 252, y: 70, width: 900, height: 600 }
+
 export class ElectronInstanceViewManager implements InstanceViewManager {
-  private readonly window: BaseWindow
+  private readonly defaultWindowId: number
   private readonly ownerFor: (connectionId: string) => InstanceWebPolicyOwner
-  private readonly onCrash?: (connectionId: string, generation: number, webContentsId: number) => void
+  private readonly onCrash?: (connectionId: string, generation: number, webContentsId: number, reason?: string) => void
   private readonly views = new Map<string, InstanceViewRecord>()
-  private activeId: string | null = null
-  private bounds: ShellRect = { x: 252, y: 70, width: 900, height: 600 }
+  private readonly windows = new Map<number, BaseWindow>()
+  private readonly layouts = new Map<number, WindowLayoutState>()
+  private readonly closedHookWindows = new Set<BaseWindow>()
+  private shuttingDown = false
 
   constructor(options: {
     window: BaseWindow
     ownerFor: (connectionId: string) => InstanceWebPolicyOwner
-    onCrash?: (connectionId: string, generation: number, webContentsId: number) => void
+    onCrash?: (connectionId: string, generation: number, webContentsId: number, reason?: string) => void
   }) {
-    this.window = options.window
+    this.defaultWindowId = typeof options.window.id === 'number' ? options.window.id : 1
     this.ownerFor = options.ownerFor
     this.onCrash = options.onCrash
+    this.registerWindow(options.window)
+  }
+
+  registerWindow(window: BaseWindow): void {
+    const windowId = typeof window.id === 'number' ? window.id : this.defaultWindowId
+    this.windows.set(windowId, window)
+    if (!this.layouts.has(windowId)) {
+      // Fresh per-window state: never inherit another window's active instance or bounds.
+      this.layouts.set(windowId, { activeId: null, bounds: { ...INITIAL_VIEW_BOUNDS }, focusedId: null })
+    }
+    if (!this.closedHookWindows.has(window)) {
+      this.closedHookWindows.add(window)
+      // Child views die with their BaseWindow; close them via intentional path so late
+      // render-process-gone events never rebuild pages or trigger crash recovery.
+      window.on('closed', () => {
+        this.unregisterWindow(windowId)
+      })
+    }
+  }
+
+  unregisterWindow(windowId: number): void {
+    for (const record of [...this.views.values()]) {
+      if (record.ownerWindowId === windowId) this.closeRecord(record)
+    }
+    this.layouts.delete(windowId)
+    this.windows.delete(windowId)
   }
 
   async create(profile: ConnectionProfileV1, generation: number, url: string): Promise<number> {
-    await this.destroy(profile.connectionId)
+    return this.createForWindow(profile, generation, url, this.defaultWindowId)
+  }
+
+  async createForWindow(profile: ConnectionProfileV1, generation: number, url: string, windowId: number): Promise<number> {
+    const hostWindow = this.windows.get(windowId)
+    if (hostWindow === undefined) throw new Error('window_not_registered')
+    if (hostWindow.isDestroyed() || this.shuttingDown) throw new Error('window_not_available')
+
+    // Model A: at most one remote WebContents per connectionId globally; replace via exact old handle.
+    const previous = this.views.get(profile.connectionId)
+    if (previous !== undefined) this.closeRecord(previous)
+
     const owner = this.ownerFor(profile.connectionId)
     const view = new WebContentsView({ webPreferences: remoteWebPreferences(profile.partitionKey, !app.isPackaged) })
     const contents = view.webContents
+    const record: InstanceViewRecord = {
+      view,
+      contents,
+      hostWindow,
+      ownerWindowId: windowId,
+      connectionId: profile.connectionId,
+      generation,
+      webContentsId: contents.id,
+      intentionalClose: false,
+      closed: false,
+    }
     configureInstanceSession(contents.session, owner)
     configureRemoteWebContents(contents, owner)
-    contents.on('render-process-gone', () => {
-      this.onCrash?.(profile.connectionId, generation, contents.id)
+    contents.on('render-process-gone', (_event, details) => {
+      if (record.intentionalClose || record.closed) return
+      if (this.views.get(record.connectionId) !== record) return
+      if (details?.reason === 'clean-exit') return
+      this.onCrash?.(record.connectionId, generation, record.webContentsId, details?.reason)
+    })
+    contents.on('destroyed', () => {
+      record.closed = true
+      if (this.views.get(record.connectionId) === record) this.views.delete(record.connectionId)
     })
     view.setBackgroundColor('#121215')
     view.setVisible(false)
-    this.window.contentView.addChildView(view)
-    this.views.set(profile.connectionId, { view, generation })
-    this.applyLayout()
-    await contents.loadURL(url)
-    return contents.id
+    this.views.set(record.connectionId, record)
+    try {
+      if (!this.shuttingDown && !hostWindow.isDestroyed()) {
+        hostWindow.contentView.addChildView(view)
+      }
+      this.applyLayoutForWindow(windowId)
+      await contents.loadURL(url)
+    } catch (error) {
+      this.closeRecord(record)
+      throw error
+    }
+    if (record.closed || record.intentionalClose || contents.isDestroyed() || this.views.get(record.connectionId) !== record) {
+      this.closeRecord(record)
+      throw new Error('stale_view_creation')
+    }
+    return record.webContentsId
   }
 
-  async destroy(connectionId: string, webContentsId?: number): Promise<void> {
+  async destroy(connectionId: string, webContentsId?: number, generation?: number): Promise<void> {
     const record = this.views.get(connectionId)
-    if (record === undefined) return
-    if (webContentsId !== undefined && record.view.webContents.id !== webContentsId) return
-    this.views.delete(connectionId)
-    this.window.contentView.removeChildView(record.view)
-    if (!record.view.webContents.isDestroyed()) record.view.webContents.close({ waitForBeforeUnload: false })
+    if (record === undefined || record.closed) return
+    if (webContentsId !== undefined) {
+      if (record.webContentsId !== webContentsId) return
+    } else if (generation !== undefined && record.generation !== generation) {
+      return
+    }
+    this.closeRecord(record)
+  }
+
+  async hibernate(connectionId: string, webContentsId?: number, generation?: number): Promise<void> {
+    await this.destroy(connectionId, webContentsId, generation)
   }
 
   async clearWebData(profile: ConnectionProfileV1): Promise<void> {
-    await this.destroy(profile.connectionId)
+    const record = this.views.get(profile.connectionId)
+    if (record !== undefined) this.closeRecord(record)
     const partitionSession = session.fromPartition(profile.partitionKey)
     await partitionSession.clearStorageData()
     await partitionSession.clearCache()
   }
 
   async setActive(connectionId: string | null, bounds: ShellRect): Promise<void> {
-    this.activeId = connectionId
-    this.bounds = bounds
-    this.applyLayout()
+    await this.setActiveForWindow(this.defaultWindowId, connectionId, bounds)
+  }
+
+  async setActiveForWindow(windowId: number, connectionId: string | null, bounds: ShellRect): Promise<void> {
+    if (
+      !Number.isFinite(bounds.x) ||
+      !Number.isFinite(bounds.y) ||
+      !Number.isFinite(bounds.width) ||
+      !Number.isFinite(bounds.height) ||
+      bounds.width < 1 ||
+      bounds.height < 1
+    ) {
+      throw new Error('shell_bounds_invalid')
+    }
+    const layout = this.layouts.get(windowId)
+    if (layout === undefined || this.shuttingDown) return
+    layout.activeId = connectionId
+    layout.bounds = { ...bounds }
+    this.applyLayoutForWindow(windowId)
   }
 
   async shutdown(): Promise<void> {
-    await Promise.allSettled([...this.views.keys()].map(async (connectionId) => this.destroy(connectionId)))
+    this.shuttingDown = true
+    for (const record of [...this.views.values()]) this.closeRecord(record)
+    this.layouts.clear()
+    this.windows.clear()
   }
 
-  private applyLayout(): void {
-    for (const [connectionId, record] of this.views) {
-      const active = connectionId === this.activeId
+  /** Idempotent cleanup that only ever touches this closure's own native handles. */
+  private closeRecord(record: InstanceViewRecord): void {
+    if (record.closed) return
+    record.closed = true
+    record.intentionalClose = true
+    if (this.views.get(record.connectionId) === record) this.views.delete(record.connectionId)
+    const layout = this.layouts.get(record.ownerWindowId)
+    if (layout !== undefined && layout.focusedId === record.connectionId) layout.focusedId = null
+    try {
+      record.hostWindow.contentView.removeChildView(record.view)
+    } catch {
+      // Parent view or window was already torn down by the platform.
+    }
+    try {
+      if (!record.contents.isDestroyed()) record.contents.close({ waitForBeforeUnload: false })
+    } catch {
+      // WebContents already destroyed.
+    }
+  }
+
+  private applyLayoutForWindow(windowId: number): void {
+    const window = this.windows.get(windowId)
+    const layout = this.layouts.get(windowId)
+    if (window === undefined || layout === undefined || this.shuttingDown || window.isDestroyed()) return
+    const nextBounds = {
+      x: Math.max(0, Math.round(layout.bounds.x)),
+      y: Math.max(0, Math.round(layout.bounds.y)),
+      width: Math.max(1, Math.round(layout.bounds.width)),
+      height: Math.max(1, Math.round(layout.bounds.height)),
+    }
+    for (const record of this.views.values()) {
+      if (record.ownerWindowId !== windowId || record.closed || record.contents.isDestroyed()) continue
+      const active = record.connectionId === layout.activeId
       record.view.setVisible(active)
       if (active) {
-        record.view.setBounds({
-          x: Math.max(0, Math.round(this.bounds.x)),
-          y: Math.max(0, Math.round(this.bounds.y)),
-          width: Math.max(1, Math.round(this.bounds.width)),
-          height: Math.max(1, Math.round(this.bounds.height)),
-        })
+        record.view.setBounds(nextBounds)
+        if (layout.focusedId !== record.connectionId) {
+          try {
+            record.contents.focus()
+          } catch {
+            // Focus is best-effort when native view/window is mid-teardown.
+          }
+          layout.focusedId = record.connectionId
+        }
       }
     }
+    if (layout.activeId === null) layout.focusedId = null
   }
 }
 

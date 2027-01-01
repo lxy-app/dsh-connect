@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { isValidConfigPath } from '../../shared/profile.js'
 
 export const SYSTEM_SSH_PATH = '/usr/bin/ssh'
 export const SYSTEM_SSH_KEYSCAN_PATH = '/usr/bin/ssh-keyscan'
@@ -11,6 +12,9 @@ export interface OpenSshOptions {
   user?: string
   port: number
   privateKeyPath?: string
+  configPath?: string
+  /** Env-only isolated HOME override applied by supervisor (never alters OpenSSH argv). */
+  homePath?: string
   controlPath: string
   systemKnownHostsPath: string
   appKnownHostsPath: string
@@ -60,6 +64,10 @@ function appendTargetOptions(args: string[], options: OpenSshOptions): void {
   assertSafeValue(options.target, 'ssh_target')
   assertPort(options.port, 'ssh_port')
   validateControlPath(options.controlPath)
+  if (options.configPath !== undefined) {
+    if (!isValidConfigPath(options.configPath)) throw new Error('ssh_config_path_invalid')
+    args.push('-F', options.configPath)
+  }
   if (options.user !== undefined) {
     assertSafeValue(options.user, 'ssh_user')
     args.push('-l', options.user)
@@ -84,6 +92,7 @@ function appendCommonOptions(args: string[], options: OpenSshOptions): void {
     '-o', 'ForwardX11=no',
     '-o', 'PermitLocalCommand=no',
     '-o', 'RemoteCommand=none',
+    '-o', 'KnownHostsCommand=none',
   )
 }
 
@@ -148,7 +157,7 @@ export function buildMasterCheckArgs(options: OpenSshOptions): string[] {
 }
 
 export function buildKeyscanArgs(hostname: string, port: number): string[] {
-  assertSafeValue(hostname, 'ssh_hostname', true)
+  assertSafeValue(hostname, 'ssh_hostname')
   assertPort(port, 'ssh_port')
   return ['-T', '5', '-p', String(port), hostname]
 }

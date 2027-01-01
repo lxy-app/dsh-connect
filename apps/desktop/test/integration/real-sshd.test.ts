@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ConnectionService } from '../../src/main/connection/connection-service.js'
 import { AskpassBridge } from '../../src/main/ssh/askpass-bridge.js'
-import { GuardedMasterAdapter, HostKeyStore } from '../../src/main/ssh/host-key-store.js'
+import { GuardedMasterAdapter, HostKeyStore, parseKeyscan } from '../../src/main/ssh/host-key-store.js'
 import { OpenSshMasterAdapter } from '../../src/main/ssh/openssh-channel.js'
 import { ProfileStore } from '../../src/main/store/profile-store.js'
 import type { ConnectionProfileV1 } from '../../src/shared/profile.js'
@@ -73,7 +73,11 @@ class SshdContainer {
   readonly authorizedKeysPath: string
   private name = ''
 
-  constructor(hostPort: number, authorizedKeysPath: string) {
+  constructor(hostPort: number, authorizedKeysPath: string, private readonly options: {
+    permitOpen?: string
+    network?: string
+    publish?: boolean
+  } = {}) {
     this.hostPort = hostPort
     this.authorizedKeysPath = authorizedKeysPath
   }
@@ -82,12 +86,19 @@ class SshdContainer {
     this.name = `dshc-sshd-${randomUUID().slice(0, 12)}`
     const authorizedKeys = await readFile(this.authorizedKeysPath, 'utf8')
     await docker('run', '-d', '--name', this.name,
-      '-p', `127.0.0.1:${this.hostPort}:22`,
+      ...(this.options.publish === false ? [] : ['-p', `127.0.0.1:${this.hostPort}:22`]),
+      ...(this.options.network === undefined ? [] : ['--network', this.options.network]),
       '-e', `DSH_TEST_PASSWORD=${TEST_PASSWORD}`,
       '-e', `DSH_TEST_AUTHORIZED_KEYS=${authorizedKeys}`,
+      ...(this.options.permitOpen === undefined ? [] : ['-e', `DSH_TEST_PERMIT_OPEN=${this.options.permitOpen}`]),
       'dsh-connect-sshd-fixture:local')
     for (let attempt = 0; attempt < 60; attempt += 1) {
       try {
+        if (this.options.publish === false) {
+          await command('docker', ['exec', this.name, 'python3', '-B', '-c',
+            'import socket; s=socket.create_connection(("127.0.0.1",22),timeout=1); s.close()'])
+          return
+        }
         const result = await command('/usr/bin/ssh-keyscan', ['-T', '1', '-p', String(this.hostPort), '127.0.0.1'])
         if (result.stdout.includes('ssh-')) return
       } catch {
@@ -104,6 +115,10 @@ class SshdContainer {
     }
     if (this.name !== '') await docker('rm', '-f', this.name).catch(() => '')
     this.name = ''
+  }
+
+  get containerName(): string {
+    return this.name
   }
 }
 
@@ -133,6 +148,7 @@ interface RuntimeFixture {
   profile: ConnectionProfileV1
   openMaster: OpenSshMasterAdapter
   authRequestCount: () => number
+  hostKeyRequestCount: () => number
 }
 
 async function createRuntime(options: {
@@ -141,11 +157,14 @@ async function createRuntime(options: {
   authMethod: 'agent' | 'private_key' | 'password'
   privateKeyPath?: string
   agentEnv?: NodeJS.ProcessEnv
+  target?: string
+  configPath?: string
 }): Promise<RuntimeFixture> {
   const store = new ProfileStore(join(options.directory, 'profiles.json'))
   const hostKeys = new HostKeyStore(join(options.directory, 'known_hosts'))
   let service: ConnectionService
   let authRequests = 0
+  let hostKeyRequests = 0
   const bridge = new AskpassBridge({
     ...(askpassPath === undefined ? {} : { helperPath: askpassPath }),
     onRequest: async (input) => {
@@ -183,6 +202,7 @@ async function createRuntime(options: {
     onPrompt: (prompt) => {
       if (process.env.DSHC_DEBUG_REAL_SSHD === '1') console.error('real_sshd_prompt', prompt)
       if (prompt.kind !== 'host_key') return
+      hostKeyRequests += 1
       void service.respondHostKey(prompt.connectionId, prompt.promptId, 'trust').then(async () => {
         if (process.env.DSHC_DEBUG_REAL_SSHD === '1') {
           console.error('real_sshd_known_hosts', await readFile(hostKeys.filePath, 'utf8'))
@@ -200,8 +220,9 @@ async function createRuntime(options: {
   const profile = await store.save({
     displayName: `真实 sshd ${options.authMethod}`,
     ssh: {
-      target: '127.0.0.1', user: 'dsh', port: options.hostPort, authMethod: options.authMethod,
+      target: options.target ?? '127.0.0.1', user: 'dsh', port: options.hostPort, authMethod: options.authMethod,
       ...(options.privateKeyPath !== undefined ? { privateKeyPath: options.privateKeyPath } : {}),
+      ...(options.configPath !== undefined ? { configPath: options.configPath } : {}),
     },
     remote: { host: '127.0.0.1', port: 3080 },
     reconnect: { enabled: false, maxAttempts: 0 },
@@ -211,7 +232,7 @@ async function createRuntime(options: {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     if (promptError !== undefined) throw promptError
     if (service.list()[0]?.runtime.phase === 'ready') {
-      return { service, bridge, store, profile, openMaster, authRequestCount: () => authRequests }
+      return { service, bridge, store, profile, openMaster, authRequestCount: () => authRequests, hostKeyRequestCount: () => hostKeyRequests }
     }
     if (service.list()[0]?.runtime.phase === 'error') {
       throw new Error(service.list()[0]?.runtime.lastError?.code ?? 'connection_failed')
@@ -219,6 +240,33 @@ async function createRuntime(options: {
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
   throw new Error('real_sshd_ready_timeout')
+}
+
+async function pretrustBastionKey(directory: string, bastion: SshdContainer): Promise<void> {
+  const hostKeys = new HostKeyStore(join(directory, 'known_hosts'))
+  const bastionScan = await command('/usr/bin/ssh-keyscan', ['-T', '5', '-p', String(bastion.hostPort), '127.0.0.1'])
+  await hostKeys.trust(parseKeyscan(bastionScan.stdout, {
+    hostname: '127.0.0.1', port: bastion.hostPort, hostKeyAlias: 'bastion-alias',
+    hostKeyAlgorithms: ['ssh-ed25519'], identityFiles: [],
+  }))
+}
+
+async function pretrustTargetKey(directory: string, target: SshdContainer): Promise<void> {
+  const hostKeys = new HostKeyStore(join(directory, 'known_hosts'))
+  const publicKey = await docker('exec', target.containerName, 'cat', '/run/dsh-sshd-fixture/ssh_host_ed25519_key.pub')
+  const fields = publicKey.trim().split(/\s+/u)
+  const keyType = fields[0]
+  const keyBase64 = fields[1]
+  if (keyType === undefined || keyBase64 === undefined) throw new Error('target_host_key_missing')
+  await hostKeys.trust(parseKeyscan(`target ${keyType} ${keyBase64}\n`, {
+    hostname: target.containerName, port: 22, hostKeyAlias: 'target-alias',
+    hostKeyAlgorithms: ['ssh-ed25519'], identityFiles: [],
+  }))
+}
+
+async function pretrustProxyJumpKeys(directory: string, bastion: SshdContainer, target: SshdContainer): Promise<void> {
+  await pretrustBastionKey(directory, bastion)
+  await pretrustTargetKey(directory, target)
 }
 
 beforeAll(async () => {
@@ -306,6 +354,91 @@ describe.skipIf(!ENABLED)('real OpenSSH/sshd acceptance', () => {
     expect(runtime.service.list()[0]?.runtime.lastError?.code).toBe('host_key_changed')
   }, 120_000)
 
+  it('uses a pretrusted Agent-only ProxyJump without exposing the target SSH port to the host', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dshc-real-proxyjump-'))
+    resources.add(async () => rm(directory, { recursive: true, force: true }))
+    const network = await docker('network', 'create', `dshc-proxy-${randomUUID().slice(0, 12)}`)
+    resources.add(async () => { await docker('network', 'rm', network).catch(() => '') })
+    const bastionKey = join(directory, 'bastion_key')
+    const targetKey = join(directory, 'target_key')
+    await generateKey(bastionKey, '')
+    await generateKey(targetKey, '')
+    const bastionAuthorizedKeys = join(directory, 'bastion_authorized_keys')
+    const targetAuthorizedKeys = join(directory, 'target_authorized_keys')
+    await writeFile(bastionAuthorizedKeys, await readFile(`${bastionKey}.pub`, 'utf8'), { mode: 0o600 })
+    await writeFile(targetAuthorizedKeys, await readFile(`${targetKey}.pub`, 'utf8'), { mode: 0o600 })
+    const target = new SshdContainer(0, targetAuthorizedKeys, { network, publish: false })
+    resources.add(async () => target.stop())
+    await target.start()
+    const bastion = new SshdContainer(await freePort(), bastionAuthorizedKeys, {
+      network,
+      permitOpen: `${target.containerName}:22`,
+    })
+    resources.add(async () => bastion.stop())
+    let agent: { env: NodeJS.ProcessEnv; stop: () => Promise<void> } | undefined
+    let runtime: RuntimeFixture | undefined
+    resources.add(async () => { await runtime?.bridge.shutdown() })
+    resources.add(async () => { await runtime?.service.shutdown() })
+    resources.add(async () => { await agent?.stop() })
+
+    await bastion.start()
+    agent = await startAgent(bastionKey)
+    await command('/usr/bin/ssh-add', [targetKey], agent.env)
+    await pretrustProxyJumpKeys(directory, bastion, target)
+    const configPath = join(directory, 'ssh_config')
+    await writeFile(configPath, [
+      'Host target-alias',
+      `  HostName ${target.containerName}`,
+      '  Port 22',
+      '  User dsh',
+      '  ProxyJump bastion-alias',
+      '  HostKeyAlias target-alias',
+      `  IdentityFile ${targetKey}`,
+      '  IdentitiesOnly yes',
+      '',
+      'Host bastion-alias',
+      '  HostName 127.0.0.1',
+      `  Port ${bastion.hostPort}`,
+      '  User dsh',
+      '  HostKeyAlias bastion-alias',
+      `  IdentityFile ${bastionKey}`,
+      '  IdentitiesOnly yes',
+      '',
+    ].join('\n'), { mode: 0o600 })
+    runtime = await createRuntime({
+      directory, hostPort: 22, authMethod: 'agent', agentEnv: agent.env,
+      target: 'target-alias', configPath,
+    })
+    expect(runtime.service.list()[0]?.runtime.phase).toBe('ready')
+    expect(runtime.service.isNetworkAllowed(runtime.profile.connectionId)).toBe(true)
+    expect(runtime.hostKeyRequestCount()).toBe(0)
+    expect(runtime.authRequestCount()).toBe(0)
+    await runtime.service.disconnect(runtime.profile.connectionId)
+    expect(runtime.service.list()[0]?.runtime.phase).toBe('disconnected')
+    const status = await runtime.openMaster.client.sendRequest<{ activeMasters: number; activeChannels: number }>('check', {})
+    expect(status.activeMasters).toBe(0)
+    expect(status.activeChannels).toBe(0)
+
+    let unknownTargetRuntime: RuntimeFixture | undefined
+    resources.add(async () => { await unknownTargetRuntime?.bridge.shutdown() })
+    resources.add(async () => { await unknownTargetRuntime?.service.shutdown() })
+    const unknownTargetDirectory = join(directory, 'unknown-target')
+    await pretrustBastionKey(unknownTargetDirectory, bastion)
+    await expect(createRuntime({
+      directory: unknownTargetDirectory, hostPort: 22, authMethod: 'agent', agentEnv: agent.env,
+      target: 'target-alias', configPath,
+    })).rejects.toThrow('proxy_host_key_unverified')
+
+    let unknownBastionRuntime: RuntimeFixture | undefined
+    resources.add(async () => { await unknownBastionRuntime?.bridge.shutdown() })
+    resources.add(async () => { await unknownBastionRuntime?.service.shutdown() })
+    const unknownBastionDirectory = join(directory, 'unknown-bastion')
+    await expect(createRuntime({
+      directory: unknownBastionDirectory, hostPort: 22, authMethod: 'agent', agentEnv: agent.env,
+      target: 'target-alias', configPath,
+    })).rejects.toThrow('proxy_host_key_unverified')
+  }, 120_000)
+
   it.runIf(PACKAGED)('reclaims packaged supervisor channels and file descriptors across 20 reconnects', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'dshc-packaged-reconnect-'))
     const container = new SshdContainer(await freePort(), join(directory, 'authorized_keys'))
@@ -355,6 +488,45 @@ describe.skipIf(!ENABLED)('real OpenSSH/sshd acceptance', () => {
       supervisorFd: { baseline: supervisorBaseline, last: supervisorLast },
     })}\n`)
   }, 240_000)
+
+  it('uses the selected -F config for alias resolution, HostKey lookup and ControlMaster channels', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dshc-real-config-path-'))
+    const container = new SshdContainer(await freePort(), join(directory, 'authorized_keys'))
+    let agent: { env: NodeJS.ProcessEnv; stop: () => Promise<void> } | undefined
+    let runtime: RuntimeFixture | undefined
+    resources.add(async () => { await runtime?.bridge.shutdown() })
+    resources.add(async () => { await runtime?.service.shutdown() })
+    resources.add(async () => { await agent?.stop() })
+    resources.add(async () => container.stop())
+    resources.add(async () => rm(directory, { recursive: true, force: true }))
+
+    const privateKey = join(directory, 'config_key')
+    await generateKey(privateKey, '')
+    await writeFile(container.authorizedKeysPath, await readFile(`${privateKey}.pub`, 'utf8'), { mode: 0o600 })
+    await container.start()
+    agent = await startAgent(privateKey)
+    const configPath = join(directory, 'ssh_config')
+    await writeFile(configPath, [
+      'Host fixture-alias',
+      '  HostName 127.0.0.1',
+      `  Port ${container.hostPort}`,
+      '  User dsh',
+      `  IdentityFile ${privateKey}`,
+      '  IdentitiesOnly yes',
+      '  HostKeyAlias fixture-host-key',
+      '',
+    ].join('\n'), { mode: 0o600 })
+    runtime = await createRuntime({
+      directory, hostPort: container.hostPort, authMethod: 'agent', agentEnv: agent.env,
+      target: 'fixture-alias', configPath,
+    })
+    expect(runtime.service.list()[0]?.runtime.phase).toBe('ready')
+    expect(runtime.profile.ssh.configPath).toBe(configPath)
+    expect(runtime.service.isNetworkAllowed(runtime.profile.connectionId)).toBe(true)
+    expect(await readFile(join(directory, 'known_hosts'), 'utf8')).toContain('fixture-host-key ssh-')
+    await runtime.service.disconnect(runtime.profile.connectionId)
+    expect(runtime.service.list()[0]?.runtime.phase).toBe('disconnected')
+  }, 120_000)
 })
 
 async function openFdCount(pid: number): Promise<number> {

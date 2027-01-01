@@ -47,7 +47,6 @@ PasswordAuthentication yes
 PermitEmptyPasswords no
 KbdInteractiveAuthentication yes
 AllowTcpForwarding yes
-PermitOpen 127.0.0.1:3080
 PermitListen none
 AllowAgentForwarding no
 X11Forwarding no
@@ -65,6 +64,7 @@ MaxStartups 100:30:200
 LoginGraceTime 60
 Subsystem sftp internal-sftp
 EOF
+printf 'PermitOpen %s\n' "${DSH_TEST_PERMIT_OPEN:-127.0.0.1:3080}" >> /etc/ssh/sshd_config
 
 /usr/sbin/sshd -t
 python3 -B /opt/fixture.py &

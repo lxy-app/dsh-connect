@@ -5,11 +5,19 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ConnectionService } from './connection/connection-service.js'
 import { ProfileStore } from './store/profile-store.js'
+import { ProfileTransferController } from './store/profile-transfer-controller.js'
+import { DesktopSettingsStore } from './store/desktop-settings-store.js'
+import { AutoHibernationPolicy } from './web/hibernation-policy.js'
 import { GuardedMasterAdapter, HostKeyStore } from './ssh/host-key-store.js'
 import { OpenSshMasterAdapter } from './ssh/openssh-channel.js'
 import { AskpassBridge } from './ssh/askpass-bridge.js'
+import { SshConfigController } from './ssh/ssh-config-controller.js'
 import { ElectronInstanceViewManager, createNativeExternalLinkOwner } from './web/instance-view-manager.js'
-import type { SaveProfileInput } from '../shared/profile.js'
+import { WindowContextRegistry, assertShellSenderContext, isValidShellRect, promptOverlayWindowSelection, windowTitleForDisplayName, type ShellWindowContext } from './window/window-registry.js'
+import { isConnectionOpen } from '../shared/connection.js'
+import type { SaveProfileInput, SaveProfilePatchInput } from '../shared/profile.js'
+import type { ShellCommand } from '../shared/shell-contract.js'
+import type { ApplyProfileImportInput, LocalFileReferenceKind } from '../shared/profile-transfer-shell.js'
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url))
 const preloadPath = join(moduleDirectory, '../preload/index.cjs')
@@ -57,6 +65,13 @@ function registerShellProtocol(): void {
   })
 }
 
+function focusBaseWindow(window: BaseWindow): void {
+  if (window.isDestroyed()) return
+  if (window.isMinimized()) window.restore()
+  if (!window.isVisible()) window.show()
+  window.focus()
+}
+
 async function createDesktopApplication(): Promise<void> {
   registerShellProtocol()
   if (smokeMode && app.isPackaged) {
@@ -65,39 +80,44 @@ async function createDesktopApplication(): Promise<void> {
     }
     smokeStage('native_resources_verified')
   }
-  const window = new BaseWindow({
-    width: 1280,
-    height: 820,
-    minWidth: 840,
-    minHeight: 600,
-    show: false,
-    backgroundColor: '#101013',
-    title: 'DSH 桌面连接中心',
-  })
-  const shellView = new WebContentsView({
-    webPreferences: {
-      preload: preloadPath,
-      nodeIntegration: false,
-      nodeIntegrationInWorker: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      experimentalFeatures: false,
-      devTools: !app.isPackaged,
-    },
-  })
-  window.contentView.addChildView(shellView)
-  const resizeShell = (): void => {
-    const [width = 1280, height = 820] = window.getContentSize()
-    shellView.setBounds({ x: 0, y: 0, width, height })
-  }
-  resizeShell()
-  window.on('resize', resizeShell)
 
+  const registry = new WindowContextRegistry()
+  const expectedShellUrl = (): string => process.env.ELECTRON_RENDERER_URL ?? shellUrl
+
+  const buildNativeShellWindow = (): { window: BaseWindow; shellView: WebContentsView } => {
+    const window = new BaseWindow({
+      width: 1280,
+      height: 820,
+      minWidth: 840,
+      minHeight: 600,
+      show: false,
+      backgroundColor: '#101013',
+      title: 'DSH 桌面连接中心',
+    })
+    const shellView = new WebContentsView({
+      webPreferences: {
+        preload: preloadPath,
+        nodeIntegration: false,
+        nodeIntegrationInWorker: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        experimentalFeatures: false,
+        devTools: !app.isPackaged,
+      },
+    })
+    return { window, shellView }
+  }
+
+  const mainNative = buildNativeShellWindow()
   let service: ConnectionService
+  let autoHibernation: AutoHibernationPolicy | undefined
+  let sshConfig: SshConfigController | undefined
+  let profileTransfers: ProfileTransferController | undefined
+
   const views = new ElectronInstanceViewManager({
-    window,
+    window: mainNative.window,
     ownerFor: (connectionId) => createNativeExternalLinkOwner(connectionId, {
       isNetworkAllowed: (id) => service.isNetworkAllowed(id),
       localOrigin: (id) => service.localOrigin(id),
@@ -106,6 +126,99 @@ async function createDesktopApplication(): Promise<void> {
       void service.webContentsCrashed(connectionId, generation, webContentsId).catch(() => undefined)
     },
   })
+
+  const updateAutoHibernation = (): void => {
+    if (autoHibernation === undefined) return
+    // Model A visibility: visible only if ANY shown, non-minimized window currently displays it.
+    autoHibernation.update(service.list().map(({ profile, runtime }) => ({
+      connectionId: profile.connectionId,
+      phase: runtime.phase,
+      viewState: runtime.viewState,
+      visible: registry.isInstanceVisibleInAnyWindow(profile.connectionId),
+    })))
+  }
+
+  const syncWindowTitles = (): void => {
+    const displayNames = new Map(service.list().map(({ profile }) => [profile.connectionId, profile.displayName]))
+    for (const ctx of registry.list()) {
+      if (ctx.window.isDestroyed()) continue
+      const name = ctx.activeConnectionId === null ? undefined : displayNames.get(ctx.activeConnectionId)
+      ctx.window.setTitle(windowTitleForDisplayName(name))
+    }
+  }
+
+  const sendShellCommand = (ctx: ShellWindowContext, command: ShellCommand): void => {
+    if (!ctx.shellView.webContents.isDestroyed()) ctx.shellView.webContents.send('shell.command', command)
+  }
+
+  const registerShellWindowNative = (
+    native: { window: BaseWindow; shellView: WebContentsView },
+    options: { initialConnectionId: string | null; autoSelectOpen: boolean },
+  ): ShellWindowContext => {
+    const { window, shellView } = native
+    shellView.webContents.on('will-navigate', (event) => event.preventDefault())
+    shellView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    shellView.webContents.on('page-title-updated', (event) => event.preventDefault())
+    window.contentView.addChildView(shellView)
+    const resizeShell = (): void => {
+      if (window.isDestroyed()) return
+      const [width = 1280, height = 820] = window.getContentSize()
+      shellView.setBounds({ x: 0, y: 0, width, height })
+    }
+    resizeShell()
+    window.on('resize', resizeShell)
+    views.registerWindow(window)
+    const ctx = registry.register({
+      window,
+      shellView,
+      expectedUrl: expectedShellUrl(),
+      initialConnectionId: options.initialConnectionId,
+      autoSelectOpen: options.autoSelectOpen,
+    })
+    window.on('focus', () => {
+      registry.markFocused(ctx.windowId)
+      updateAutoHibernation()
+    })
+    window.on('show', updateAutoHibernation)
+    window.on('hide', updateAutoHibernation)
+    window.on('minimize', updateAutoHibernation)
+    window.on('restore', updateAutoHibernation)
+    window.on('close', updateAutoHibernation)
+    window.on('closed', () => {
+      registry.unregister(ctx.windowId)
+      updateAutoHibernation()
+      // Closing a non-last window disconnects only connections owned by that window.
+      // Closing all windows still triggers window-all-closed -> app.quit() -> full before-quit cleanup.
+      if (quitting) return
+      const owned = service.getConnectionIdsOwnedByWindow(ctx.windowId)
+      for (const connectionId of owned) autoHibernation?.cancel(connectionId)
+      if (owned.length > 0) {
+        void Promise.allSettled(owned.map((connectionId) => service.disconnect(connectionId))).then(() => {
+          syncWindowTitles()
+          updateAutoHibernation()
+        })
+      }
+    })
+    return ctx
+  }
+
+  const loadShellRenderer = async (ctx: ShellWindowContext, verifyBridge: boolean): Promise<void> => {
+    if (smokeMode && verifyBridge) {
+      process.stdout.write(`${JSON.stringify({
+        type: 'desktop_smoke_files', packaged: app.isPackaged,
+        rendererExists: existsSync(rendererPath), preloadExists: existsSync(preloadPath),
+      })}\n`)
+    }
+    const developmentUrl = process.env.ELECTRON_RENDERER_URL
+    if (developmentUrl !== undefined) await ctx.shellView.webContents.loadURL(developmentUrl)
+    else await ctx.shellView.webContents.loadURL(shellUrl)
+    if (verifyBridge) {
+      const bridge = await ctx.shellView.webContents.executeJavaScript('typeof window.dshcDesktop', true) as unknown
+      if (bridge !== 'object') throw new Error('shell_bridge_unavailable')
+      smokeStage('shell_bridge_verified')
+    }
+  }
+
   const store = new ProfileStore(join(app.getPath('userData'), 'profiles.json'))
   const hostKeys = new HostKeyStore(join(app.getPath('userData'), 'known_hosts'))
   const askpass = new AskpassBridge({
@@ -124,41 +237,292 @@ async function createDesktopApplication(): Promise<void> {
   const master = new GuardedMasterAdapter(openMaster, hostKeys)
   service = new ConnectionService({
     store, master, hostKeys, views,
+    defaultWindowId: mainNative.window.id,
+    cancelAttempt: (_connectionId, attemptId) => {
+      askpass.invalidate(attemptId)
+    },
     onSnapshot: (snapshot) => {
-      if (!shellView.webContents.isDestroyed()) shellView.webContents.send('connection.changed', snapshot)
+      // Snapshots broadcast to every registered shell; prompts are NEVER broadcast.
+      for (const ctx of registry.list()) {
+        if (!ctx.shellView.webContents.isDestroyed()) ctx.shellView.webContents.send('connection.changed', snapshot)
+      }
+      syncWindowTitles()
+      updateAutoHibernation()
     },
     onPrompt: (prompt) => {
-      if (!shellView.webContents.isDestroyed()) shellView.webContents.send('interaction.required', prompt)
+      // Only the owning window receives the answerable prompt push (and restores it via interaction.list).
+      const ownerWindowId = service.getConnectionOwnerWindowId(prompt.connectionId)
+      const targetCtx = registry.get(ownerWindowId) ?? registry.get(mainNative.window.id) ?? registry.mostRecentlyFocused()
+      if (targetCtx === undefined) return
+      // Keep prompt's instance identity visible in window title/topbar while hiding native remote page.
+      registry.setWindowSelection(targetCtx.windowId, promptOverlayWindowSelection(prompt.connectionId))
+      syncWindowTitles()
+      updateAutoHibernation()
+      void service.setActiveViewForWindow(targetCtx.windowId, null, targetCtx.bounds).catch(() => undefined).then(() => {
+        if (targetCtx.shellView.webContents.isDestroyed()) return
+        targetCtx.shellView.webContents.focus()
+        targetCtx.shellView.webContents.send('interaction.required', prompt)
+        updateAutoHibernation()
+      }).catch(() => undefined)
     },
   })
   await service.initialize()
+  const settings = new DesktopSettingsStore(join(app.getPath('userData'), 'settings.json'))
+  autoHibernation = new AutoHibernationPolicy({
+    timeoutMs: await settings.getAutoHibernationTimeoutMs(),
+    onHibernate: async (connectionId) => service.hibernateView(connectionId),
+  })
+
+  const mainCtx = registerShellWindowNative(mainNative, { initialConnectionId: null, autoSelectOpen: true })
+  updateAutoHibernation()
+
+  sshConfig = new SshConfigController(service)
+  profileTransfers = new ProfileTransferController(service)
   openMaster.setOnMasterExit((event) => {
     askpass.invalidate(event.attemptId)
     if (event.reason !== 'stopped') void service.masterExited(event.attemptId).catch(() => undefined)
   })
   smokeStage('service_initialized')
 
-  const assertShellSender = (event: Electron.IpcMainInvokeEvent): void => {
-    const sender = event.senderFrame
-    const expectedUrl = process.env.ELECTRON_RENDERER_URL ?? shellUrl
-    if (event.sender !== shellView.webContents || sender !== event.sender.mainFrame || !sender.url.startsWith(expectedUrl)) {
-      throw new Error('ipc_sender_forbidden')
+  const redirectToOwnerWindow = async (
+    requestingCtx: ShellWindowContext,
+    connectionId: string,
+    ownerWindowId: number,
+    bounds: Parameters<ConnectionService['setActiveView']>[1],
+  ): Promise<void> => {
+    // Requesting window never keeps another window's instance identity without its page.
+    registry.setWindowSelection(requestingCtx.windowId, {
+      activeConnectionId: null, displayedConnectionId: null, bounds,
+    })
+    sendShellCommand(requestingCtx, { type: 'clear-active', connectionId })
+
+    const ownerCtx = registry.get(ownerWindowId)
+    if (ownerCtx === undefined || ownerCtx.window.isDestroyed()) {
+      syncWindowTitles()
+      updateAutoHibernation()
+      return
     }
+    registry.setWindowSelection(ownerCtx.windowId, {
+      activeConnectionId: connectionId, displayedConnectionId: connectionId,
+    })
+    await service.setActiveViewForWindow(ownerWindowId, connectionId, ownerCtx.bounds).catch(() => undefined)
+    sendShellCommand(ownerCtx, { type: 'activate-instance', connectionId })
+    focusBaseWindow(ownerCtx.window)
+    syncWindowTitles()
+    updateAutoHibernation()
   }
+
+  const openWindowNarrow = async (input: unknown): Promise<number> => {
+    let targetConnectionId: string | null = null
+    if (input !== undefined && input !== null) {
+      if (typeof input !== 'string') throw new Error('profile_invalid')
+      if (!service.list().some(({ profile }) => profile.connectionId === input)) throw new Error('profile_not_found')
+      targetConnectionId = input
+    }
+
+    // Same connectionId at most one remote WebContents: focus original owner window instead of duplicating.
+    if (targetConnectionId !== null) {
+      const openOwnerId = service.getOpenOwnerWindowId(targetConnectionId)
+      const ownerCtx = openOwnerId === undefined ? undefined : registry.get(openOwnerId)
+      if (ownerCtx !== undefined) {
+        registry.setWindowSelection(ownerCtx.windowId, {
+          activeConnectionId: targetConnectionId, displayedConnectionId: targetConnectionId,
+        })
+        await service.setActiveViewForWindow(ownerCtx.windowId, targetConnectionId, ownerCtx.bounds).catch(() => undefined)
+        sendShellCommand(ownerCtx, { type: 'activate-instance', connectionId: targetConnectionId })
+        focusBaseWindow(ownerCtx.window)
+        syncWindowTitles()
+        updateAutoHibernation()
+        return ownerCtx.windowId
+      }
+    }
+
+    const native = buildNativeShellWindow()
+    const ctx = registerShellWindowNative(native, { initialConnectionId: targetConnectionId, autoSelectOpen: false })
+    await loadShellRenderer(ctx, false)
+    ctx.window.show()
+    ctx.window.focus()
+
+    if (targetConnectionId !== null) {
+      await service.requestWindowActive(ctx.windowId, targetConnectionId, ctx.bounds)
+      registry.setWindowSelection(ctx.windowId, {
+        activeConnectionId: targetConnectionId, displayedConnectionId: targetConnectionId,
+      })
+      const snapshot = service.list().find(({ profile }) => profile.connectionId === targetConnectionId)
+      if (snapshot !== undefined && !isConnectionOpen(snapshot.runtime)) {
+        await service.connect(targetConnectionId, ctx.windowId)
+      }
+      registry.setWindowSelection(ctx.windowId, { displayedConnectionId: targetConnectionId })
+    }
+    syncWindowTitles()
+    updateAutoHibernation()
+    return ctx.windowId
+  }
+
+  const installShellMenu = (): void => {
+    const send = (command: ShellCommand): void => {
+      // Menu accelerators always go to the most recently focused shell window.
+      const ctx = registry.mostRecentlyFocused()
+      if (ctx === undefined || ctx.shellView.webContents.isDestroyed()) return
+      ctx.shellView.webContents.focus()
+      ctx.shellView.webContents.send('shell.command', command)
+    }
+    const commandItem = (id: string, label: string, accelerator: string, command: ShellCommand): Electron.MenuItemConstructorOptions => ({
+      id, label, accelerator, click: () => send(command),
+    })
+    const template: Electron.MenuItemConstructorOptions[] = [
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      {
+        label: '实例',
+        submenu: [
+          commandItem('instances.switcher', '实例搜索与切换', 'CmdOrCtrl+K', { type: 'open-switcher' }),
+          commandItem('instances.previous', '上一个标签', 'CmdOrCtrl+Shift+[', { type: 'previous-tab' }),
+          commandItem('instances.next', '下一个标签', 'CmdOrCtrl+Shift+]', { type: 'next-tab' }),
+          ...Array.from({ length: 9 }, (_, index) => commandItem(
+            `instances.tab.${index + 1}`,
+            `切换到标签 ${index + 1}`,
+            `CmdOrCtrl+${index + 1}`,
+            { type: 'select-tab', index: index + 1 },
+          )),
+          { type: 'separator' },
+          {
+            id: 'instances.new-window',
+            label: '新建窗口',
+            accelerator: 'CmdOrCtrl+Shift+N',
+            click: () => { void openWindowNarrow(null).catch(() => undefined) },
+          },
+          { type: 'separator' },
+          {
+            id: 'instances.shortcuts.enabled',
+            label: '启用壳实例快捷键',
+            type: 'checkbox',
+            checked: true,
+            click: (menuItem) => {
+              const menu = Menu.getApplicationMenu()
+              for (const id of ['instances.switcher', 'instances.previous', 'instances.next', ...Array.from({ length: 9 }, (_, index) => `instances.tab.${index + 1}`)]) {
+                const item = menu?.getMenuItemById(id)
+                if (item != null) item.enabled = menuItem.checked
+              }
+            },
+          },
+        ],
+      },
+      {
+        label: '视图',
+        submenu: [
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { role: 'resetZoom' },
+          { type: 'separator' },
+          { role: 'togglefullscreen' },
+          ...(!app.isPackaged ? [{ role: 'toggleDevTools' as const }] : []),
+        ],
+      },
+      { role: 'windowMenu' },
+    ]
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  }
+  installShellMenu()
+
+  const assertShellSender = (event: Electron.IpcMainInvokeEvent): ShellWindowContext =>
+    assertShellSenderContext(registry, event)
   const handle = (channel: string, handler: (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown): void => {
     ipcMain.handle(channel, (event, ...args) => {
       assertShellSender(event)
       return handler(event, ...args)
     })
   }
+  const handleWithWindow = (
+    channel: string,
+    handler: (ctx: ShellWindowContext, ...args: unknown[]) => unknown,
+  ): void => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (channel === 'connection.set-active' && registry.isRetiredShellSender(event.sender)) return
+      const ctx = assertShellSender(event)
+      return handler(ctx, ...args)
+    })
+  }
 
   handle('connection.list', () => service.list())
-  handle('connection.connect', (_event, connectionId) => service.connect(connectionId as string))
+  handleWithWindow('interaction.list', (ctx) => service.listInteractionPromptsForWindow(ctx.windowId))
+  handleWithWindow('connection.connect', (ctx, connectionId) => {
+    const id = connectionId as string
+    const openOwner = service.getOpenOwnerWindowId(id)
+    if (openOwner !== undefined && openOwner !== ctx.windowId) {
+      return redirectToOwnerWindow(ctx, id, openOwner, ctx.bounds)
+    }
+    registry.setWindowSelection(ctx.windowId, { activeConnectionId: id })
+    const promise = service.connect(id, ctx.windowId)
+    syncWindowTitles()
+    return promise
+  })
   handle('connection.disconnect', (_event, connectionId) => service.disconnect(connectionId as string))
-  handle('connection.set-active', (_event, connectionId, bounds) => service.setActiveView(connectionId as string | null, bounds as Parameters<ConnectionService['setActiveView']>[1]))
+  handle('connection.disconnect-many', (_event, connectionIds) => service.disconnectMany(connectionIds))
+  handle('connection.reconnect-all', () => service.reconnectAll())
+  handleWithWindow('connection.set-active', async (ctx, connectionId, bounds, options) => {
+    const id = (connectionId as string | null) ?? null
+    if (!isValidShellRect(bounds)) throw new Error('shell_bounds_invalid')
+    const rect = bounds
+    const preserveIdentity = options !== null && typeof options === 'object' && (options as { preserveIdentity?: unknown }).preserveIdentity === true
+    const result = await service.requestWindowActive(ctx.windowId, id, rect)
+    if (result.status === 'active') {
+      registry.setWindowSelection(ctx.windowId, { activeConnectionId: id, displayedConnectionId: id, bounds: rect })
+    } else if (result.status === 'redirected' && id !== null && result.ownerWindowId !== null) {
+      await redirectToOwnerWindow(ctx, id, result.ownerWindowId, rect)
+      return
+    } else if (preserveIdentity) {
+      registry.setWindowSelection(ctx.windowId, { displayedConnectionId: null, bounds: rect })
+    } else {
+      registry.setWindowSelection(ctx.windowId, { activeConnectionId: null, displayedConnectionId: null, bounds: rect })
+    }
+    syncWindowTitles()
+    updateAutoHibernation()
+  })
+  handleWithWindow('window.get-context', (ctx) => ({
+    windowId: ctx.windowId,
+    initialConnectionId: ctx.initialConnectionId,
+    autoSelectOpen: ctx.autoSelectOpen,
+  }))
+  handle('window.open', (_event, connectionId) => openWindowNarrow(connectionId))
   handle('connection.close-view', (_event, connectionId) => service.closeInstanceView(connectionId as string))
-  handle('profile.save', (_event, input) => service.upsertProfileFromInput(input as SaveProfileInput))
-  handle('profile.delete', (_event, connectionId) => service.removeProfile(connectionId as string))
+  handle('connection.hibernate-view', (_event, connectionId) => {
+    const id = connectionId as string
+    autoHibernation?.cancel(id)
+    return service.hibernateView(id).then(() => {
+      updateAutoHibernation()
+    })
+  })
+  handle('connection.wake-view', (_event, connectionId) => service.wakeView(connectionId as string).then(() => {
+    updateAutoHibernation()
+  }))
+  handle('settings.get-auto-hibernation', () => settings.getAutoHibernationTimeoutMs())
+  handle('settings.set-auto-hibernation', async (_event, value) => {
+    const timeoutMs = await settings.setAutoHibernationTimeoutMs(value)
+    autoHibernation?.setTimeoutMs(timeoutMs)
+    updateAutoHibernation()
+    return timeoutMs
+  })
+  handle('profile.save', (_event, input) => {
+    const value = input as SaveProfileInput | SaveProfilePatchInput
+    if (value.ssh?.configPath !== undefined) {
+      const existing = service.list().find(({ profile }) => profile.connectionId === value.connectionId)
+      if (existing?.profile.ssh.configPath !== value.ssh.configPath) throw new Error('local_file_reference_required')
+    }
+    return service.upsertProfileFromInput(value)
+  })
+  handle('profile.delete', async (_event, connectionId) => {
+    const id = connectionId as string
+    autoHibernation?.cancel(id)
+    await service.removeProfile(id)
+    for (const ctx of registry.list()) {
+      if (ctx.activeConnectionId === id || ctx.displayedConnectionId === id) {
+        registry.setWindowSelection(ctx.windowId, { activeConnectionId: null, displayedConnectionId: null })
+      }
+    }
+    syncWindowTitles()
+    updateAutoHibernation()
+  })
   handle('profile.clear-web-data', (_event, connectionId) => service.clearWebData(connectionId as string))
   handle('connection.test', () => {
     throw new Error('connection_test_not_implemented')
@@ -171,8 +535,8 @@ async function createDesktopApplication(): Promise<void> {
     const value = input as { promptId: string; reply: { kind: 'secret'; value: string } | { kind: 'cancel' } }
     return askpass.respond(value.promptId, value.reply)
   })
-  handle('diagnostics.export', async () => {
-    const result = await dialog.showSaveDialog(window, {
+  handleWithWindow('diagnostics.export', async (ctx) => {
+    const result = await dialog.showSaveDialog(ctx.window, {
       title: '导出脱敏诊断',
       defaultPath: join(app.getPath('downloads'), 'dsh-desktop-diagnostics.json'),
       properties: ['createDirectory', 'showOverwriteConfirmation'],
@@ -192,30 +556,108 @@ async function createDesktopApplication(): Promise<void> {
     await writeFile(result.filePath, `${JSON.stringify(content, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
     return { path: result.filePath, exportedAt }
   })
+  handleWithWindow('ssh-config.select', async (ctx) => {
+    const result = await dialog.showOpenDialog(ctx.window, {
+      title: '选择 SSH Config 文件',
+      defaultPath: join(app.getPath('home'), '.ssh', 'config'),
+      properties: ['openFile'],
+    })
+    if (result.canceled || result.filePaths[0] === undefined) return { canceled: true }
+    return sshConfig?.select(result.filePaths[0]) ?? { canceled: true }
+  })
+  handle('ssh-config.preview', (_event, input) => {
+    const value = input as { selectionToken: string; aliases: unknown }
+    if (sshConfig === undefined) throw new Error('connection_service_unavailable')
+    return sshConfig.preview(value.selectionToken, value.aliases)
+  })
+  handle('ssh-config.import', (_event, input) => {
+    const value = input as { previewToken: string; items: unknown }
+    if (sshConfig === undefined) throw new Error('connection_service_unavailable')
+    return sshConfig.import(value.previewToken, value.items)
+  })
+  handleWithWindow('profile-transfer.export', async (ctx) => {
+    const result = await dialog.showSaveDialog(ctx.window, {
+      title: '导出连接配置（不含秘密）',
+      defaultPath: join(app.getPath('downloads'), 'dsh-desktop-profiles.json'),
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    })
+    if (result.canceled || result.filePath === undefined) return { canceled: true }
+    if (profileTransfers === undefined) throw new Error('connection_service_unavailable')
+    return profileTransfers.export(result.filePath)
+  })
+  handleWithWindow('profile-transfer.preview', async (ctx) => {
+    const result = await dialog.showOpenDialog(ctx.window, {
+      title: '导入连接配置',
+      defaultPath: app.getPath('downloads'),
+      filters: [{ name: 'DSH 配置 JSON', extensions: ['json'] }],
+      properties: ['openFile'],
+    })
+    if (result.canceled || result.filePaths[0] === undefined) return { canceled: true }
+    if (profileTransfers === undefined) throw new Error('connection_service_unavailable')
+    return profileTransfers.preview(result.filePaths[0])
+  })
+  handleWithWindow('profile-transfer.select-reference', async (_ctx, input) => {
+    const kind = input as LocalFileReferenceKind
+    if (kind !== 'ssh_config' && kind !== 'private_key') throw new Error('profile_invalid')
+    const result = await dialog.showOpenDialog(_ctx.window, {
+      title: kind === 'ssh_config' ? '重新选择 SSH Config' : '重新选择私钥文件',
+      properties: ['openFile'],
+    })
+    if (result.canceled || result.filePaths[0] === undefined) return { canceled: true }
+    if (profileTransfers === undefined) throw new Error('connection_service_unavailable')
+    return profileTransfers.selectReference(kind, result.filePaths[0])
+  })
+  handle('profile-transfer.apply', (_event, input) => {
+    if (profileTransfers === undefined) throw new Error('connection_service_unavailable')
+    return profileTransfers.apply(input as ApplyProfileImportInput)
+  })
 
   powerMonitor.on('resume', () => {
     void service.powerResume().catch(() => undefined)
   })
-  const loadRenderer = async (): Promise<void> => {
-    if (smokeMode) {
-      process.stdout.write(`${JSON.stringify({
-        type: 'desktop_smoke_files', packaged: app.isPackaged,
-        rendererExists: existsSync(rendererPath), preloadExists: existsSync(preloadPath),
-      })}\n`)
-    }
-    const developmentUrl = process.env.ELECTRON_RENDERER_URL
-    if (developmentUrl !== undefined) await shellView.webContents.loadURL(developmentUrl)
-    else await shellView.webContents.loadURL(shellUrl)
-    if (smokeMode) {
-      const bridge = await shellView.webContents.executeJavaScript('typeof window.dshcDesktop', true) as unknown
-      if (bridge !== 'object') throw new Error('shell_bridge_unavailable')
-      smokeStage('shell_bridge_verified')
-    }
-  }
-  await loadRenderer()
+  await loadShellRenderer(mainCtx, smokeMode)
   smokeStage('renderer_loaded')
-  if (!smokeMode) window.show()
   if (smokeMode) {
+    const shellCheck = await mainCtx.shellView.webContents.executeJavaScript(`(async () => {
+      const api = window.dshcDesktop
+      const [context, connections, prompts, timeout] = await Promise.all([
+        api.getWindowContext(), api.listConnections(), api.listInteractionPrompts(), api.getAutoHibernationTimeout(),
+      ])
+      await api.setActiveView(null, { x: 252, y: 70, width: 900, height: 600 })
+      return { context, connections: connections.length, prompts: prompts.length, timeout }
+    })()`, true) as { context?: { windowId?: unknown } }
+    if (shellCheck.context?.windowId !== mainCtx.windowId) throw new Error('shell_ipc_smoke_failed')
+    smokeStage('shell_ipc_verified')
+  }
+  if (!smokeMode) mainCtx.window.show()
+  syncWindowTitles()
+  if (smokeMode) {
+    // Real multi-window smoke: create a second BaseWindow, verify distinct id + Preload getWindowContext,
+    // close it and confirm registry cleanup. Never disables sandbox or passes --no-sandbox.
+    const secondWindowId = await openWindowNarrow(null)
+    const secondCtx = registry.get(secondWindowId)
+    if (secondCtx === undefined || secondWindowId === mainCtx.windowId) throw new Error('multi_window_create_failed')
+    const preloadContext = await secondCtx.shellView.webContents.executeJavaScript(
+      'window.dshcDesktop.getWindowContext()', true,
+    ) as { windowId?: unknown }
+    if (preloadContext?.windowId !== secondWindowId) throw new Error('multi_window_context_mismatch')
+    const closed = new Promise<void>((resolve) => secondCtx.window.once('closed', () => resolve()))
+    secondCtx.window.close()
+    await Promise.race([
+      closed,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('multi_window_close_timeout')), 5_000)),
+    ])
+    if (registry.get(secondWindowId) !== undefined || registry.list().length !== 1) {
+      throw new Error('multi_window_registry_leak')
+    }
+    process.stdout.write(`${JSON.stringify({
+      type: 'desktop_multi_window_smoke_ok',
+      mainWindowId: mainCtx.windowId,
+      secondWindowId,
+      contextWindowId: preloadContext.windowId,
+      remainingWindows: registry.list().length,
+      sandbox: true,
+    })}\n`)
     process.stdout.write(`${JSON.stringify({ type: 'desktop_smoke_ok', profiles: service.list().length, sandbox: true })}\n`)
     app.quit()
   }
@@ -224,6 +666,9 @@ async function createDesktopApplication(): Promise<void> {
     if (quitting) return
     event.preventDefault()
     quitting = true
+    sshConfig?.shutdown()
+    profileTransfers?.shutdown()
+    autoHibernation?.dispose()
     void Promise.allSettled([service.shutdown(), views.shutdown(), askpass.shutdown()]).then(() => {
       app.exit(0)
     })
@@ -232,7 +677,6 @@ async function createDesktopApplication(): Promise<void> {
 
 app.whenReady().then(async () => {
   smokeStage('app_ready')
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }]))
   await createDesktopApplication()
 }).catch((error: unknown) => {
   process.stderr.write(`desktop_start_failed: ${error instanceof Error ? error.message : 'unknown'}\n`)

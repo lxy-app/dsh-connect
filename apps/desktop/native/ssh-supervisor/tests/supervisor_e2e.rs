@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -79,6 +79,18 @@ fn wait_for_file_json(path: &Path, timeout: Duration) -> Value {
 fn pid_exists(pid: u32) -> bool {
     unsafe {
         if libc::kill(pid as i32, 0) == 0 {
+            #[cfg(target_os = "linux")]
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                // A reaped-by-init orphan may remain a zombie in a container: kill(0) succeeds,
+                // but it is not a live OpenSSH process or an active process-group member.
+                if stat
+                    .rsplit(") ")
+                    .next()
+                    .is_some_and(|state| state.starts_with('Z'))
+                {
+                    return false;
+                }
+            }
             return true;
         }
         io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
@@ -1379,6 +1391,224 @@ fn parent_sigkill_via_kqueue_kills_groups_and_controlpath_under_5s_with_stdin_op
     // Clean tracked pgids vector entry so Drop doesn't signal a reused PGID later.
     h.tracked_pgids.retain(|pg| *pg != m_gchild as i32);
     drop(data);
+}
+
+fn make_tmp_isolated_home(tag: &str, counter: u32) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "dshc-pj-home-e2e-{tag}-{}-{counter}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let ssh_dir = dir.join(".ssh");
+    fs::create_dir(&ssh_dir).unwrap();
+    fs::write(ssh_dir.join("config"), b"Host *\n").unwrap();
+    dir
+}
+
+struct TempPathGuard(Vec<PathBuf>);
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        for p in self.0.iter().rev() {
+            let Ok(md) = fs::symlink_metadata(p) else {
+                continue;
+            };
+            if md.file_type().is_symlink() || md.is_file() {
+                let _ = fs::remove_file(p);
+            } else if md.is_dir() {
+                let _ = fs::remove_dir_all(p);
+            }
+        }
+    }
+}
+
+#[test]
+fn normal_stop_removes_registered_isolated_home_and_refuses_forged_or_symlink_paths() {
+    let mut cleanup = TempPathGuard(Vec::new());
+    let mut h = Harness::spawn(&[]);
+    let stamp = 1u32;
+
+    // 1. Valid registered isolated HOME: removed on normal `stop` after master & channel cleanup.
+    let home_ok = make_tmp_isolated_home("stop-ok", stamp);
+    cleanup.0.push(home_ok.clone());
+    let m1 = h.start_master(
+        "att-home-stop",
+        "ok.invalid",
+        json!({ "homePath": home_ok.to_string_lossy() }),
+    );
+    let m1_pid = m1["pid"].as_u64().unwrap() as u32;
+    let cp1 = m1["controlPath"].as_str().unwrap().to_owned();
+    let mcap1 = h.read_master_capture(&cp1, m1_pid);
+    assert_eq!(mcap1["env"]["HOME"], json!(home_ok.to_string_lossy()));
+    let data_path = h.data_socket_path().to_owned();
+    let data_token = h.data_token().to_owned();
+    let data = h.auth_data(&data_path, &data_token);
+    let c1 = h.start_channel("att-home-stop", "ch-home-stop", 81, 65003);
+    let c1_pid = c1["pid"].as_u64().unwrap() as u32;
+    let ccap1 = h.read_channel_capture(&cp1, c1_pid);
+    assert_eq!(ccap1["env"]["HOME"], json!(home_ok.to_string_lossy()));
+    assert!(home_ok.exists());
+    let stop1 = h.request_ok(json!({"cmd": "stop", "attemptId": "att-home-stop"}));
+    assert_eq!(stop1["stoppedMaster"], json!(true));
+    assert!(
+        !home_ok.exists(),
+        "registered isolated home removed on stop"
+    );
+    assert!(!Path::new(&cp1).exists(), "ControlPath removed on stop");
+
+    // 2. Nested dir (basename matches prefix, but parent != OS tmpdir realpath): NOT deleted.
+    let decoy_parent =
+        std::env::temp_dir().join(format!("dshc-pj-e2e-decoy-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&decoy_parent);
+    fs::create_dir(&decoy_parent).unwrap();
+    fs::set_permissions(&decoy_parent, fs::Permissions::from_mode(0o700)).unwrap();
+    cleanup.0.push(decoy_parent.clone());
+    let nested_home = decoy_parent.join("dshc-pj-home-nested-e2e");
+    fs::create_dir(&nested_home).unwrap();
+    fs::set_permissions(&nested_home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(nested_home.join("keep.txt"), b"keep").unwrap();
+
+    h.start_master(
+        "att-forged-nested",
+        "ok.invalid",
+        json!({ "homePath": nested_home.to_string_lossy() }),
+    );
+    h.request_ok(json!({"cmd": "stop", "attemptId": "att-forged-nested"}));
+    assert!(
+        nested_home.join("keep.txt").exists(),
+        "nested non-tmpdir-parent dir must survive stop"
+    );
+
+    // 3. Symlink directory in tmpdir named with valid prefix pointing to victim: neither deleted.
+    let victim = decoy_parent.join("victim");
+    fs::create_dir(&victim).unwrap();
+    fs::write(victim.join("marker"), b"safe").unwrap();
+    let symlink_home =
+        std::env::temp_dir().join(format!("dshc-pj-home-e2e-symlink-{}", std::process::id()));
+    cleanup.0.push(symlink_home.clone());
+    let _ = fs::remove_file(&symlink_home);
+    std::os::unix::fs::symlink(&victim, &symlink_home).unwrap();
+    h.start_master(
+        "att-symlink-home",
+        "ok.invalid",
+        json!({ "homePath": symlink_home.to_string_lossy() }),
+    );
+    h.request_ok(json!({"cmd": "stop", "attemptId": "att-symlink-home"}));
+    assert!(fs::symlink_metadata(&symlink_home)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(
+        victim.join("marker").exists(),
+        "symlink target must never be deleted"
+    );
+
+    // 4. Wrong prefix directory in tmpdir and non-existent path: not deleted / stop never errors.
+    let wrong_prefix =
+        std::env::temp_dir().join(format!("dshc-not-isolated-{}", std::process::id()));
+    cleanup.0.push(wrong_prefix.clone());
+    let _ = fs::remove_dir_all(&wrong_prefix);
+    fs::create_dir(&wrong_prefix).unwrap();
+    h.start_master(
+        "att-wrong-prefix",
+        "ok.invalid",
+        json!({ "homePath": wrong_prefix.to_string_lossy() }),
+    );
+    let stop_wp = h.request(json!({"cmd": "stop", "attemptId": "att-wrong-prefix"}));
+    assert_eq!(stop_wp["ok"], json!(true));
+    assert!(
+        wrong_prefix.exists(),
+        "wrong prefix dir must not be removed"
+    );
+
+    let missing_home =
+        std::env::temp_dir().join(format!("dshc-pj-home-e2e-missing-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&missing_home);
+    h.start_master(
+        "att-missing-home",
+        "ok.invalid",
+        json!({ "homePath": missing_home.to_string_lossy() }),
+    );
+    let stop_missing = h.request(json!({"cmd": "stop", "attemptId": "att-missing-home"}));
+    assert_eq!(
+        stop_missing["ok"],
+        json!(true),
+        "non-existent homePath stop must succeed without error"
+    );
+    assert!(!missing_home.exists());
+
+    // 5. Direct connection without homePath: HOME env unchanged and sentinel directory untouched.
+    let sentinel = make_tmp_isolated_home("sentinel-unrelated", 99);
+    cleanup.0.push(sentinel.clone());
+    let m_direct = h.start_master("att-direct-no-home", "ok.invalid", json!({}));
+    let d_pid = m_direct["pid"].as_u64().unwrap() as u32;
+    let d_cp = m_direct["controlPath"].as_str().unwrap().to_owned();
+    let d_cap = h.read_master_capture(&d_cp, d_pid);
+    assert_eq!(d_cap["env"]["HOME"], json!(std::env::var("HOME").unwrap()));
+    h.request_ok(json!({"cmd": "stop", "attemptId": "att-direct-no-home"}));
+    assert!(sentinel.exists(), "unrelated sentinel dir must survive");
+
+    drop(data);
+    h.shutdown_clean();
+}
+
+#[test]
+fn parent_sigkill_removes_registered_isolated_home_via_supervisor_spec_home_path() {
+    let fake = fake_ssh_bin().to_path_buf();
+    let mut cleanup = TempPathGuard(Vec::new());
+    let mut h = Harness::spawn_inner(Some(&fake), &[]);
+
+    let home_pj = make_tmp_isolated_home("pkill", 7);
+    cleanup.0.push(home_pj.clone());
+    let home_other = make_tmp_isolated_home("pkill-other-keep", 8);
+    cleanup.0.push(home_other.clone());
+
+    let m = h.start_master(
+        "att-pkill-home",
+        "example.invalid",
+        json!({ "homePath": home_pj.to_string_lossy() }),
+    );
+    let master_pid = m["pid"].as_u64().unwrap() as u32;
+    let cp = m["controlPath"].as_str().unwrap().to_owned();
+    let data_path = h.data_socket_path().to_owned();
+    let data_token = h.data_token().to_owned();
+    let data = h.auth_data(&data_path, &data_token);
+    let c = h.start_channel("att-pkill-home", "ch-pkill-home", 91, 65003);
+    let c_pid = c["pid"].as_u64().unwrap() as u32;
+    assert!(home_pj.exists() && Path::new(&cp).exists());
+    let session_dir = h.session_dir();
+    let sup_pid = h.hello()["pid"].as_u64().unwrap() as u32;
+
+    // SIGKILL only real parent helper while keeping supervisor stdin pipe open.
+    let t0 = Instant::now();
+    h.child.kill().expect("SIGKILL helper parent");
+    let _ = h.child.wait();
+
+    assert!(wait_pid_gone(master_pid, Duration::from_secs(5)));
+    assert!(wait_pid_gone(c_pid, Duration::from_secs(5)));
+    assert!(wait_pid_gone(sup_pid, Duration::from_secs(5)));
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "parent-death cleanup exceeded 5s: {:?}",
+        t0.elapsed()
+    );
+    assert!(
+        !Path::new(&cp).exists(),
+        "ControlPath removed on parent death"
+    );
+    assert!(!session_dir.exists(), "session dir removed on parent death");
+    assert!(
+        !home_pj.exists(),
+        "isolated HOME removed by supervisor spec.home_path on parent death"
+    );
+    assert!(
+        home_other.exists(),
+        "other unregistered isolated HOME untouched"
+    );
+
+    drop(data);
+    h.tracked_pgids.clear();
 }
 
 #[test]

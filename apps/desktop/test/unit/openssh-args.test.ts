@@ -70,6 +70,59 @@ describe('OpenSSH argv contracts', () => {
     expect(() => validateControlPath(`/tmp/${'x'.repeat(MAX_CONTROL_PATH_BYTES)}`)).toThrow('control_path_too_long')
   })
 
+  it('passes configPath as an adjacent -F pair on Master, channel and check without masking ProxyJump', () => {
+    const configPath = '/tmp/dshc custom configs/ssh_config'
+    const withConfig = { ...options, configPath }
+    const masters = [buildMasterArgs(withConfig, 'batch'), buildMasterArgs(withConfig, 'interactive')]
+    const channels = [buildChannelArgs(withConfig)]
+    const checks = [buildMasterCheckArgs(withConfig)]
+    for (const args of [...masters, ...channels, ...checks]) {
+      const fIndex = args.indexOf('-F')
+      expect(fIndex).toBeGreaterThan(0)
+      expect(args[fIndex + 1]).toBe(configPath)
+      expect(args.filter((a) => a === '-F')).toHaveLength(1)
+      expect(args.at(-1)).toBe(options.target)
+    }
+    for (const args of [...masters, ...channels]) {
+      expect(args).toContain('KnownHostsCommand=none')
+      expect(args.some((a) => a.startsWith('ProxyJump=') || a.startsWith('ProxyCommand='))).toBe(false)
+    }
+
+    for (const args of [
+      buildMasterArgs(options, 'batch'),
+      buildChannelArgs(options),
+      buildMasterCheckArgs(options),
+    ]) {
+      expect(args).not.toContain('-F')
+      expect(args).not.toContain('configPath')
+    }
+  })
+
+  it('rejects invalid configPath on Master/channel/check and leading-dash hostnames on keyscan', () => {
+    const badPaths = [
+      '',
+      'relative.conf',
+      '../config',
+      '-F',
+      ' /tmp/config',
+      '/tmp/config ',
+      '/tmp/config\0bad',
+      '/tmp/config\nbad',
+      `/${'秘'.repeat(342)}`,
+    ]
+    for (const configPath of badPaths) {
+      expect(() => buildMasterArgs({ ...options, configPath }, 'batch')).toThrow('ssh_config_path_invalid')
+      expect(() => buildChannelArgs({ ...options, configPath })).toThrow('ssh_config_path_invalid')
+      expect(() => buildMasterCheckArgs({ ...options, configPath })).toThrow('ssh_config_path_invalid')
+    }
+
+    for (const hostname of ['-oProxyCommand=x', '-T', '-p', '--help', '', 'bad\nhost', 'host\u0000name']) {
+      expect(() => buildKeyscanArgs(hostname, 22)).toThrow('ssh_hostname_invalid')
+    }
+    expect(buildKeyscanArgs('dev.example.com', 2222)).toEqual(['-T', '5', '-p', '2222', 'dev.example.com'])
+    expect(buildKeyscanArgs('::1', 22)).toEqual(['-T', '5', '-p', '22', '::1'])
+  })
+
   it('quotes config paths without executing shell syntax', () => {
     expect(quoteSshConfigValue('/tmp/a b/$(touch nope)/"x"')).toBe('"/tmp/a b/$(touch nope)/\\"x\\""')
   })

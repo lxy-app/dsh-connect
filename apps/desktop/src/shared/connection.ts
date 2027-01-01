@@ -10,7 +10,10 @@ import {
   isCanonicalUuid,
   isPlainRecord,
   isValidIsoDateTime,
+  isValidPort,
   isValidProfileRevision,
+  isValidSshTarget,
+  isValidSshUser,
   type ValidationIssue,
 } from './profile.js'
 
@@ -33,12 +36,17 @@ export type ConnectionPhase = (typeof CONNECTION_PHASES)[number]
 export const DESIRED_STATES = ['connected', 'disconnected'] as const
 export type DesiredState = (typeof DESIRED_STATES)[number]
 
+/** Orthogonal local WebView lifecycle state; link health stays on ConnectionPhase (ready/degraded). */
+export const VIEW_STATES = ['none', 'creating', 'active', 'hibernated'] as const
+export type ViewState = (typeof VIEW_STATES)[number]
+
 /** All stable error codes from docs/34 §9.1 plus ssh_unknown_failure from §9.1 text. */
 export const SAFE_ERROR_CODES = [
   'profile_invalid',
   'ssh_option_unsupported',
   'host_key_unknown',
   'host_key_changed',
+  'proxy_host_key_unverified',
   'dns_failed',
   'network_unreachable',
   'ssh_auth_failed',
@@ -96,13 +104,21 @@ export interface RuntimeConnection {
   listener?: ListenerRuntime
   tunnel?: TunnelRuntime
   webContentsId?: number
+  viewState: ViewState
+  hibernatedAt?: string
   retryCount: number
   nextRetryAt?: string
   lastError?: SafeConnectionError
 }
 
+/** Whether this profile represents a user-opened workspace rather than a clean, closed entry. */
+export function isConnectionOpen(runtime: Pick<RuntimeConnection, 'desiredState' | 'phase'>): boolean {
+  return runtime.desiredState === 'connected' || runtime.phase === 'error'
+}
+
 const SAFE_ERROR_CODE_SET: ReadonlySet<string> = new Set(SAFE_ERROR_CODES)
 const CONNECTION_PHASE_SET: ReadonlySet<string> = new Set(CONNECTION_PHASES)
+const VIEW_STATE_SET: ReadonlySet<string> = new Set(VIEW_STATES)
 const CONTROL_CHARS_RE = /[\p{Cc}\u2028\u2029]/u
 const SIGNAL_RE = /^[A-Za-z0-9]{1,32}$/
 const MAX_STDERR_SCAN = 8192
@@ -115,12 +131,17 @@ export function isConnectionPhase(value: unknown): value is ConnectionPhase {
   return typeof value === 'string' && CONNECTION_PHASE_SET.has(value)
 }
 
+export function isViewState(value: unknown): value is ViewState {
+  return typeof value === 'string' && VIEW_STATE_SET.has(value)
+}
+
 /** Fixed, non-secret descriptions. Never derived from stderr or profile input. */
 export const SAFE_ERROR_MESSAGES: Readonly<Record<SafeErrorCode, string>> = {
   profile_invalid: '连接配置无效，请修改配置后重试',
   ssh_option_unsupported: 'SSH 配置包含当前不支持的选项（如跳板或代理命令）',
   host_key_unknown: '首次连接主机，需要核对并确认主机密钥指纹',
   host_key_changed: '主机密钥与已信任记录不一致，已阻止连接',
+  proxy_host_key_unverified: '跳板或目标主机密钥未预先信任，已阻止连接',
   dns_failed: '无法解析 SSH 目标主机名',
   network_unreachable: '网络不可达或无法连接 SSH 端口',
   ssh_auth_failed: 'SSH 认证失败，请检查凭据或认证方式',
@@ -341,26 +362,91 @@ export function classifyWebProbeOutcome(outcome: WebProbeOutcome): SafeConnectio
   }
 }
 
+export interface ProxyJumpSpec {
+  user?: string
+  host: string
+  port?: number
+}
+
+const PROXY_JUMP_FORBIDDEN_CHARS_RE = /[\s\p{Cc}\p{Cf},\[\]\/\\]/u
+
 /**
- * Checks `ssh -G` resolved config for unsupported MVP options (docs/34 §5.2).
- * Returns ssh_option_unsupported when proxyjump / proxycommand / active remotecommand is present.
+ * Parses an approved single-hop ProxyJump `[user@]host[:port]` for Agent-based pre-trusted chaining.
+ * Returns null for `none`, empty values, comma multi-hop, URIs, bracketed/complex IPv6, wildcards,
+ * or unsafe user/host/port characters. Pure string logic — never executes or resolves anything.
+ */
+export function parseProxyJump(value: string): ProxyJumpSpec | null {
+  if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) return null
+  if (value.toLowerCase() === 'none') return null
+  if (value.includes('://') || PROXY_JUMP_FORBIDDEN_CHARS_RE.test(value)) return null
+
+  let rest = value
+  let user: string | undefined
+  const at = value.indexOf('@')
+  if (at >= 0) {
+    if (value.lastIndexOf('@') !== at) return null
+    const userPart = value.slice(0, at)
+    if (!isValidSshUser(userPart)) return null
+    user = userPart
+    rest = value.slice(at + 1)
+  }
+  if (rest.length === 0) return null
+
+  let host = rest
+  let port: number | undefined
+  const colon = rest.indexOf(':')
+  if (colon >= 0) {
+    if (rest.lastIndexOf(':') !== colon) return null
+    host = rest.slice(0, colon)
+    const portText = rest.slice(colon + 1)
+    if (!/^[0-9]+$/u.test(portText)) return null
+    const parsedPort = Number(portText)
+    if (!isValidPort(parsedPort)) return null
+    port = parsedPort
+  }
+
+  if (host.includes(':') || host.includes('*') || host.includes('?') || !isValidSshTarget(host)) return null
+  return {
+    ...(user !== undefined ? { user } : {}),
+    host,
+    ...(port !== undefined ? { port } : {}),
+  }
+}
+
+export interface SshOptionSupportOptions {
+  /**
+   * Opt-in single-hop ProxyJump allowance. Even when true, multi-hop / URI / malformed
+   * ProxyJump values are rejected; the caller must separately enforce authMethod === 'agent'.
+   * Defaults to false so existing MVP callers remain closed by default.
+   */
+  allowProxyJump?: boolean
+}
+
+/**
+ * Checks `ssh -G` resolved config for unsupported options.
+ * ProxyCommand / RemoteCommand / KnownHostsCommand are ALWAYS rejected when active.
+ * ProxyJump is rejected unless explicitly opted in via allowProxyJump AND it parses as a
+ * single-hop `[user@]host[:port]` target (multi-hop/URI jumps still return ssh_option_unsupported).
  */
 export function checkSshOptionSupport(
   effectiveConfig: Readonly<Record<string, string | undefined>>,
+  options?: SshOptionSupportOptions,
 ): SafeConnectionError | null {
   const normalized: Record<string, string> = Object.create(null) as Record<string, string>
   for (const [key, value] of Object.entries(effectiveConfig)) {
     if (typeof value === 'string') normalized[key.toLowerCase()] = value.trim()
   }
-  for (const key of ['proxyjump', 'proxycommand']) {
+  for (const key of ['proxycommand', 'remotecommand', 'knownhostscommand'] as const) {
     const value = normalized[key]
     if (value !== undefined && value !== '' && value.toLowerCase() !== 'none') {
       return createSafeConnectionError('ssh_option_unsupported')
     }
   }
-  const remoteCommand = normalized['remotecommand']
-  if (remoteCommand !== undefined && remoteCommand !== '' && remoteCommand.toLowerCase() !== 'none') {
-    return createSafeConnectionError('ssh_option_unsupported')
+  const proxyJump = normalized['proxyjump']
+  if (proxyJump !== undefined && proxyJump !== '' && proxyJump.toLowerCase() !== 'none') {
+    if (options?.allowProxyJump !== true || parseProxyJump(proxyJump) === null) {
+      return createSafeConnectionError('ssh_option_unsupported')
+    }
   }
   return null
 }
@@ -435,6 +521,8 @@ const RUNTIME_KEYS = [
   'listener',
   'tunnel',
   'webContentsId',
+  'viewState',
+  'hibernatedAt',
   'retryCount',
   'nextRetryAt',
   'lastError',
@@ -577,6 +665,10 @@ function collectRuntimeIssues(
   if (isConnectionPhase(value.phase)) phase = value.phase
   else pushIssue(issues, 'phase', 'invalid_phase', 'phase must be a known ConnectionPhase')
 
+  let viewState: ViewState | undefined
+  if (isViewState(value.viewState)) viewState = value.viewState
+  else pushIssue(issues, 'viewState', 'invalid_view_state', 'viewState must be a known ViewState')
+
   const localOriginOk = isCanonicalLocalOrigin(value.localOrigin)
   if (!localOriginOk) pushIssue(issues, 'localOrigin', 'invalid_local_origin', 'localOrigin must be canonical http://127.0.0.1:<port>')
 
@@ -636,6 +728,12 @@ function collectRuntimeIssues(
     }
   }
 
+  let hibernatedAt: string | undefined
+  if (value.hibernatedAt !== undefined) {
+    if (typeof value.hibernatedAt === 'string' && isValidIsoDateTime(value.hibernatedAt)) hibernatedAt = value.hibernatedAt
+    else pushIssue(issues, 'hibernatedAt', 'invalid_timestamp', 'hibernatedAt must be an ISO 8601 timestamp')
+  }
+
   const retryCountOk = typeof value.retryCount === 'number' && Number.isSafeInteger(value.retryCount) && value.retryCount >= 0
   if (!retryCountOk) pushIssue(issues, 'retryCount', 'invalid_retry_count', 'retryCount must be a non-negative safe integer')
 
@@ -660,6 +758,21 @@ function collectRuntimeIssues(
     if (listener || tunnel || webContentsId !== undefined || nextRetryAt !== undefined) {
       pushIssue(issues, 'phase', 'inconsistent_disconnected_resources', 'disconnected phase must not hold listener/tunnel/view/retry')
     }
+    if (viewState !== undefined && viewState !== 'none') {
+      pushIssue(issues, 'viewState', 'inconsistent_disconnected_view_state', 'disconnected phase requires viewState none')
+    }
+  }
+  if (viewState === 'active' && webContentsId === undefined) {
+    pushIssue(issues, 'viewState', 'active_requires_web_contents_id', 'active viewState requires webContentsId')
+  }
+  if (viewState !== undefined && viewState !== 'active' && webContentsId !== undefined) {
+    pushIssue(issues, 'webContentsId', 'non_active_view_web_contents_id', 'webContentsId is only allowed when viewState is active')
+  }
+  if (viewState === 'hibernated' && (phase === 'disconnecting' || phase === 'disconnected')) {
+    pushIssue(issues, 'viewState', 'disconnecting_cannot_be_hibernated', 'disconnecting/disconnected cannot be hibernated')
+  }
+  if (hibernatedAt !== undefined && viewState !== 'hibernated') {
+    pushIssue(issues, 'hibernatedAt', 'hibernated_at_requires_hibernated', 'hibernatedAt is only allowed when viewState is hibernated')
   }
   if (phase === 'disconnecting' && desiredState !== 'disconnected') {
     pushIssue(issues, 'desiredState', 'inconsistent_desired_state', 'disconnecting requires disconnected desiredState')
@@ -668,7 +781,7 @@ function collectRuntimeIssues(
     pushIssue(issues, 'desiredState', 'inconsistent_desired_state', 'degraded/reconnecting require connected desiredState')
   }
 
-  if (issues.length > 0 || !connectionIdOk || !revisionOk || !generationOk || !attemptIdOk || !desiredState || !phase || !localOriginOk || !retryCountOk) {
+  if (issues.length > 0 || !connectionIdOk || !revisionOk || !generationOk || !attemptIdOk || !desiredState || !phase || !viewState || !localOriginOk || !retryCountOk) {
     return { issues, parsed: null }
   }
 
@@ -680,11 +793,13 @@ function collectRuntimeIssues(
     desiredState,
     phase,
     localOrigin: value.localOrigin as string,
+    viewState,
     retryCount: value.retryCount as number,
   }
   if (listener !== undefined) base.listener = listener
   if (tunnel !== undefined) base.tunnel = tunnel
   if (webContentsId !== undefined) base.webContentsId = webContentsId
+  if (hibernatedAt !== undefined) base.hibernatedAt = hibernatedAt
   if (nextRetryAt !== undefined) base.nextRetryAt = nextRetryAt
   if (lastError !== undefined) base.lastError = lastError
 

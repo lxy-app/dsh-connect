@@ -3,7 +3,9 @@
 
 use std::io;
 
-use crate::sys::{process_exists, set_cloexec};
+use crate::sys::process_exists;
+#[cfg(target_os = "macos")]
+use crate::sys::set_cloexec;
 
 pub struct ParentWatcher {
     expected_pid: i32,

@@ -41,6 +41,7 @@ function runtimeReady(): RuntimeConnection {
     listener: { owner: 'electron-main', activeChannels: 0 },
     tunnel: { masterPid: 4242, controlPath: '/tmp/dshc-abc/sock', startedAt: NOW },
     webContentsId: 7,
+    viewState: 'active',
     retryCount: 0,
   }
 }
@@ -68,12 +69,13 @@ describe('ConnectionPhase and SafeErrorCode completeness', () => {
     }
   })
 
-  it('includes every stable error code from docs/34 §9.1 plus ssh_unknown_failure', () => {
+  it('includes every stable error code from docs/34 §9.1 plus ssh_unknown_failure and proxy_host_key_unverified', () => {
     const expected: SafeErrorCode[] = [
       'profile_invalid',
       'ssh_option_unsupported',
       'host_key_unknown',
       'host_key_changed',
+      'proxy_host_key_unverified',
       'dns_failed',
       'network_unreachable',
       'ssh_auth_failed',
@@ -145,6 +147,7 @@ describe('RuntimeConnection & SafeConnectionError strict DTO validation', () => 
       desiredState: 'disconnected',
       phase: 'disconnected',
       localOrigin: 'http://127.0.0.1:41000',
+      viewState: 'none',
       retryCount: 0,
     }
     expect(isRuntimeConnection(disconnected)).toBe(true)
