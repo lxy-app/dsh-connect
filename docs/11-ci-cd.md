@@ -20,7 +20,7 @@ dry-run 可能读写 GitHub Actions 的依赖与构建缓存；CLI dry-run 还�
 - `main`、`develop`、`v0.4` 分支推送。
 - 手动 `workflow_dispatch`；此时变更检测直接输出 `full=true`，运行全部组件检查和 actionlint。
 
-工作流使用 Node.js 24、Rust 1.100.1 和 PostgreSQL 18；`Workflow Lint` 下载固定版本 `actionlint` v1.7.7 官方发布包并校验 SHA256 后检查 `.github/workflows/*.yml` 语法，不安装额外语言运行时。`Rust Server + PostgreSQL 18` 与 `Rust Cross-component E2E` 两个 job 都在 job `env` 中显式设置 `DSH_CONNECT_REQUIRE_PG: '1'`；其中 `server_rs` 同时设置 `DSH_CONNECT_TEST_DATABASE_URL`，Rust PG 集成测试在该 URL 缺失或为空时失败而不是跳过。
+工作流使用 Node.js 26、Rust 1.100.1 和 PostgreSQL 18；`Workflow Lint` 下载固定版本 `actionlint` v1.7.7 官方发布包并校验 SHA256 后检查 `.github/workflows/*.yml` 语法，不安装额外语言运行时。`Rust Server + PostgreSQL 18` 与 `Rust Cross-component E2E` 两个 job 都在 job `env` 中显式设置 `DSH_CONNECT_REQUIRE_PG: '1'`；其中 `server_rs` 同时设置 `DSH_CONNECT_TEST_DATABASE_URL`，Rust PG 集成测试在该 URL 缺失或为空时失败而不是跳过。
 
 下表与 `.github/workflows/ci.yml` 的真实 job 一一对应（括号内为 job id），job 内部的步骤或测试文件不另列为独立 job：
 

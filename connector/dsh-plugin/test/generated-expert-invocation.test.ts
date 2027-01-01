@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { apply } from '../src/index.js';
 import type { HostContext, SessionController, SessionFollowFrame, WebRoute } from '../src/host-api.js';
+import { FileStateStore } from '../src/lib/file-state-store.js';
 import { fixtureWorkspaceRegistry } from './workspace-fixture.js';
 
 const metadata = JSON.stringify({ name: 'quality-mentor', expertType: 'agent', displayName: '质量导师',
@@ -45,16 +46,19 @@ interface FakeHost {
 /** A Host double with a real generated-expert directory and a minimal Skill registry. */
 async function host(t: TestContext, options: { skills: boolean; listen: boolean }): Promise<FakeHost> {
   const root = await mkdtemp(join(tmpdir(), 'dsc-invocation-'));
+  const stateFile = join(root, 'connector.json');
   const previousHome = process.env.DSH_HOME;
   const previousState = process.env.DSH_CONNECT_STATE_FILE;
-  t.after(() => {
-    void rm(root, { recursive: true, force: true });
+  t.after(async () => {
     if (previousHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = previousHome;
     if (previousState === undefined) delete process.env.DSH_CONNECT_STATE_FILE;
     else process.env.DSH_CONNECT_STATE_FILE = previousState;
+    // apply() persists Host diagnostics in the background; drain that queue before removing its directory.
+    await new FileStateStore(stateFile).all();
+    await rm(root, { recursive: true, force: true });
   });
   process.env.DSH_HOME = root;
-  process.env.DSH_CONNECT_STATE_FILE = join(root, 'connector.json');
+  process.env.DSH_CONNECT_STATE_FILE = stateFile;
   let route: WebRoute | undefined;
   const listeners: { name: string; listener: PreStep; options: unknown }[] = [];
   const providers: { name: string; list(lookup: unknown): Promise<unknown>; get(candidate: unknown, lookup: unknown): Promise<unknown> }[] = [];
