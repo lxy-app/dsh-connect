@@ -399,6 +399,8 @@ jobs:
           load: true
           push: false
           tags: dsh-connect-ci:local
+          build-args: |
+            CARGO_REGISTRY_MIRROR=
           cache-from: type=gha,scope=server
           cache-to: type=gha,mode=max,scope=server
 
@@ -419,6 +421,8 @@ jobs:
           load: true
           push: false
           tags: lxyapp/dsh-connect-preview-worker:ci
+          build-args: |
+            CARGO_REGISTRY_MIRROR=
           cache-from: type=gha,scope=preview-worker
           cache-to: type=gha,mode=max,scope=preview-worker
 

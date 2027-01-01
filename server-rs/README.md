@@ -102,6 +102,8 @@ docker build \
   .
 ```
 
+`server-rs/Dockerfile` 与根 `Dockerfile` 默认使用阿里云 crates 稀疏镜像加速本地构建；可通过 `--build-arg CARGO_REGISTRY_MIRROR=` 传空值直连官方 crates.io（或传其他稀疏镜像 URL）。CI 的镜像与 Compose 冒烟构建默认传空值使用官方 crates.io，避免公共镜像 IP 黑名单拦截云端 Runner（本地跑 `compose-smoke.sh` 如需自定义稀疏镜像可设 `COMPOSE_SMOKE_CARGO_REGISTRY_MIRROR`）。
+
 仓库根 `Dockerfile` 是发布与 Compose 使用的构建入口：默认 server 目标与 `preview-worker` 目标均使用 Rust 多阶段构建，运行镜像不含语言编译工具链。`release-server.yml` 发布 `lxyapp/dsh-connect` 与 `lxyapp/dsh-connect-preview-worker` 两个镜像（CI/CD 流水线说明见 [CI/CD 文档](../docs/11-ci-cd.md)）。
 
 镜像使用多阶段 Alpine 构建，运行用户为 UID/GID `10001`。最终运行阶段的 `WORKDIR` 是已归属 `app:app` 的 `/data/attachments`（由下方命令和 Compose 挂载为持久卷），而配置文件仍通过绝对路径挂载到 `/app/config.toml` 并由 `CMD` 的绝对 `--config /app/config.toml` 读取。因此 TOML 里保持相对路径 `attachment_dir = "./dsh-connect-attachments"` 时，容器内会解析到持久卷内的 `/data/attachments/dsh-connect-attachments`，而不是 root 所有的 `/app`；也可以显式写绝对路径 `attachment_dir = "/data/attachments"`。`attachment_dir` 始终相对于进程工作目录解析，裸机运行的相对路径语义不变。
