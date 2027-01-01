@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import WebSocket from 'ws'
@@ -72,7 +72,7 @@ export async function launchPackagedCdp(appPath) {
   const userData = join(root, 'user-data')
   for (const directory of [home, temporary, userData]) mkdirSync(directory, { mode: 0o700 })
   const port = await freePort()
-  const executable = join(app, 'Contents', 'MacOS', 'DSH Desktop')
+  const executable = join(app, 'Contents', 'MacOS', 'DSH Connect')
   const env = {
     ...process.env,
     HOME: home,
@@ -159,7 +159,8 @@ export async function launchPackagedCdp(appPath) {
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
-  const appPath = process.argv[2] ?? 'release/mac/DSH Desktop.app'
+  const defaultAppPath = existsSync('release/mac/DSH Connect.app') ? 'release/mac/DSH Connect.app' : 'release/mac-arm64/DSH Connect.app'
+  const appPath = process.argv[2] ?? process.env.DSHC_PACKAGED_APP_PATH ?? defaultAppPath
   const session = await launchPackagedCdp(appPath)
   try {
     const profiles = await session.evaluate('window.dshcDesktop.listConnections().then((items) => items.length)')

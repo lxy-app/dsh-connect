@@ -1,11 +1,13 @@
 import { getCurrentFuseWire } from '@electron/fuses'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { REQUIRED_FUSES } from './fuses.mjs'
 
-const appPath = resolve(process.argv[2] ?? 'release/mac/DSH Desktop.app')
-const product = 'DSH Desktop'
+const defaultAppPath = existsSync('release/mac/DSH Connect.app') ? 'release/mac/DSH Connect.app' : 'release/mac-arm64/DSH Connect.app'
+const appPath = resolve(process.env.DSHC_PACKAGED_APP_PATH ?? process.argv[2] ?? defaultAppPath)
+const product = 'DSH Connect'
 const executable = join(appPath, 'Contents', 'MacOS', product)
 const resources = join(appPath, 'Contents', 'Resources')
 const helpers = ['ssh-supervisor', 'ssh-askpass'].map((name) => join(resources, name))
@@ -34,6 +36,13 @@ for (const [fuse, expected] of Object.entries(REQUIRED_FUSES)) {
 }
 if (!existsSync(join(resources, 'app.asar'))) throw new Error('app_asar_missing')
 if (existsSync(join(resources, 'app'))) throw new Error('unpacked_app_directory_forbidden')
+
+const bundleIconName = run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIconFile', join(appPath, 'Contents', 'Info.plist')]).trim()
+const iconFileName = bundleIconName.endsWith('.icns') ? bundleIconName : `${bundleIconName}.icns`
+const iconDigest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+if (!existsSync(join(resources, iconFileName)) || iconDigest(join(resources, iconFileName)) !== iconDigest(resolve('build/icon.icns'))) {
+  throw new Error('packaged_icon_mismatch')
+}
 
 for (const helper of helpers) {
   const stat = lstatSync(helper)

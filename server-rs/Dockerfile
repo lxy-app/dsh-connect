@@ -5,15 +5,19 @@ ARG ALPINE_VERSION=3.22
 FROM ${DOCKER_REGISTRY}/rust:${RUST_VERSION}-alpine AS build
 WORKDIR /src/server-rs
 
-# Use Aliyun's sparse crates.io mirror for dependency index and downloads.
+# Default to Aliyun's sparse crates.io mirror for local builds; pass an empty
+# CARGO_REGISTRY_MIRROR to use crates.io directly or another sparse index URL.
+ARG CARGO_REGISTRY_MIRROR=sparse+https://mirrors.aliyun.com/crates.io-index/
 RUN mkdir -p "${CARGO_HOME:-/usr/local/cargo}" \
-    && printf '%s\n' \
-        '[source.crates-io]' \
-        'replace-with = "aliyun"' \
-        '' \
-        '[source.aliyun]' \
-        'registry = "sparse+https://mirrors.aliyun.com/crates.io-index/"' \
-        > "${CARGO_HOME:-/usr/local/cargo}/config.toml"
+    && if [ -n "${CARGO_REGISTRY_MIRROR}" ]; then \
+        printf '%s\n' \
+            '[source.crates-io]' \
+            'replace-with = "mirror"' \
+            '' \
+            '[source.mirror]' \
+            "registry = \"${CARGO_REGISTRY_MIRROR}\"" \
+            > "${CARGO_HOME:-/usr/local/cargo}/config.toml"; \
+    fi
 
 # Fetch dependencies in a separate layer so application source changes do not
 # invalidate the dependency download cache.

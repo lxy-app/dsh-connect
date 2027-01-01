@@ -114,7 +114,9 @@ make test-desktop-real-dsh
 
 ## macOS 打包、签名与公证
 
-Electron 安装与打包下载统一使用 `https://npmmirror.com/mirrors/electron/`；electron-builder 二进制下载镜像为 `https://npmmirror.com/mirrors/electron-builder-binaries/`。当前发布脚本只生成 **x64**，不能据此宣称 arm64 或 universal2 已通过。
+桌面产品名为 `DSH Connect`（应用包 `DSH Connect.app`），macOS 图标使用移动端图标 `apps/mobile/assets/images/icon.png`（对应 `build/icon.png` 与由 `iconutil` 生成的 `build/icon.icns`）。
+
+Electron 安装与打包下载统一使用 `https://npmmirror.com/mirrors/electron/`；electron-builder 二进制下载镜像为 `https://npmmirror.com/mirrors/electron-builder-binaries/`。`package:mac` 生成 **x64**，`package:mac:arm64` 生成 **arm64**（输出在 `release/mac-arm64/`）；`verify:package`、`smoke:package` 等脚本会自动选择已存在的 `release/mac/DSH Connect.app` 或 `release/mac-arm64/DSH Connect.app`，也可通过参数或 `DSHC_PACKAGED_APP_PATH` 指定。universal2 未验证。
 
 ```sh
 # CSC_NAME 不含 "Developer ID Application:" 前缀；证书私钥只由 macOS 钥匙串使用
@@ -133,7 +135,7 @@ npm --prefix apps/desktop run test:package-cdp
 npm --prefix apps/desktop run test:package-baseline
 
 # 使用 App 内签名 helper 跑真实 PAM sshd：3 种认证 + HostKey + 20 次重连回收
-DSHC_PACKAGED_APP_PATH="$PWD/apps/desktop/release/mac/DSH Desktop.app" \
+DSHC_PACKAGED_APP_PATH="$PWD/apps/desktop/release/mac/DSH Connect.app" \
   npm --prefix apps/desktop run test:packaged-helpers
 ```
 

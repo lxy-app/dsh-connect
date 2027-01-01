@@ -5,7 +5,8 @@ import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { launchPackagedCdp } from './packaged-cdp.mjs'
 
-const appPath = resolve(process.argv[2] ?? 'release/mac/DSH Desktop.app')
+const defaultAppPath = existsSync('release/mac/DSH Connect.app') ? 'release/mac/DSH Connect.app' : 'release/mac-arm64/DSH Connect.app'
+const appPath = resolve(process.env.DSHC_PACKAGED_APP_PATH ?? process.argv[2] ?? defaultAppPath)
 const sampleMs = Number(process.env.DSHC_BASELINE_SAMPLE_MS ?? 30_000)
 const settleMs = 5_000
 const fixtureRoot = mkdtempSync('/tmp/dshc-res-')
