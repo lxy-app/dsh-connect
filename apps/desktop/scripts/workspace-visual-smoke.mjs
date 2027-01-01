@@ -188,6 +188,9 @@ try {
   await waitFor(async () => await evaluate(`document.querySelector('[role="dialog"][aria-label="编辑实例"]') !== null ? true : undefined`), 'visual_smoke_editor_timeout')
   const editorName = await evaluate(`document.querySelector('[role="dialog"][aria-label="编辑实例"] input')?.value`)
   if (editorName !== 'Remote Demo') throw new Error('visual_smoke_wrong_editor_target')
+  const colorEditorReady = await evaluate(`document.querySelectorAll('[role="dialog"][aria-label="编辑实例"] [role="radiogroup"][aria-label="实例标识颜色"] [role="radio"]').length === 9 && document.querySelector('[role="dialog"][aria-label="编辑实例"] [role="group"][aria-label="实例颜色预览"]') !== null`)
+  if (!colorEditorReady) throw new Error('visual_smoke_color_editor_missing')
+  const colorEditorPath = await capture('instance-color-editor.png')
   await click('.profile-form [aria-label="关闭"]')
   await waitFor(async () => await evaluate(`document.querySelector('[role="dialog"][aria-label="编辑实例"]') === null ? true : undefined`), 'visual_smoke_editor_close_timeout')
 
@@ -238,7 +241,7 @@ try {
   ])
   if (exited === undefined && child.exitCode === null && child.signalCode === null) throw new Error('visual_smoke_exit_timeout')
   if (browserEvents.some((event) => event.exceptionDetails !== undefined)) throw new Error('visual_smoke_renderer_exception')
-  process.stdout.write(`${JSON.stringify({ type: 'workspace_visual_smoke_ok', openedSecondTab: true, rail: true, closePreservedActive: true, managementEntry: true, deletedProfile: true, screenshots: [menuPath, selectionPath, sidebarPath, expandedPath, railPath, finalPath, deletePath] })}\n`)
+  process.stdout.write(`${JSON.stringify({ type: 'workspace_visual_smoke_ok', openedSecondTab: true, rail: true, closePreservedActive: true, managementEntry: true, colorEditor: true, deletedProfile: true, screenshots: [menuPath, colorEditorPath, selectionPath, sidebarPath, expandedPath, railPath, finalPath, deletePath] })}\n`)
 } catch (error) {
   failed = true
   process.stderr.write(`workspace_visual_smoke_failed: ${error instanceof Error ? error.stack : 'unknown'}\n${stderr}\n${JSON.stringify(browserEvents)}\n`)

@@ -383,6 +383,36 @@ button.group-header[aria-expanded=false]::before { transform: rotate(-45deg); }
 .form-section { min-width: 0; margin: 18px 0 0; padding: 0; border: 0; }
 .form-section + .form-section { padding-top: 18px; border-top: var(--dshc-hairline) solid var(--dshc-border-l2); }
 .form-section legend { padding: 0; color: var(--dshc-label-primary); font-size: 14px; font-weight: 500; line-height: 20px; }
+.profile-color-setting { margin-top: 14px; }
+.profile-color-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 10px; color: var(--dshc-label-secondary); font-size: 13px; }
+.profile-color-heading small { color: var(--dshc-label-tertiary); font-size: 12px; }
+.profile-color-swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); gap: 8px; }
+.profile-color-swatch { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-width: 0; min-height: 54px; padding: 3px 0; border: 0; border-radius: var(--dshc-radius-sm); color: var(--dshc-label-tertiary); background: transparent; cursor: pointer; font-size: 11px; }
+.profile-color-swatch:hover:not(:disabled) { background: var(--dshc-fill-hover); }
+.profile-color-swatch.selected { color: var(--dshc-label-primary); }
+.profile-color-swatch:disabled { opacity: .5; cursor: not-allowed; }
+.profile-color-swatch-dot { display: grid; place-items: center; width: 30px; height: 30px; border: var(--dshc-hairline) solid var(--dshc-border-l2); border-radius: 50%; color: #fff; box-shadow: 0 0 0 2px var(--dshc-bg-layer-2), 0 0 0 3px transparent; }
+.profile-color-swatch-dot > span { font-size: 15px; font-weight: 600; line-height: 1; }
+.profile-color-swatch.selected .profile-color-swatch-dot { box-shadow: 0 0 0 2px var(--dshc-bg-layer-2), 0 0 0 4px var(--dshc-accent); }
+.profile-color-swatch-dot.custom-color { background: conic-gradient(#ec5b5b, #e7b44a, #5cba72, #459bd8, #8b69d4, #ec5b5b); }
+.profile-color-custom-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+.profile-form .profile-color-input-label { flex: 0 0 auto; margin-top: 0; font-size: 12px; }
+.profile-form input.profile-color-native { flex: 0 0 auto; width: 34px; height: 32px; padding: 3px; border-radius: var(--dshc-radius-sm); }
+.profile-form input.profile-color-hex { width: 112px; height: 32px; font-family: var(--dshc-font-code); font-size: 13px; text-transform: uppercase; }
+.profile-color-reset { margin-left: auto; }
+.profile-color-error { margin: 8px 0 0; color: var(--dshc-error); font-size: 12px; }
+.profile-color-preview { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; padding: 12px; border-radius: var(--dshc-radius-lg); background: var(--dshc-fill-hover); }
+.profile-color-preview-label { display: block; margin-bottom: 7px; color: var(--dshc-label-tertiary); font-size: 11px; }
+.profile-color-preview-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 52px; padding: 7px 9px; border: var(--dshc-hairline) solid var(--dshc-border-l1); border-radius: var(--dshc-radius-sm); background: var(--dshc-bg-layer-1); }
+.profile-color-preview-status { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; margin-left: auto; color: var(--dshc-success-label); font-size: 11px; }
+.profile-color-preview-rail { display: flex; align-items: center; gap: 10px; min-height: 52px; }
+.profile-color-preview .instance-avatar { display: grid; flex: 0 0 auto; }
+.profile-color-preview-rail small { color: var(--dshc-label-tertiary); font-size: 11px; line-height: 16px; }
+.profile-color-note { margin: 7px 0 0; color: var(--dshc-label-tertiary); font-size: 12px; }
+@media (max-width: 560px) {
+  .profile-color-preview { grid-template-columns: 1fr; }
+  .profile-color-reset { margin-left: 0; }
+}
 .reconnect-warning { margin-top: 14px; padding: 10px 12px; border-radius: var(--dshc-radius-md); color: var(--dshc-warn-label); background: color-mix(in srgb, var(--dshc-warn) 12%, transparent); font-size: 13px; line-height: 20px; }
 .form-reload { width: 100%; margin-top: 10px; }
 .discard-backdrop { z-index: 40; }

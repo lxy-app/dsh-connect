@@ -9,6 +9,8 @@ import {
   filterPromptsForRuntime,
   keyboardEventToShellCommand,
   mergeFetchedPrompts,
+  normalizeProfileColorHex,
+  profileColorTextColor,
   profileFormRequiresReconnect,
   toSaveProfileInput,
 } from '../../src/renderer/App.js'
@@ -274,7 +276,12 @@ describe('catalog metadata patch and prompt queue pure helpers', () => {
     expect(patch).not.toHaveProperty('favorite')
     expect(patch).not.toHaveProperty('group')
     expect(patch).not.toHaveProperty('note')
+    expect(patch).not.toHaveProperty('color')
     expect(patch.ssh).not.toHaveProperty('port')
+
+    const colorPatch = buildProfileFormPatch(initial, { ...form, color: '#2A9D8F' })
+    expect(colorPatch.color).toBe('#2A9D8F')
+    expect(colorPatch.profileRevision).toBe(5)
 
     const changed = buildProfileFormPatch(initial, { ...form, group: '  测试  ', ssh: { ...form.ssh, port: 2222 } })
     expect(changed.group).toBe('测试')
@@ -300,10 +307,21 @@ describe('catalog metadata patch and prompt queue pure helpers', () => {
     expect(profileFormRequiresReconnect(profile, form)).toBe(false)
     expect(profileFormRequiresReconnect(profile, { ...form, displayName: '改名' })).toBe(false)
     expect(profileFormRequiresReconnect(profile, { ...form, group: '新分组' })).toBe(false)
+    expect(profileFormRequiresReconnect(profile, { ...form, color: '#2A9D8F' })).toBe(false)
     expect(profileFormRequiresReconnect(profile, { ...form, ssh: { ...form.ssh, port: 2222 } })).toBe(true)
     expect(profileFormRequiresReconnect(profile, { ...form, remote: { ...form.remote, port: 3081 } })).toBe(true)
     expect(profileFormRequiresReconnect(profile, { ...form, local: { ...form.local, port: 14001 } })).toBe(true)
     expect(profileFormRequiresReconnect(profile, { ...form, reconnect: { enabled: false, maxAttempts: 0 } })).toBe(true)
+  })
+
+  it('normalizes custom hex input and chooses readable avatar ink', () => {
+    expect(normalizeProfileColorHex(' #2a9d8f ')).toBe('#2A9D8F')
+    expect(normalizeProfileColorHex('#ABC')).toBeUndefined()
+    expect(normalizeProfileColorHex('red')).toBeUndefined()
+    expect(profileColorTextColor('#2A9D8F')).toBe('#0f1115')
+    expect(profileColorTextColor('#B84A50')).toBe('#ffffff')
+    expect(profileColorTextColor('#fff')).toBe('#0f1115')
+    expect(profileColorTextColor('red')).toBe('#ffffff')
   })
 
   it('enqueue/merge/filter prompt helpers dedupe by id and generation and keep valid prompts', () => {
@@ -906,6 +924,76 @@ describe('App P1 instance catalog', () => {
     fireEvent.change(within(dialog).getByLabelText('SSH 端口'), { target: { value: '2222' } })
     expect(within(dialog).getByRole('button', { name: '保存并重连' })).toBeTruthy()
     expect(within(dialog).getByText(/保存后将重建本地连接和页面/u).textContent).toContain('远端 DSH 与 Agent 会继续运行')
+  })
+
+  it('previews and saves color as metadata without reconnecting or reloading the page', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const { api, getItems } = setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+
+    // Legacy default purple resolves to DSH blue without being rewritten on open.
+    expect(within(dialog).getByRole('radio', { name: 'DSH 蓝' }).getAttribute('aria-checked')).toBe('true')
+    const blue = within(dialog).getByRole('radio', { name: 'DSH 蓝' })
+    blue.focus()
+    fireEvent.keyDown(blue, { key: 'ArrowRight' })
+    expect(within(dialog).getByRole('radio', { name: '青色' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(within(dialog).getByRole('radio', { name: '青绿色' }))
+
+    const preview = within(dialog).getByRole('group', { name: '实例颜色预览' })
+    expect(preview.querySelector<HTMLElement>('.instance-dot')?.style.backgroundColor).toBe('rgb(42, 157, 143)')
+    expect(preview.querySelector<HTMLElement>('.instance-avatar')?.style.color).toBe('rgb(15, 17, 21)')
+    expect(within(dialog).getByRole('button', { name: '保存实例' })).toBeTruthy()
+    expect(within(dialog).queryByRole('button', { name: '保存并重连' })).toBeNull()
+    expect(within(dialog).queryByText(/保存后将重建本地连接和页面/u)).toBeNull()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存实例' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑实例' })).toBeNull())
+    const payload = must(vi.mocked(api.saveProfile).mock.calls.at(-1)?.[0])
+    expect(Object.keys(payload).sort()).toEqual(['color', 'connectionId', 'profileRevision', 'ssh'])
+    expect(payload.color).toBe('#2A9D8F')
+    expect(must(getItems().find((item) => item.profile.connectionId === active.profile.connectionId)).profile.color).toBe('#2A9D8F')
+    expect(api.connect).not.toHaveBeenCalled()
+    expect(api.disconnect).not.toHaveBeenCalled()
+    expect(api.reloadView).not.toHaveBeenCalled()
+  })
+
+  it('validates custom hex without losing drafts and protects invalid color edits on cancel', async () => {
+    const active = makeSnapshot(1, { name: '训练平台', phase: 'ready', viewState: 'active' })
+    const { api } = setupDesktop([active])
+    render(<App />)
+    await within(sidebarNav()).findByText('训练平台')
+    fireEvent.click(screen.getByRole('button', { name: '实例设置' }))
+    const dialog = await screen.findByRole('dialog', { name: '编辑实例' })
+    const hex = within(dialog).getByLabelText('自定义色值')
+
+    fireEvent.change(hex, { target: { value: '#B84A50' } })
+    const preview = within(dialog).getByRole('group', { name: '实例颜色预览' })
+    expect(preview.querySelector<HTMLElement>('.instance-dot')?.style.backgroundColor).toBe('rgb(184, 74, 80)')
+    expect(preview.querySelector<HTMLElement>('.instance-avatar')?.style.color).toBe('rgb(255, 255, 255)')
+    fireEvent.change(within(dialog).getByLabelText('实例名称'), { target: { value: '保留的颜色草稿' } })
+    fireEvent.change(hex, { target: { value: '#bad' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存实例' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveProperty('textContent', '请输入 6 位十六进制颜色，例如 #4176E6')
+    expect(api.saveProfile).not.toHaveBeenCalled()
+    expect(hex).toHaveProperty('value', '#bad')
+    expect(within(dialog).getByLabelText('实例名称')).toHaveProperty('value', '保留的颜色草稿')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    const confirm = await screen.findByRole('alertdialog', { name: '放弃未保存的修改' })
+    fireEvent.click(within(confirm).getByRole('button', { name: '继续编辑' }))
+    expect(hex).toHaveProperty('value', '#bad')
+    fireEvent.change(hex, { target: { value: '#C65D2E' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存实例' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑实例' })).toBeNull())
+    const payload = must(vi.mocked(api.saveProfile).mock.calls.at(-1)?.[0])
+    expect(payload.color).toBe('#C65D2E')
+    expect(payload.displayName).toBe('保留的颜色草稿')
+    expect(api.reloadView).not.toHaveBeenCalled()
   })
 
   it('protects unsaved edits across cancel and Escape until the user explicitly discards them', async () => {

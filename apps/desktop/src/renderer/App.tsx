@@ -244,6 +244,55 @@ const blankForm = (): SaveProfileInput => ({
   reconnect: { enabled: true, maxAttempts: 5 },
 })
 
+const PROFILE_COLOR_OPTIONS = [
+  { color: '#4176E6', name: 'DSH 蓝', shortName: '蓝色' },
+  { color: '#168AAD', name: '青色', shortName: '青色' },
+  { color: '#2A9D8F', name: '青绿色', shortName: '青绿' },
+  { color: '#4B9560', name: '绿色', shortName: '绿色' },
+  { color: '#B7791F', name: '琥珀色', shortName: '琥珀' },
+  { color: '#C65D2E', name: '橙色', shortName: '橙色' },
+  { color: '#B84A50', name: '红色', shortName: '红色' },
+  { color: '#64748B', name: '石灰色', shortName: '石灰' },
+] as const
+
+/** The color picker writes canonical six-digit hex while legacy Profile values remain readable. */
+export function normalizeProfileColorHex(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const normalized = value.trim().toUpperCase()
+  return /^#[0-9A-F]{6}$/u.test(normalized) ? normalized : undefined
+}
+
+/** Chooses the more readable ink for hex avatars; named legacy colors keep the existing white ink. */
+export function profileColorTextColor(value: string): '#0f1115' | '#ffffff' {
+  const hex = value.trim().replace(/^#/u, '')
+  if (![3, 4, 6, 8].includes(hex.length) || !/^[0-9a-fA-F]+$/u.test(hex)) return '#ffffff'
+  const rgbHex = hex.length <= 4
+    ? Array.from(hex.slice(0, 3), (channel) => channel + channel).join('')
+    : hex.slice(0, 6)
+  const channels = [0, 2, 4].map((index) => parseInt(rgbHex.slice(index, index + 2), 16) / 255)
+  const linear = channels.map((channel) => channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4))
+  const [red = 0, green = 0, blue = 0] = linear
+  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+  const whiteContrast = 1.05 / (luminance + 0.05)
+  const darkContrast = (luminance + 0.05) / 0.05
+  return darkContrast > whiteContrast ? '#0f1115' : '#ffffff'
+}
+
+function profileColorKeyDown(event: React.KeyboardEvent<HTMLButtonElement>): void {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+  const group = event.currentTarget.closest('[role="radiogroup"]')
+  if (group === null) return
+  const options = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+  const currentIndex = options.indexOf(event.currentTarget)
+  if (currentIndex < 0) return
+  event.preventDefault()
+  const delta = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
+  const next = options[(currentIndex + delta + options.length) % options.length]
+  if (next === undefined) return
+  next.focus()
+  next.click()
+}
+
 export function isPromptNotFoundError(cause: unknown): boolean {
   const message = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
   return message.includes('prompt_not_found')
@@ -482,7 +531,7 @@ function DiscardChangesDialog({ onContinue, onDiscard }: {
         }}
       >
         <h2>放弃未保存的修改？</h2>
-        <p>当前实例的文字和认证配置尚未保存。放弃后将无法恢复本次修改。</p>
+        <p>当前实例的文字、颜色和认证配置尚未保存。放弃后将无法恢复本次修改。</p>
         <div className="form-actions">
           <button ref={continueRef} type="button" className="button secondary" onClick={onContinue}>继续编辑</button>
           <button type="button" className="button danger" onClick={onDiscard}>放弃修改</button>
@@ -518,15 +567,39 @@ function ProfileForm({ initial, runtime, cancelHandlerRef, onCancel, onSaved, on
   const [error, setError] = useState<string>()
   const [conflict, setConflict] = useState(false)
   const [discardConfirm, setDiscardConfirm] = useState(false)
+  const [colorInput, setColorInput] = useState(() => normalizeProfileColorHex(resolveProfileColor(initial?.color ?? DEFAULT_PROFILE_COLOR)) ?? '')
+  const [colorError, setColorError] = useState(false)
   const nameInputRef = useRef<HTMLInputElement>(null)
+  const colorInputRef = useRef<HTMLInputElement>(null)
+  const initialColorInput = useRef(colorInput).current
   const { containerRef, onKeyDown } = useModalFocus<HTMLFormElement>(nameInputRef)
   const initialFormJson = useRef(profileFormDraftSnapshot(form))
-  const dirty = useMemo(() => profileFormDraftSnapshot(form) !== initialFormJson.current, [form])
+  const colorInputInvalid = colorInput !== initialColorInput && normalizeProfileColorHex(colorInput) === undefined
+  const dirty = useMemo(() => profileFormDraftSnapshot(form) !== initialFormJson.current || colorInputInvalid, [form, colorInputInvalid])
   const busy = saving || reloading
   const requiresReconnect = profileFormRequiresReconnect(initial, form)
   const activeConnection = runtime?.desiredState === 'connected' && runtime.phase !== 'error'
   const saveAndReconnect = requiresReconnect && activeConnection
   const discardWasOpen = useRef(false)
+  const previewColor = resolveProfileColor(form.color ?? DEFAULT_PROFILE_COLOR)
+  const selectedPresetColor = normalizeProfileColorHex(previewColor)
+  const customColorSelected = !PROFILE_COLOR_OPTIONS.some((option) => option.color === selectedPresetColor)
+  const updateColor = (color: string): void => {
+    const normalized = normalizeProfileColorHex(color) ?? DEFAULT_PROFILE_COLOR
+    setColorInput(normalized)
+    setColorError(false)
+    setForm((current) => normalizeProfileColorHex(current.color) === normalized ? current : { ...current, color: normalized })
+  }
+  const updateColorInput = (value: string): void => {
+    setColorInput(value)
+    const normalized = normalizeProfileColorHex(value)
+    if (normalized !== undefined) {
+      setForm((current) => normalizeProfileColorHex(current.color) === normalized ? current : { ...current, color: normalized })
+      setColorError(false)
+    } else {
+      setColorError(value.length >= 7)
+    }
+  }
   const updateSsh = (patch: Partial<SaveProfileInput['ssh']>): void => setForm((current) => ({ ...current, ssh: { ...current.ssh, ...patch } }))
   const updateAuthMethod = (method: 'agent' | 'private_key' | 'password'): void => {
     setForm((current) => {
@@ -538,6 +611,11 @@ function ProfileForm({ initial, runtime, cancelHandlerRef, onCancel, onSaved, on
   const submit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault()
     if (busy) return
+    if (colorInputInvalid) {
+      setColorError(true)
+      colorInputRef.current?.focus()
+      return
+    }
     setSaving(true)
     setError(undefined)
     setConflict(false)
@@ -619,6 +697,86 @@ function ProfileForm({ initial, runtime, cancelHandlerRef, onCancel, onSaved, on
           <div className="form-grid">
             <label>实例名称<input ref={nameInputRef} required value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} placeholder="例如：开发 · 训练平台" /></label>
             <label>分组<input maxLength={64} value={form.group ?? ''} onChange={(event) => setForm({ ...form, group: event.target.value })} placeholder="开发 / 测试 / 生产" /></label>
+          </div>
+          <div className="profile-color-setting">
+            <div className="profile-color-heading"><span>标识颜色</span><small>用于区分实例，不表示连接状态</small></div>
+            <div className="profile-color-swatches" role="radiogroup" aria-label="实例标识颜色">
+              {PROFILE_COLOR_OPTIONS.map((option) => {
+                const selected = selectedPresetColor === option.color
+                return (
+                  <button
+                    key={option.color}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    aria-label={option.name}
+                    className={`profile-color-swatch ${selected ? 'selected' : ''}`}
+                    disabled={busy}
+                    onClick={() => updateColor(option.color)}
+                    onKeyDown={profileColorKeyDown}
+                  >
+                    <span className="profile-color-swatch-dot" style={{ backgroundColor: option.color }}>{selected && <span aria-hidden="true">✓</span>}</span>
+                    <span>{option.shortName}</span>
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={customColorSelected}
+                aria-label="自定义颜色"
+                className={`profile-color-swatch ${customColorSelected ? 'selected' : ''}`}
+                disabled={busy}
+                onClick={() => { colorInputRef.current?.focus(); colorInputRef.current?.select() }}
+                onKeyDown={profileColorKeyDown}
+              >
+                <span className={`profile-color-swatch-dot ${customColorSelected ? '' : 'custom-color'}`} style={{ background: customColorSelected ? previewColor : undefined }}>{customColorSelected && <span aria-hidden="true">✓</span>}</span>
+                <span>自定义</span>
+              </button>
+            </div>
+            <div className="profile-color-custom-row">
+              <label className="profile-color-input-label" htmlFor="profile-color-hex">自定义色值</label>
+              <input
+                className="profile-color-native"
+                type="color"
+                aria-label="选择自定义颜色"
+                value={selectedPresetColor ?? DEFAULT_PROFILE_COLOR}
+                disabled={busy}
+                onChange={(event) => updateColor(event.target.value)}
+              />
+              <input
+                ref={colorInputRef}
+                id="profile-color-hex"
+                className="profile-color-hex"
+                value={colorInput}
+                placeholder="#RRGGBB"
+                maxLength={7}
+                spellCheck={false}
+                autoComplete="off"
+                disabled={busy}
+                aria-invalid={colorError || undefined}
+                aria-describedby={colorError ? 'profile-color-error' : undefined}
+                onChange={(event) => updateColorInput(event.target.value)}
+                onBlur={() => setColorError(colorInputInvalid)}
+              />
+              <button type="button" className="link-button profile-color-reset" disabled={busy} onClick={() => updateColor(DEFAULT_PROFILE_COLOR)}>↺ 恢复默认</button>
+            </div>
+            {colorError && <p className="profile-color-error" id="profile-color-error" role="alert">请输入 6 位十六进制颜色，例如 #4176E6</p>}
+            <div className="profile-color-preview" role="group" aria-label="实例颜色预览">
+              <div>
+                <span className="profile-color-preview-label">展开实例栏</span>
+                <div className="profile-color-preview-row">
+                  <span className="instance-dot" style={{ backgroundColor: previewColor }} />
+                  <span className="instance-copy"><strong>{form.displayName.trim() || '未命名实例'}</strong><small>{form.ssh.target || 'SSH Host'} · :{form.remote?.port ?? 3080}</small></span>
+                  <span className="profile-color-preview-status"><i className={`status-dot ${runtime?.phase ?? 'disconnected'}`} />{phaseLabels[runtime?.phase ?? 'disconnected']}</span>
+                </div>
+              </div>
+              <div>
+                <span className="profile-color-preview-label">64px 窄栏</span>
+                <div className="profile-color-preview-rail"><span className="instance-avatar" style={{ backgroundColor: previewColor, color: profileColorTextColor(previewColor) }}>{Array.from(form.displayName.trim())[0]?.toUpperCase() ?? 'D'}</span><small>首字母保留<br />文字自动适配对比度</small></div>
+              </div>
+            </div>
+            <p className="profile-color-note">选择后立即预览，保存后生效；仅修改颜色不会重连。</p>
           </div>
           <label>备注<textarea value={form.note ?? ''} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder="用途、环境或责任人（不会发送到远端）" rows={3} /></label>
         </fieldset>
@@ -786,7 +944,7 @@ function SwitcherDialog({ connections, variant, openTabIds, onClose, onOpenInsta
                 onMouseEnter={() => setIndex(itemIndex)}
                 onClick={() => onOpenInstance(item.profile.connectionId)}
               >
-                <span className="instance-dot" style={{ backgroundColor: item.profile.color }} />
+                <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(item.profile.color) }} />
                 <span className="switcher-copy">
                   <strong>{item.profile.displayName}</strong>
                   <small>{item.profile.ssh.target}:{item.profile.remote.port}{normalizedGroup(item.profile.group) !== undefined ? ` · ${normalizedGroup(item.profile.group)}` : ''}</small>
@@ -1843,7 +2001,7 @@ export function App() {
                         }}
                       >
                         <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(profile.color) }} />
-                        <span className="instance-avatar" style={{ backgroundColor: resolveProfileColor(profile.color) }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
+                        <span className="instance-avatar" style={{ backgroundColor: resolveProfileColor(profile.color), color: profileColorTextColor(resolveProfileColor(profile.color)) }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
                         <span className="instance-copy">
                           <span className="instance-heading">
                             <strong>{profile.displayName}</strong>
