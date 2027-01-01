@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_PROFILE_COLOR,
   DEFAULT_RECONNECT_MAX_ATTEMPTS,
   DEFAULT_SSH_PORT,
   DEFAULT_REMOTE_PORT,
+  LEGACY_DEFAULT_PROFILE_COLORS,
   PARTITION_KEY_PREFIX,
   ProfileValidationError,
   appendProfileToStore,
@@ -22,6 +24,7 @@ import {
   parseConnectionProfileV1,
   parseProfileStoreV1,
   replaceProfileInStore,
+  resolveProfileColor,
   safeParseConnectionProfileV1,
   updateConnectionProfile,
   validateConnectionProfileV1,
@@ -681,5 +684,24 @@ describe('create / update / import / store invariants', () => {
     expect(() =>
       importConnectionProfiles(baseStore, { ...nonConflict, local: existing.local }, { createConnectionId: () => UUID_C }),
     ).toThrow(ProfileValidationError)
+  })
+})
+
+describe('profile colour defaults', () => {
+  it('creates profiles with the current default when colour is omitted', () => {
+    const draft = makeDraft()
+    delete draft['color']
+    expect(createConnectionProfile(draft, { connectionId: UUID_A, now: NOW }).color).toBe(DEFAULT_PROFILE_COLOR)
+    expect(LEGACY_DEFAULT_PROFILE_COLORS).not.toContain(DEFAULT_PROFILE_COLOR.toLowerCase())
+  })
+
+  it('paints the retired purple default as the current default and passes other colours through', () => {
+    for (const legacy of LEGACY_DEFAULT_PROFILE_COLORS) {
+      expect(resolveProfileColor(legacy)).toBe(DEFAULT_PROFILE_COLOR)
+      expect(resolveProfileColor(legacy.toUpperCase())).toBe(DEFAULT_PROFILE_COLOR)
+      expect(resolveProfileColor(` ${legacy} `)).toBe(DEFAULT_PROFILE_COLOR)
+    }
+    expect(resolveProfileColor('#55C798')).toBe('#55C798')
+    expect(resolveProfileColor('#928bfe')).toBe('#928bfe')
   })
 })

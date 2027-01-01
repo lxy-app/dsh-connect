@@ -15,8 +15,22 @@ export const LOCAL_LISTEN_HOST = '127.0.0.1' as const
 export const REMOTE_LOOPBACK_HOSTS = ['127.0.0.1', '::1'] as const
 export const PARTITION_KEY_PREFIX = 'persist:dshc-instance-'
 export const DEFAULT_RECONNECT_MAX_ATTEMPTS = 5
-export const DEFAULT_PROFILE_COLOR = '#3b82f6'
+/** DSH's own accent blue (deepseek-500), so instance markers sit inside the DSH palette. */
+export const DEFAULT_PROFILE_COLOR = '#4176e6'
+/**
+ * Retired shell default (2026-12). Profiles created from the shell UI still carry it on disk;
+ * the shell no longer paints it, so it is mapped at display time instead of rewriting stored data.
+ */
+export const LEGACY_DEFAULT_PROFILE_COLORS = ['#928bff'] as const
 export const MAX_CONFIG_PATH_BYTES = 1024
+
+/**
+ * Colour the shell paints for a stored profile colour: the retired purple default resolves to the
+ * current default, every other colour is passed through untouched.
+ */
+export function resolveProfileColor(color: string): string {
+  return (LEGACY_DEFAULT_PROFILE_COLORS as readonly string[]).includes(color.trim().toLowerCase()) ? DEFAULT_PROFILE_COLOR : color
+}
 
 export const AUTH_METHODS = ['agent', 'private_key', 'password'] as const
 export type AuthMethod = (typeof AUTH_METHODS)[number]

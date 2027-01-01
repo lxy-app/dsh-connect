@@ -105,6 +105,22 @@ test('session list allows Server command timeout before aborting without extendi
   assert.deepEqual(timeouts, [15_000, 25_000]);
 });
 
+test('session list forwards the selected device filter', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({ sessions: [], warnings: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  await getMobileSessions('https://connect.example.com', 'mobile-token', { deviceId: 'dev-current' });
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/sessions?deviceId=dev-current');
+});
+
 test('mobile session create posts only the supported grant-scoped fields', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });

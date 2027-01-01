@@ -1,6 +1,6 @@
 {
   "name": "@dsh-connect/desktop",
-  "version": "0.1.0-alpha.0",
+  "version": "0.4.1-alpha.0",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "lxy-app",
@@ -12,6 +12,7 @@
     "build": "electron-vite build",
     "build:native": "node scripts/build-native.mjs",
     "package:mac": "npm run build && npm run build:native && electron-builder --mac dmg zip --x64",
+    "package:mac:arm64": "npm run build && npm run build:native && electron-builder --mac dmg zip --arm64",
     "release:mac": "DSHC_NOTARIZE=1 npm run package:mac",
     "verify:package": "node scripts/verify-macos.mjs",
     "smoke:package": "node scripts/packaged-smoke.mjs",

@@ -5,14 +5,17 @@ ARG ALPINE_VERSION=3.22
 # Shared Rust source stage. Both build stages below inherit Docker's target platform.
 FROM ${DOCKER_REGISTRY}/rust:${RUST_VERSION}-alpine AS rust-source
 WORKDIR /src/server-rs
+ARG CARGO_REGISTRY_MIRROR=sparse+https://mirrors.aliyun.com/crates.io-index/
 RUN mkdir -p "${CARGO_HOME:-/usr/local/cargo}" \
-    && printf '%s\n' \
-        '[source.crates-io]' \
-        'replace-with = "aliyun"' \
-        '' \
-        '[source.aliyun]' \
-        'registry = "sparse+https://mirrors.aliyun.com/crates.io-index/"' \
-        > "${CARGO_HOME:-/usr/local/cargo}/config.toml"
+    && if [ -n "${CARGO_REGISTRY_MIRROR}" ]; then \
+        printf '%s\n' \
+            '[source.crates-io]' \
+            'replace-with = "mirror"' \
+            '' \
+            '[source.mirror]' \
+            "registry = \"${CARGO_REGISTRY_MIRROR}\"" \
+            > "${CARGO_HOME:-/usr/local/cargo}/config.toml"; \
+    fi
 COPY server-rs/Cargo.toml server-rs/Cargo.lock ./
 COPY server-rs/crates ./crates
 COPY server-rs/migrations ./migrations

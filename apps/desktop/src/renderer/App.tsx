@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isConnectionOpen, type ConnectionPhase, type RuntimeConnection, type ViewState } from '../shared/connection.js'
+import { DEFAULT_PROFILE_COLOR, resolveProfileColor } from '../shared/profile.js'
 import type { ConnectionProfileV1, SaveProfileInput } from '../shared/profile.js'
 import type {
   BatchConnectionResult,
@@ -22,6 +23,11 @@ import {
 import { desktopApi } from './api.js'
 import { SshConfigDialog } from './SshConfigDialog.js'
 import { ProfileTransferDialog } from './ProfileTransferDialog.js'
+import brandDark from './assets/brand-dark.png'
+import brandLight from './assets/brand-light.png'
+import { applyTheme, readThemePreference, resolveTheme, subscribeSystemTheme, systemPrefersDark, writeThemePreference, type ThemePreference } from './theme.js'
+
+const THEME_OPTIONS: readonly (readonly [ThemePreference, string])[] = [['system', '系统'], ['light', '浅色'], ['dark', '深色']]
 
 const phaseLabels: Record<ConnectionPhase, string> = {
   disconnected: '未连接',
@@ -227,7 +233,7 @@ export function buildProfileFormPatch(initial: ConnectionProfileV1 | undefined, 
 
 const blankForm = (): SaveProfileInput => ({
   displayName: '',
-  color: '#928BFF',
+  color: DEFAULT_PROFILE_COLOR,
   favorite: false,
   group: '',
   note: '',
@@ -320,10 +326,174 @@ function useModalFocus<T extends HTMLElement>(initialFocusRef?: React.RefObject<
   return { containerRef, onKeyDown: handleFocusTrap }
 }
 
-function ProfileForm({ initial, onCancel, onSaved }: {
+interface InstanceMenuState {
+  profile: ConnectionProfileV1
+  x: number
+  y: number
+}
+
+function InstanceActionMenu({ state, onClose, onEdit, onDelete }: {
+  state: InstanceMenuState
+  onClose: () => void
+  onEdit: (profile: ConnectionProfileV1) => void
+  onDelete: (profile: ConnectionProfileV1) => void
+}) {
+  const { containerRef, onKeyDown } = useModalFocus<HTMLDivElement>()
+  const moveFocus = (event: React.KeyboardEvent<HTMLDivElement>, direction: 1 | -1): void => {
+    const items = focusableElements(containerRef.current as HTMLElement)
+    if (items.length === 0) return
+    const current = items.findIndex((item) => item === document.activeElement)
+    const next = (current + direction + items.length) % items.length
+    event.preventDefault()
+    items[next]?.focus()
+  }
+  return (
+    <div className="instance-menu-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <div
+        ref={containerRef}
+        className="instance-menu"
+        role="menu"
+        aria-label={`管理实例 ${state.profile.displayName}`}
+        style={{ left: state.x, top: state.y }}
+        onKeyDown={(event) => {
+          onKeyDown(event)
+          if (event.key === 'ArrowDown') moveFocus(event, 1)
+          else if (event.key === 'ArrowUp') moveFocus(event, -1)
+        }}
+      >
+        <div className="instance-menu-heading">
+          <strong>{state.profile.displayName}</strong>
+          <span>{hostSummary(state.profile)}</span>
+        </div>
+        <button type="button" role="menuitem" onClick={() => onEdit(state.profile)}>编辑实例</button>
+        <div className="instance-menu-separator" role="separator" />
+        <button type="button" role="menuitem" className="danger" onClick={() => onDelete(state.profile)}>删除实例</button>
+      </div>
+    </div>
+  )
+}
+
+function deleteFailureMessage(cause: unknown): string {
+  const code = cause instanceof Error ? cause.message : ''
+  if (code.includes('profile_disconnect_failed')) return '本地连接未能正常关闭，实例配置和 Web 数据仍保留。请重试。'
+  if (code.includes('profile_web_data_clear_failed')) return '本地 Web 数据未清除，实例配置仍保留。请重试；不会继续删除配置。'
+  if (code.includes('profile_store_delete_failed')) return '本地 Web 数据已清除，但实例配置删除失败。请重试删除配置。'
+  if (code.includes('profile_not_found')) return '该实例已不存在，关闭弹窗即可。'
+  return '删除未完成，无法确认各步骤结果。请重试；持续失败时请导出脱敏诊断。'
+}
+
+function DeleteInstanceDialog({ profile, busy, error, onCancel, onConfirm }: {
+  profile: ConnectionProfileV1
+  busy: boolean
+  error?: string
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const { containerRef, onKeyDown } = useModalFocus<HTMLDivElement>(cancelRef)
+  return (
+    <div className="modal-backdrop">
+      <div
+        ref={containerRef}
+        className="delete-instance-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`删除实例 ${profile.displayName}`}
+        onKeyDown={onKeyDown}
+      >
+        <span className="eyebrow">DELETE LOCAL INSTANCE</span>
+        <h2>删除“{profile.displayName}”实例？</h2>
+        <p className="delete-instance-target">{hostSummary(profile)}</p>
+        <div className="delete-impact">
+          <strong>将删除：</strong>
+          <ul>
+            <li>本机保存的实例配置；</li>
+            <li>该实例的本地登录状态、缓存及其他 Web 数据；</li>
+            <li>对应的本地连接和页签。</li>
+          </ul>
+        </div>
+        <p className="delete-remote-note">不会停止远端 DSH 或 Agent，也不会删除远端会话和文件。当前未提交的本地页面草稿可能丢失。</p>
+        {error !== undefined && <div className="error-banner" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button ref={cancelRef} type="button" className="button secondary" disabled={busy} onClick={onCancel}>取消</button>
+          <button type="button" className="button danger" disabled={busy} onClick={onConfirm}>{busy ? '删除中…' : '删除实例'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function profileFormRequiresReconnect(initial: ConnectionProfileV1 | undefined, form: SaveProfileInput): boolean {
+  if (initial === undefined) return false
+  return !sameSshDraft(form.ssh ?? { target: '' }, initial.ssh) ||
+    JSON.stringify(form.remote) !== JSON.stringify(initial.remote) ||
+    JSON.stringify(form.local) !== JSON.stringify(initial.local) ||
+    JSON.stringify(form.reconnect) !== JSON.stringify(initial.reconnect)
+}
+
+function profileFormDraftSnapshot(form: SaveProfileInput): string {
+  return JSON.stringify({
+    ...form,
+    group: form.group ?? '',
+    note: form.note ?? '',
+    ssh: {
+      ...form.ssh,
+      privateKeyPath: form.ssh.authMethod === 'private_key' ? form.ssh.privateKeyPath : undefined,
+    },
+  })
+}
+
+function profileFormErrorMessage(cause: unknown): string {
+  const code = cause instanceof Error ? cause.message : ''
+  if (code.includes('stale_profile_revision')) return '实例已在其他窗口更新。当前修改已保留，可加载最新配置后重新编辑，或继续核对后重试。'
+  if (code.includes('local_port_unavailable')) return '固定本地端口已被其他实例占用。请释放冲突端口后再保存，不会自动更换端口。'
+  if (code.includes('local_file_reference_required')) return 'SSH Config 或私钥路径需要通过系统文件选择器重新授权。'
+  if (code.includes('profile_not_found')) return '该实例已不存在。请关闭编辑窗口。'
+  if (code.includes('profile_save_failed')) return '保存失败，当前修改已保留，请重试。'
+  return '配置未通过校验或暂时无法保存。请检查名称、SSH 目标、端口和认证方式；当前修改已保留。'
+}
+
+function DiscardChangesDialog({ onContinue, onDiscard }: {
+  onContinue: () => void
+  onDiscard: () => void
+}) {
+  const continueRef = useRef<HTMLButtonElement>(null)
+  const { containerRef, onKeyDown } = useModalFocus<HTMLDivElement>(continueRef)
+  return (
+    <div className="modal-backdrop discard-backdrop">
+      <div
+        ref={containerRef}
+        className="discard-changes-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label="放弃未保存的修改"
+        onKeyDown={(event) => {
+          onKeyDown(event)
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onContinue()
+          }
+        }}
+      >
+        <h2>放弃未保存的修改？</h2>
+        <p>当前实例的文字和认证配置尚未保存。放弃后将无法恢复本次修改。</p>
+        <div className="form-actions">
+          <button ref={continueRef} type="button" className="button secondary" onClick={onContinue}>继续编辑</button>
+          <button type="button" className="button danger" onClick={onDiscard}>放弃修改</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ProfileForm({ initial, runtime, cancelHandlerRef, onCancel, onSaved, onReload }: {
   initial?: ConnectionProfileV1
+  runtime?: RuntimeConnection
+  cancelHandlerRef: React.MutableRefObject<(() => void) | null>
   onCancel: () => void
   onSaved: (saved: ConnectionProfileV1) => Promise<void>
+  onReload: () => Promise<void>
 }) {
   const [form, setForm] = useState<SaveProfileInput>(() => initial === undefined ? blankForm() : {
     connectionId: initial.connectionId,
@@ -339,9 +509,19 @@ function ProfileForm({ initial, onCancel, onSaved }: {
     reconnect: { ...initial.reconnect },
   })
   const [saving, setSaving] = useState(false)
+  const [reloading, setReloading] = useState(false)
   const [error, setError] = useState<string>()
+  const [conflict, setConflict] = useState(false)
+  const [discardConfirm, setDiscardConfirm] = useState(false)
   const nameInputRef = useRef<HTMLInputElement>(null)
   const { containerRef, onKeyDown } = useModalFocus<HTMLFormElement>(nameInputRef)
+  const initialFormJson = useRef(profileFormDraftSnapshot(form))
+  const dirty = useMemo(() => profileFormDraftSnapshot(form) !== initialFormJson.current, [form])
+  const busy = saving || reloading
+  const requiresReconnect = profileFormRequiresReconnect(initial, form)
+  const activeConnection = runtime?.desiredState === 'connected' && runtime.phase !== 'error'
+  const saveAndReconnect = requiresReconnect && activeConnection
+  const discardWasOpen = useRef(false)
   const updateSsh = (patch: Partial<SaveProfileInput['ssh']>): void => setForm((current) => ({ ...current, ssh: { ...current.ssh, ...patch } }))
   const updateAuthMethod = (method: 'agent' | 'private_key' | 'password'): void => {
     setForm((current) => {
@@ -352,40 +532,109 @@ function ProfileForm({ initial, onCancel, onSaved }: {
   }
   const submit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault()
+    if (busy) return
     setSaving(true)
     setError(undefined)
+    setConflict(false)
     try {
       const saved = await desktopApi().saveProfile(buildProfileFormPatch(initial, form))
       await onSaved(saved)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'profile_save_failed')
+      setConflict(cause instanceof Error && cause.message.includes('stale_profile_revision'))
+      setError(profileFormErrorMessage(cause))
     } finally {
       setSaving(false)
     }
   }
+  const requestCancel = useCallback((): void => {
+    if (busy) return
+    if (discardConfirm) {
+      setDiscardConfirm(false)
+      return
+    }
+    if (dirty) setDiscardConfirm(true)
+    else onCancel()
+  }, [busy, discardConfirm, dirty, onCancel])
+  useLayoutEffect(() => {
+    cancelHandlerRef.current = requestCancel
+    return () => {
+      if (cancelHandlerRef.current === requestCancel) cancelHandlerRef.current = null
+    }
+  }, [cancelHandlerRef, requestCancel])
+  useEffect(() => {
+    if (discardWasOpen.current && !discardConfirm) nameInputRef.current?.focus()
+    discardWasOpen.current = discardConfirm
+  }, [discardConfirm])
+  const reloadLatest = async (): Promise<void> => {
+    if (busy) return
+    setReloading(true)
+    setError(undefined)
+    try {
+      await onReload()
+      setConflict(false)
+    } catch (cause) {
+      if (cause instanceof Error && cause.message.includes('profile_not_found')) {
+        setConflict(false)
+        setError('该实例已不存在，当前修改仍保留。请关闭编辑窗口。')
+      } else {
+        setError('无法读取最新配置，当前修改仍保留。请稍后重试。')
+      }
+    } finally {
+      setReloading(false)
+    }
+  }
   return (
     <div className="modal-backdrop" role="presentation">
-      <form ref={containerRef} onKeyDown={onKeyDown} role="dialog" aria-modal="true" className="profile-form" onSubmit={(event) => void submit(event)} aria-label={initial === undefined ? '添加 DSH' : '编辑实例'}>
+      <form
+        ref={containerRef}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            requestCancel()
+            return
+          }
+          onKeyDown(event)
+        }}
+        role="dialog"
+        aria-modal="true"
+        aria-hidden={discardConfirm ? true : undefined}
+        inert={discardConfirm ? true : undefined}
+        className="profile-form"
+        onSubmit={(event) => void submit(event)}
+        aria-label={initial === undefined ? '添加 DSH' : '编辑实例'}
+      >
         <div className="form-heading">
           <div><span className="eyebrow">CONNECTION PROFILE</span><h2>{initial === undefined ? '添加 DSH' : '编辑实例'}</h2></div>
-          <button type="button" className="icon-button" onClick={onCancel} aria-label="关闭">×</button>
+          <button type="button" className="icon-button" onClick={requestCancel} disabled={busy} aria-label="关闭">×</button>
         </div>
         <p className="muted">连接已经运行的远端 DSH Web。不会启动 Connect Server、Connector 或远端进程。</p>
-        <label>实例名称<input ref={nameInputRef} required value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} placeholder="例如：开发 · 训练平台" /></label>
-        <div className="form-grid">
-          <label>SSH Host / Alias<input required value={form.ssh.target} onChange={(event) => updateSsh({ target: event.target.value })} placeholder="dev.example.com 或 dev-alias" /></label>
-          <label>SSH 用户<input value={form.ssh.user ?? ''} onChange={(event) => updateSsh({ user: event.target.value || undefined })} placeholder="使用 SSH Config 默认值" /></label>
-          <label>SSH 端口<input type="number" min={1} max={65535} value={form.ssh.port ?? 22} onChange={(event) => updateSsh({ port: Number(event.target.value) })} /></label>
-          <label>远端 DSH 端口<input type="number" min={1} max={65535} value={form.remote?.port ?? 3080} onChange={(event) => setForm({ ...form, remote: { host: '127.0.0.1', port: Number(event.target.value) } })} /></label>
-          <label>认证方式<select value={form.ssh.authMethod ?? 'agent'} onChange={(event) => updateAuthMethod(event.target.value as 'agent' | 'private_key' | 'password')}><option value="agent">SSH Agent / 默认身份</option><option value="private_key">私钥</option><option value="password">密码（默认不保存）</option></select></label>
-          <label>分组<input maxLength={64} value={form.group ?? ''} onChange={(event) => setForm({ ...form, group: event.target.value })} placeholder="开发 / 测试 / 生产" /></label>
-        </div>
-        {form.ssh.authMethod === 'private_key' && <label>私钥路径<input required value={form.ssh.privateKeyPath ?? ''} onChange={(event) => updateSsh({ privateKeyPath: event.target.value })} placeholder="/Users/you/.ssh/id_ed25519" /></label>}
-        <label>备注<textarea value={form.note ?? ''} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder="用途、环境或责任人（不会发送到远端）" rows={3} /></label>
-        <div className="form-note"><span>固定回环 Origin</span><code>{form.local === undefined ? '保存时自动分配端口' : `http://127.0.0.1:${form.local.port}`}</code></div>
+        <fieldset className="form-section">
+          <legend>基本信息</legend>
+          <div className="form-grid">
+            <label>实例名称<input ref={nameInputRef} required value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} placeholder="例如：开发 · 训练平台" /></label>
+            <label>分组<input maxLength={64} value={form.group ?? ''} onChange={(event) => setForm({ ...form, group: event.target.value })} placeholder="开发 / 测试 / 生产" /></label>
+          </div>
+          <label>备注<textarea value={form.note ?? ''} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder="用途、环境或责任人（不会发送到远端）" rows={3} /></label>
+        </fieldset>
+        <fieldset className="form-section">
+          <legend>连接配置</legend>
+          <div className="form-grid">
+            <label>SSH Host / Alias<input required value={form.ssh.target} onChange={(event) => updateSsh({ target: event.target.value })} placeholder="dev.example.com 或 dev-alias" /></label>
+            <label>SSH 用户<input value={form.ssh.user ?? ''} onChange={(event) => updateSsh({ user: event.target.value || undefined })} placeholder="使用 SSH Config 默认值" /></label>
+            <label>SSH 端口<input type="number" min={1} max={65535} value={form.ssh.port ?? 22} onChange={(event) => updateSsh({ port: Number(event.target.value) })} /></label>
+            <label>远端 DSH 端口<input type="number" min={1} max={65535} value={form.remote?.port ?? 3080} onChange={(event) => setForm({ ...form, remote: { host: '127.0.0.1', port: Number(event.target.value) } })} /></label>
+            <label>认证方式<select value={form.ssh.authMethod ?? 'agent'} onChange={(event) => updateAuthMethod(event.target.value as 'agent' | 'private_key' | 'password')}><option value="agent">SSH Agent / 默认身份</option><option value="private_key">私钥</option><option value="password">密码（默认不保存）</option></select></label>
+          </div>
+          {form.ssh.authMethod === 'private_key' && <label>私钥路径<input required value={form.ssh.privateKeyPath ?? ''} onChange={(event) => updateSsh({ privateKeyPath: event.target.value })} placeholder="/Users/you/.ssh/id_ed25519" /></label>}
+          <div className="form-note"><span>固定回环 Origin</span><code>{form.local === undefined ? '保存时自动分配端口' : `http://127.0.0.1:${form.local.port}`}</code></div>
+        </fieldset>
+        {saveAndReconnect && <div className="reconnect-warning" role="status">保存后将重建本地连接和页面，未提交草稿可能丢失；远端 DSH 与 Agent 会继续运行。</div>}
         {error !== undefined && <div className="error-banner" role="alert">{error}</div>}
-        <div className="form-actions"><button type="button" className="button secondary" onClick={onCancel}>取消</button><button className="button primary" disabled={saving}>{saving ? '保存中…' : '保存实例'}</button></div>
+        {conflict && <button type="button" className="button secondary form-reload" disabled={busy} onClick={() => void reloadLatest()}>{reloading ? '正在读取最新配置…' : '加载最新配置（放弃当前草稿）'}</button>}
+        <div className="form-actions"><button type="button" className="button secondary" disabled={busy} onClick={requestCancel}>取消</button><button className="button primary" disabled={busy}>{saving ? '保存中…' : saveAndReconnect ? '保存并重连' : '保存实例'}</button></div>
       </form>
+      {discardConfirm && <DiscardChangesDialog onContinue={requestCancel} onDiscard={onCancel} />}
     </div>
   )
 }
@@ -602,9 +851,16 @@ export function App() {
   const [tabs, setTabs] = useState<WorkspaceTabsState>(createInitialWorkspaceTabs)
   const [closedTabIds, setClosedTabIds] = useState<Set<string>>(() => new Set())
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(initialPreferences.sidebarMode)
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference)
+  const [systemDark, setSystemDark] = useState(() => systemPrefersDark())
+  const theme = resolveTheme(themePreference, systemDark)
   const [presentationMode, setPresentationMode] = useState<ShellPresentationMode>('normal')
   const [immersiveControls, setImmersiveControls] = useState<'expanded' | 'collapsed'>('collapsed')
   const [editing, setEditing] = useState<ConnectionProfileV1 | 'new' | null>(null)
+  const [actionMenu, setActionMenu] = useState<InstanceMenuState | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<ConnectionProfileV1 | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string>()
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [switcherVariant, setSwitcherVariant] = useState<'switcher' | 'picker'>('picker')
   const [loading, setLoading] = useState(true)
@@ -631,6 +887,9 @@ export function App() {
 
   const activeId = tabs.activeTabId
   const selected = connections.find((item) => item.profile.connectionId === activeId)
+  const editingRuntime = editing === null || editing === 'new'
+    ? undefined
+    : connections.find((item) => item.profile.connectionId === editing.connectionId)?.runtime
   const runtimeOpenIds = useMemo(
     () => connections.filter((item) => isConnectionOpen(item.runtime)).map((item) => item.profile.connectionId),
     [connections],
@@ -671,7 +930,7 @@ export function App() {
     ? undefined
     : connections.find((item) => item.profile.connectionId === backgroundPrompt.connectionId)?.profile
 
-  const overlayOpen = editing !== null || modalPrompt !== undefined || switcherOpen || sshConfigOpen || profileImportOpen
+  const overlayOpen = actionMenu !== null || deleteTarget !== null || editing !== null || modalPrompt !== undefined || switcherOpen || sshConfigOpen || profileImportOpen
   const immersive = presentationMode === 'immersive' && selected !== undefined
   const canImmerse = selected !== undefined && ['ready', 'degraded'].includes(selected.runtime.phase)
 
@@ -714,6 +973,7 @@ export function App() {
       openTabs: current.openTabs.filter((id) => knownIds.has(id)),
       activeTabId: current.activeTabId !== null && knownIds.has(current.activeTabId) ? current.activeTabId : null,
     }))
+    return items
   }, [])
 
   useEffect(() => {
@@ -767,6 +1027,11 @@ export function App() {
       // A preference failure must not interrupt a live connection.
     }
   }, [tabs, sidebarMode, hydrated])
+
+  // Theme: paint the resolved palette before the first frame, follow the OS while set to "system".
+  useLayoutEffect(() => { applyTheme(theme) }, [theme])
+  useEffect(() => subscribeSystemTheme(setSystemDark), [])
+  useEffect(() => { writeThemePreference(themePreference) }, [themePreference])
 
   useEffect(() => {
     let mounted = true
@@ -835,11 +1100,11 @@ export function App() {
 
   useEffect(() => {
     if (!immersive) return
-    if (!canImmerse || modalPrompt !== undefined || editing !== null || sshConfigOpen || profileImportOpen || switcherOpen) {
+    if (!canImmerse || modalPrompt !== undefined || actionMenu !== null || deleteTarget !== null || editing !== null || sshConfigOpen || profileImportOpen || switcherOpen) {
       setPresentationMode('normal')
       setImmersiveControls('collapsed')
     }
-  }, [immersive, canImmerse, modalPrompt, editing, sshConfigOpen, profileImportOpen, switcherOpen])
+  }, [immersive, canImmerse, modalPrompt, actionMenu, deleteTarget, editing, sshConfigOpen, profileImportOpen, switcherOpen])
 
   useEffect(() => {
     if (modalPrompt !== undefined && !queueEngaged) setQueueEngaged(true)
@@ -950,7 +1215,7 @@ export function App() {
   }
 
   const canOpenSwitcherNow = (): boolean => (
-    switcherOpen || (editing === null && modalPrompt === undefined && !sshConfigOpen && !profileImportOpen)
+    switcherOpen || (actionMenu === null && deleteTarget === null && editing === null && modalPrompt === undefined && !sshConfigOpen && !profileImportOpen)
   )
 
   const openSwitcher = (variant: 'switcher' | 'picker'): void => {
@@ -967,17 +1232,26 @@ export function App() {
   const workspaceCommandRef = useRef<(command: WorkspaceCommand) => void>(() => undefined)
   const shellCommandRef = useRef<(command: ShellCommand) => void>(() => undefined)
   const escapeHandlerRef = useRef<() => boolean>(() => false)
+  const profileFormCancelRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     escapeHandlerRef.current = (): boolean => {
       // Security prompts require an explicit user decision; Escape never dismisses them or modals beneath them.
       if (modalPrompt !== undefined) return false
+      if (deleteTarget !== null) {
+        if (!deleting) setDeleteTarget(null)
+        return true
+      }
+      if (actionMenu !== null) {
+        setActionMenu(null)
+        return true
+      }
       if (switcherOpen) {
         setSwitcherOpen(false)
         return true
       }
       if (editing !== null) {
-        setEditing(null)
+        profileFormCancelRef.current?.()
         return true
       }
       if (sshConfigOpen) {
@@ -1010,7 +1284,7 @@ export function App() {
         toggleSwitcher('switcher')
         return
       }
-      if (editing !== null || modalPrompt !== undefined || sshConfigOpen || profileImportOpen || displayedIds.length === 0) return
+      if (actionMenu !== null || deleteTarget !== null || editing !== null || modalPrompt !== undefined || sshConfigOpen || profileImportOpen || displayedIds.length === 0) return
       if (command.type === 'select-tab') {
         // ShellCommand keeps P1's 1-based index convention.
         selectDisplayedTabAt(command.index - 1)
@@ -1020,6 +1294,21 @@ export function App() {
     }
 
     workspaceCommandRef.current = (command: WorkspaceCommand): void => {
+      if (command.type === 'profile-deleted') {
+        setConnections((current) => current.filter((item) => item.profile.connectionId !== command.connectionId))
+        setTabs((current) => closeTab(current, command.connectionId))
+        setClosedTabIds((current) => new Set(current).add(command.connectionId))
+        setBatchSelected((current) => {
+          const next = new Set(current)
+          next.delete(command.connectionId)
+          return next
+        })
+        setPrompts((current) => current.filter((item) => item.connectionId !== command.connectionId))
+        setActionMenu((current) => current?.profile.connectionId === command.connectionId ? null : current)
+        setDeleteTarget((current) => current?.connectionId === command.connectionId ? null : current)
+        setEditing((current) => current !== null && current !== 'new' && current.connectionId === command.connectionId ? null : current)
+        return
+      }
       if (command.type === 'toggle-immersive') {
         toggleImmersive()
         return
@@ -1033,7 +1322,7 @@ export function App() {
         toggleSwitcher('picker')
         return
       }
-      if (editing !== null || modalPrompt !== undefined || sshConfigOpen || profileImportOpen || displayedIds.length === 0) return
+      if (actionMenu !== null || deleteTarget !== null || editing !== null || modalPrompt !== undefined || sshConfigOpen || profileImportOpen || displayedIds.length === 0) return
       if (command.type === 'select-tab') {
         // WorkspaceCommand uses 0-based indices (Main sends 0..8 for Cmd/Ctrl+1..9).
         selectDisplayedTabAt(command.index)
@@ -1100,10 +1389,63 @@ export function App() {
   }
 
   const openEditor = (value: ConnectionProfileV1 | 'new' | null): void => {
+    setActionMenu(null)
     setSwitcherOpen(false)
     setSshConfigOpen(false)
     setProfileImportOpen(false)
     setEditing(value)
+  }
+
+  const openInstanceMenu = (profile: ConnectionProfileV1, x: number, y: number): void => {
+    const menuWidth = 196
+    const menuHeight = 156
+    setActionMenu({
+      profile,
+      x: Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8)),
+      y: Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8)),
+    })
+  }
+
+  const openInstanceMenuFrom = (profile: ConnectionProfileV1, element: HTMLElement): void => {
+    const rect = element.getBoundingClientRect()
+    openInstanceMenu(profile, rect.right - 196, rect.bottom + 5)
+  }
+
+  const openDeleteConfirmation = (profile: ConnectionProfileV1): void => {
+    setActionMenu(null)
+    setDeleteError(undefined)
+    setDeleteTarget(profile)
+  }
+
+  const confirmDelete = async (): Promise<void> => {
+    const target = deleteTarget
+    if (target === null || deleting) return
+    setDeleting(true)
+    setDeleteError(undefined)
+    try {
+      await desktopApi().deleteProfile(target.connectionId)
+      setDeleteTarget(null)
+      setTabs((current) => closeTab(current, target.connectionId))
+      setBatchSelected((current) => {
+        const next = new Set(current)
+        next.delete(target.connectionId)
+        return next
+      })
+      await refresh().catch((cause: unknown) => {
+        setError(cause instanceof Error ? cause.message : 'profile_list_refresh_failed')
+      })
+    } catch (cause) {
+      if (cause instanceof Error && cause.message.includes('profile_not_found')) {
+        setDeleteTarget(null)
+        await refresh().catch((refreshCause: unknown) => {
+          setError(refreshCause instanceof Error ? refreshCause.message : 'profile_list_refresh_failed')
+        })
+        return
+      }
+      setDeleteError(deleteFailureMessage(cause))
+    } finally {
+      setDeleting(false)
+    }
   }
 
   const openSshConfig = (): void => {
@@ -1314,7 +1656,7 @@ export function App() {
         >
           {immersiveControls === 'expanded' ? (
             <div className="immersive-control-bar">
-              <span className="instance-dot" style={{ backgroundColor: selected.profile.color }} />
+              <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(selected.profile.color) }} />
               <span className="immersive-instance">{selected.profile.displayName}</span>
               <span className="immersive-status">{phaseLabels[selected.runtime.phase]}</span>
               {backgroundPromptProfile !== undefined && backgroundPrompt !== undefined && (
@@ -1335,7 +1677,7 @@ export function App() {
   return (
     <div className={`app-shell ${sidebarMode === 'rail' ? 'sidebar-rail' : ''}`}>
       <aside className={`sidebar ${sidebarMode === 'rail' ? 'rail' : ''}`} inert={overlayOpen ? true : undefined}>
-        <div className="brand"><div className="brand-mark">D</div><div className="brand-copy"><strong>DSH</strong><span>桌面连接中心</span></div></div>
+        <div className="brand"><img className="brand-mark" src={theme === 'dark' ? brandDark : brandLight} alt="" draggable={false} /><div className="brand-copy"><strong>DSH</strong><span>桌面连接中心</span></div></div>
         <button type="button" className="button add-button" aria-label="添加 DSH" title="添加 DSH" onClick={() => openEditor('new')}><span>＋</span><span className="add-label">添加 DSH</span></button>
         <button type="button" className="button add-button ssh-config-button" onClick={openSshConfig}>导入 SSH Config</button>
         <div className="transfer-actions">
@@ -1450,9 +1792,13 @@ export function App() {
                         aria-current={isSelected ? 'page' : undefined}
                         title={`${profile.displayName}\n${hostSummary(profile)}\n${phaseLabels[runtime.phase]}`}
                         onClick={() => openInstance(profile.connectionId)}
+                        onContextMenu={(event) => {
+                          event.preventDefault()
+                          openInstanceMenu(profile, event.clientX, event.clientY)
+                        }}
                       >
-                        <span className="instance-dot" style={{ backgroundColor: profile.color }} />
-                        <span className="instance-avatar" style={{ backgroundColor: profile.color }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
+                        <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(profile.color) }} />
+                        <span className="instance-avatar" style={{ backgroundColor: resolveProfileColor(profile.color) }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
                         <span className="instance-copy"><strong>{profile.displayName}</strong><small>{profile.ssh.target} · :{profile.remote.port}</small></span>
                         <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
                       </button>
@@ -1467,18 +1813,31 @@ export function App() {
             )}
           </nav>
           {catalogLayout.stars.map(({ item, gridRow }) => (
-            <button
-              key={item.profile.connectionId}
-              type="button"
-              className={`favorite-button ${item.profile.favorite ? 'active' : ''}`}
-              style={{ gridRow, gridColumn: '2' }}
-              aria-label={item.profile.favorite ? `取消收藏 ${item.profile.displayName}` : `收藏 ${item.profile.displayName}`}
-              aria-pressed={item.profile.favorite}
-              onClick={() => toggleFavorite(item)}
-            >{item.profile.favorite ? '★' : '☆'}</button>
+            <div key={item.profile.connectionId} className="instance-row-actions" style={{ gridRow, gridColumn: '2 / 4' }}>
+              <button
+                type="button"
+                className={`favorite-button ${item.profile.favorite ? 'active' : ''}`}
+                aria-label={item.profile.favorite ? `取消收藏 ${item.profile.displayName}` : `收藏 ${item.profile.displayName}`}
+                aria-pressed={item.profile.favorite}
+                onClick={() => toggleFavorite(item)}
+              >{item.profile.favorite ? '★' : '☆'}</button>
+              <button
+                type="button"
+                className={`instance-menu-button ${activeId === item.profile.connectionId ? 'active' : ''}`}
+                aria-label={`管理实例 ${item.profile.displayName}`}
+                title="编辑或删除实例"
+                onClick={(event) => openInstanceMenuFrom(item.profile, event.currentTarget)}
+              >⋯</button>
+            </div>
           ))}
         </div>
         <div className="sidebar-footer" title="独立 SSH 直连 · 无中心服务 · 无 Connect 授权继承"><span className="security-icon">⌁</span><div className="sidebar-footer-copy">独立 SSH 直连<small>无中心服务 · 无 Connect 授权继承</small></div></div>
+        <div className="theme-switch" role="group" aria-label="外观主题">
+          <span className="theme-switch-label">外观</span>
+          {THEME_OPTIONS.map(([value, label]) => (
+            <button key={value} type="button" className={themePreference === value ? 'active' : ''} aria-pressed={themePreference === value} onClick={() => setThemePreference(value)}>{label}</button>
+          ))}
+        </div>
       </aside>
       <main className="main-area" inert={overlayOpen ? true : undefined}>
         <header className="topbar">
@@ -1491,7 +1850,7 @@ export function App() {
               title={`${sidebarMode === 'expanded' ? '收起' : '展开'}实例栏 (⇧⌘\\)`}
             >◧</button>
             <div className="topbar-identity">
-              {headerIdentity !== undefined && <span className="instance-dot" style={{ backgroundColor: headerIdentity.profile.color }} />}
+              {headerIdentity !== undefined && <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(headerIdentity.profile.color) }} />}
               <div>
                 <span className="eyebrow">WORKSPACE</span>
                 <h1>{headerIdentity?.profile.displayName ?? '连接你的 DSH'}</h1>
@@ -1508,6 +1867,15 @@ export function App() {
                 <span className={`phase-badge ${headerIdentity.runtime.phase}`}><span />{phaseLabels[headerIdentity.runtime.phase]}</span>
                 <span className={`view-badge ${headerIdentity.runtime.viewState ?? 'none'}`}>{viewStateLabels[headerIdentity.runtime.viewState ?? 'none']}</span>
               </div>
+            )}
+            {selected !== undefined && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`管理实例 ${selected.profile.displayName}`}
+                title="编辑或删除当前实例"
+                onClick={(event) => openInstanceMenuFrom(selected.profile, event.currentTarget)}
+              >⋯</button>
             )}
             <button type="button" className="icon-button" onClick={toggleImmersive} disabled={!canImmerse} aria-label="进入沉浸模式" title={canImmerse ? '进入沉浸模式 (⇧⌘Enter)' : '连接 DSH 后可进入沉浸模式'}>⛶</button>
             <button
@@ -1540,7 +1908,7 @@ export function App() {
                   activateWorkspaceTab(profile.connectionId)
                 }}
               >
-                <span className="tab-color" style={{ backgroundColor: profile.color }} />
+                <span className="tab-color" style={{ backgroundColor: resolveProfileColor(profile.color) }} />
                 <span className="tab-name">{profile.displayName}</span>
                 <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
                 <span className="tab-phase">{phaseLabels[runtime.phase]}</span>
@@ -1586,7 +1954,7 @@ export function App() {
             </div>
           ) : (
             <div className="connection-stage">
-              <div className="identity-card"><span className="large-instance-dot" style={{ backgroundColor: selected.profile.color }} /><div><span className="eyebrow">当前实例</span><h2>{selected.profile.displayName}</h2><p>{liveEndpointProfile(selected).ssh.user === undefined ? '' : `${liveEndpointProfile(selected).ssh.user}@`}{liveEndpointProfile(selected).ssh.target} <span>→</span> {selected.runtime.localOrigin}{normalizedGroup(selected.profile.group) !== undefined ? ` · ${normalizedGroup(selected.profile.group)}` : ''}</p></div><span className="origin-chip">{selected.runtime.localOrigin}</span></div>
+              <div className="identity-card"><span className="large-instance-dot" style={{ backgroundColor: resolveProfileColor(selected.profile.color) }} /><div><span className="eyebrow">当前实例</span><h2>{selected.profile.displayName}</h2><p>{liveEndpointProfile(selected).ssh.user === undefined ? '' : `${liveEndpointProfile(selected).ssh.user}@`}{liveEndpointProfile(selected).ssh.target} <span>→</span> {selected.runtime.localOrigin}{normalizedGroup(selected.profile.group) !== undefined ? ` · ${normalizedGroup(selected.profile.group)}` : ''}</p></div><span className="origin-chip">{selected.runtime.localOrigin}</span></div>
               {selected.needsReconnectForProfile && selected.runtimeProfile !== undefined && (
                 <div className="hibernation-banner import-pending-banner" role="status">
                   <strong>已导入新配置（未自动重连）</strong>
@@ -1601,7 +1969,7 @@ export function App() {
                 {selected.runtime.viewState === 'active' && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" onClick={hibernateSelected}>休眠页面</button>}
                 {['hibernated', 'none'].includes(selected.runtime.viewState ?? 'none') && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" onClick={wakeSelected}>唤醒页面</button>}
                 <button type="button" className="button secondary" onClick={() => openEditor(selected.profile)}>实例设置</button>
-                <button type="button" className="button danger" onClick={() => { if (window.confirm('删除实例将断开连接并清除该实例的本地 Web 数据，不会影响远端 DSH。确定继续吗？')) void action(async () => { await desktopApi().deleteProfile(selected.profile.connectionId); setTabs((current) => closeTab(current, selected.profile.connectionId)); await refresh() }) }}>删除</button>
+                <button type="button" className="button danger" onClick={() => openDeleteConfirmation(selected.profile)}>删除</button>
               </div>
               <label className="auto-hibernate-setting">后台自动休眠<select aria-label="后台自动休眠" value={autoHibernationTimeout} onChange={(event) => void updateAutoHibernation(Number(event.target.value))}><option value={0}>关闭</option><option value={300000}>5 分钟不可见</option><option value={900000}>15 分钟不可见</option><option value={1800000}>30 分钟不可见</option></select></label>
               <div className="stage-explainer"><div><span>01</span><strong>严格 SSH 主机验证</strong><p>首次指纹需确认，密钥变化失败关闭。</p></div><div><span>02</span><strong>固定本地 Origin</strong><p>重连不换端口，避免 Cookie 与站点数据错位。</p></div><div><span>03</span><strong>独立 Web 会话分区</strong><p>实例之间不共享登录状态或本地存储。</p></div></div>
@@ -1611,10 +1979,20 @@ export function App() {
         <footer className="statusbar"><span><i className="status-dot ready" /> 本地连接层</span><span>Cmd/Ctrl+K 切换 · Cmd/Ctrl+1…9 页签 · 远端任务不会因本地断开而停止</span><span className="build-label">v1.1 P1</span></footer>
       </main>
       {editing !== null && (
-        <div className="modal-layer" hidden={modalPrompt !== undefined}>
+        <div className="modal-layer" hidden={modalPrompt !== undefined} inert={modalPrompt !== undefined ? true : undefined}>
           <ProfileForm
+            key={editing === 'new' ? 'new' : `${editing.connectionId}:${editing.profileRevision}:${editing.updatedAt}`}
             initial={editing === 'new' ? undefined : editing}
+            runtime={editingRuntime}
+            cancelHandlerRef={profileFormCancelRef}
             onCancel={() => setEditing(null)}
+            onReload={async () => {
+              if (editing === 'new') return
+              const items = await refresh()
+              const latest = items.find((item) => item.profile.connectionId === editing.connectionId)?.profile
+              if (latest === undefined) throw new Error('profile_not_found')
+              setEditing(latest)
+            }}
             onSaved={async (saved) => {
               const wasNew = editing === 'new'
               setEditing(null)
@@ -1626,14 +2004,33 @@ export function App() {
       )}
       {sshConfigOpen && (
         <div className="modal-layer" hidden={modalPrompt !== undefined}>
-          <SshConfigDialog onCancel={() => setSshConfigOpen(false)} onSaved={refresh} />
+          <SshConfigDialog onCancel={() => setSshConfigOpen(false)} onSaved={async () => { await refresh() }} />
         </div>
       )}
       {profileImportOpen && (
         <div ref={profileImportLayerRef} className="modal-layer" hidden={modalPrompt !== undefined}>
-          <ProfileTransferDialog onCancel={() => setProfileImportOpen(false)} onSaved={refresh} />
+          <ProfileTransferDialog onCancel={() => setProfileImportOpen(false)} onSaved={async () => { await refresh() }} />
         </div>
       )}
+      <div className="modal-layer" hidden={modalPrompt !== undefined} inert={modalPrompt !== undefined ? true : undefined}>
+        {actionMenu !== null && (
+          <InstanceActionMenu
+            state={actionMenu}
+            onClose={() => setActionMenu(null)}
+            onEdit={(profile) => openEditor(profile)}
+            onDelete={(profile) => openDeleteConfirmation(profile)}
+          />
+        )}
+        {deleteTarget !== null && (
+          <DeleteInstanceDialog
+            profile={deleteTarget}
+            busy={deleting}
+            error={deleteError}
+            onCancel={() => { if (!deleting) setDeleteTarget(null) }}
+            onConfirm={() => void confirmDelete()}
+          />
+        )}
+      </div>
       {switcherOpen && (
         <div className="modal-layer" hidden={modalPrompt !== undefined}>
           <SwitcherDialog

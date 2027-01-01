@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-const appPath = resolve(process.argv[2] ?? 'release/mac/DSH Desktop.app')
-const executable = join(appPath, 'Contents', 'MacOS', 'DSH Desktop')
+const defaultAppPath = existsSync('release/mac/DSH Connect.app') ? 'release/mac/DSH Connect.app' : 'release/mac-arm64/DSH Connect.app'
+const appPath = resolve(process.env.DSHC_PACKAGED_APP_PATH ?? process.argv[2] ?? defaultAppPath)
+const executable = join(appPath, 'Contents', 'MacOS', 'DSH Connect')
 const userData = mkdtempSync(join(tmpdir(), 'dsh-desktop-packaged-smoke-'))
 const child = spawn(executable, [], {
   env: { ...process.env, DSHC_DESKTOP_SMOKE: '1', DSHC_DESKTOP_USER_DATA: userData },

@@ -10,7 +10,7 @@ test('home hydrates before revalidation and persists only complete snapshots', (
   const home = source('../features/home/home-screen.tsx');
   assert.match(home, /mobileCache\.readHome\(cacheScope\)/);
   assert.match(home, /if \(cacheReady\) void load\('silent'\)/);
-  assert.match(home, /result\.overview\.status === 'fulfilled' && result\.ownedDevices\.status === 'fulfilled' && result\.sessions\.status === 'fulfilled'/);
+  assert.match(home, /shouldPersistMobileHomeSnapshot\(result\)/);
   assert.match(home, /mobileCache\.writeHome\(cacheScope/);
 });
 
@@ -26,6 +26,26 @@ test('chat renders cached messages first and clears revoked transcript data', ()
   assert.match(chat, /transcriptRef\.current = historyTranscript/);
   assert.match(chat, /accountGeneration: cacheGeneration/);
   assert.match(chat, /replace: resetProjection/);
+});
+
+test('drawer preloads home cache, scopes refreshes by device and never writes partial home snapshots', () => {
+  const drawer = source('../features/navigation/session-drawer.tsx');
+  const chat = source('../features/session/chat-screen.tsx');
+  assert.match(drawer, /mobileCache\.readHome\(cacheScope\)/);
+  assert.match(drawer, /groupCachedSessionsByDevice\(available, cached\.sessions\)/);
+  assert.match(drawer, /getMobileSessions\(server, token, \{ deviceId: targetDeviceId \}\)/);
+  assert.match(drawer, /applySessionListResult\(current\[targetDeviceId\], list\)/);
+  assert.match(drawer, /hasReadWorkspace\(targetDesktop\)/);
+  assert.match(drawer, /sessionsForWorkspace\(workspaceSessions, workspace\)/);
+  assert.match(drawer, /await refreshOverview\(\)/);
+  assert.match(drawer, /sessionInFlightRef\.current\.get\(targetDeviceId\)/);
+  assert.match(drawer, /sessionGenerationsRef\.current\.get\(targetDeviceId\) === generation/);
+  assert.match(drawer, /freshSessionDevicesRef\.current\.has\(targetDeviceId\)/);
+  assert.match(drawer, /loading: current\[targetDeviceId\]\?\.loading \?\? false/);
+  assert.match(drawer, /deviceSessions === undefined/);
+  assert.doesNotMatch(drawer, /mobileCache\.writeHome/);
+  assert.match(chat, /currentDeviceId=\{deviceId\}/);
+  assert.match(chat, /currentWorkspaceId=\{workspaceId\}/);
 });
 
 test('credential lifecycle clears only the matching account cache', () => {

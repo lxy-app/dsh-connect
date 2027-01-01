@@ -1,5 +1,5 @@
 appId: com.lxyapp.dshconnect.desktop
-productName: DSH Desktop
+productName: DSH Connect
 asar: true
 npmRebuild: false
 electronDownload:
@@ -20,6 +20,7 @@ afterSign: scripts/after-sign.mjs
 artifactName: ${productName}-${version}-${arch}.${ext}
 mac:
   category: public.app-category.developer-tools
+  icon: build/icon.icns
   type: distribution
   hardenedRuntime: true
   gatekeeperAssess: false

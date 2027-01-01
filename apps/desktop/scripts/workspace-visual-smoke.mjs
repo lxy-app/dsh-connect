@@ -90,12 +90,13 @@ function cdpClient(socket) {
 }
 
 mkdirSync(outputDirectory, { recursive: true })
+rmSync(userData, { recursive: true, force: true })
 mkdirSync(userData, { recursive: true })
 const [port, localPortA, localPortB] = await freePorts(3)
 writeFileSync(resolve(userData, 'profiles.json'), JSON.stringify({
   schemaVersion: 1,
   profiles: [
-    fixtureProfile(A, 'Home Demo', '#928BFF', localPortA),
+    fixtureProfile(A, 'Home Demo', '#4176e6', localPortA),
     fixtureProfile(B, 'Remote Demo', '#55C798', localPortB),
   ],
 }, null, 2))
@@ -164,6 +165,31 @@ try {
     writeFileSync(path, Buffer.from(result.data, 'base64'))
     return path
   }
+  const click = async (selector) => {
+    const point = await evaluate(`(() => {
+      const element = document.querySelector(${JSON.stringify(selector)})
+      if (!(element instanceof HTMLElement)) return undefined
+      element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      const rect = element.getBoundingClientRect()
+      if (rect.width < 1 || rect.height < 1) return undefined
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    })()`)
+    if (point === undefined) throw new Error(`visual_smoke_click_target_missing_${selector}`)
+    await pageCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    await pageCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 })
+    await pageCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 })
+  }
+
+  await click('[title="编辑或删除当前实例"]')
+  await waitFor(async () => await evaluate(`document.querySelector('[role="menu"][aria-label="管理实例 Remote Demo"]') !== null ? true : undefined`), 'visual_smoke_management_menu_timeout')
+  const menuPath = await capture('instance-management-menu.png')
+  await click('[role="menu"][aria-label="管理实例 Remote Demo"] [role="menuitem"]')
+  await waitFor(async () => await evaluate(`document.querySelector('[role="dialog"][aria-label="编辑实例"]') !== null ? true : undefined`), 'visual_smoke_editor_timeout')
+  const editorName = await evaluate(`document.querySelector('[role="dialog"][aria-label="编辑实例"] input')?.value`)
+  if (editorName !== 'Remote Demo') throw new Error('visual_smoke_wrong_editor_target')
+  await click('.profile-form [aria-label="关闭"]')
+  await waitFor(async () => await evaluate(`document.querySelector('[role="dialog"][aria-label="编辑实例"]') === null ? true : undefined`), 'visual_smoke_editor_close_timeout')
+
   const expandedPath = await capture('tabs-expanded.png')
   await evaluate('document.querySelector(\'[aria-label="收起实例栏"]\').click()')
   await waitFor(async () => await evaluate('document.querySelector(\'.sidebar-rail\') !== null ? true : undefined'), 'visual_smoke_rail_timeout')
@@ -175,6 +201,16 @@ try {
   if (typeof activeName !== 'string' || !activeName.includes('Home Demo')) throw new Error('visual_smoke_wrong_active_tab')
   const finalPath = await capture('tabs-after-close.png')
 
+  await click('[aria-label="展开实例栏"]')
+  await waitFor(async () => await evaluate(`document.querySelector('[aria-label="收起实例栏"]') !== null ? true : undefined`), 'visual_smoke_expand_timeout')
+  await click('.instance-menu-button[aria-label="管理实例 Remote Demo"]')
+  await waitFor(async () => await evaluate(`document.querySelector('[role="menu"][aria-label="管理实例 Remote Demo"]') !== null ? true : undefined`), 'visual_smoke_card_menu_timeout')
+  await click('[role="menu"][aria-label="管理实例 Remote Demo"] .danger')
+  await waitFor(async () => await evaluate(`document.querySelector('[role="dialog"][aria-label="删除实例 Remote Demo"]') !== null ? true : undefined`), 'visual_smoke_delete_dialog_timeout')
+  const deletePath = await capture('instance-delete-confirm.png')
+  await click('.delete-instance-dialog .button.danger')
+  await waitFor(async () => await evaluate(`document.querySelector('[role="dialog"][aria-label="删除实例 Remote Demo"]') === null && document.querySelector('[title^="Remote Demo"]') === null ? true : undefined`), 'visual_smoke_delete_timeout')
+
   const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()
   browserSocket = await connectSocket(version.webSocketDebuggerUrl)
   const browserCommand = cdpClient(browserSocket)
@@ -185,7 +221,7 @@ try {
   ])
   if (exited === undefined && child.exitCode === null && child.signalCode === null) throw new Error('visual_smoke_exit_timeout')
   if (browserEvents.some((event) => event.exceptionDetails !== undefined)) throw new Error('visual_smoke_renderer_exception')
-  process.stdout.write(`${JSON.stringify({ type: 'workspace_visual_smoke_ok', openedSecondTab: true, rail: true, closePreservedActive: true, screenshots: [expandedPath, railPath, finalPath] })}\n`)
+  process.stdout.write(`${JSON.stringify({ type: 'workspace_visual_smoke_ok', openedSecondTab: true, rail: true, closePreservedActive: true, managementEntry: true, deletedProfile: true, screenshots: [menuPath, expandedPath, railPath, finalPath, deletePath] })}\n`)
 } catch (error) {
   failed = true
   process.stderr.write(`workspace_visual_smoke_failed: ${error instanceof Error ? error.stack : 'unknown'}\n${stderr}\n${JSON.stringify(browserEvents)}\n`)

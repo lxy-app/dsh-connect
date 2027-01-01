@@ -12,7 +12,8 @@ export default defineConfig({
     },
   },
   renderer: {
-    build: { outDir: 'dist/renderer' },
+    // Brand tiles are a few KB each; inlining keeps them out of the dsh-shell:// file handler.
+    build: { outDir: 'dist/renderer', assetsInlineLimit: 16 * 1024 },
     plugins: [react()],
   },
 })

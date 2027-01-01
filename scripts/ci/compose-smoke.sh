@@ -23,6 +23,9 @@ export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-$PLATFORM}"
 
 POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:18-alpine}"
 PREVIEW_WORKER_IMAGE="${PREVIEW_WORKER_IMAGE:-lxyapp/dsh-connect-preview-worker:ci}"
+# China crates mirrors can reject GitHub-hosted runner egress IPs; default to direct
+# crates.io (empty mirror arg) and allow a sparse mirror override for local runs.
+CARGO_REGISTRY_MIRROR="${COMPOSE_SMOKE_CARGO_REGISTRY_MIRROR:-}"
 HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-150}"
 HEALTH_POLL_INTERVAL_SECONDS="${HEALTH_POLL_INTERVAL_SECONDS:-2}"
 # Rust server SHUTDOWN_BUDGET is 45s; Compose stop_grace_period is 60s.
@@ -432,12 +435,13 @@ python3 - \
   "$SERVER_IMAGE" \
   "$ADMIN_IMAGE" \
   "$PREVIEW_WORKER_IMAGE" \
-  "$PROJECT_NAME" <<'PY'
+  "$PROJECT_NAME" \
+  "$CARGO_REGISTRY_MIRROR" <<'PY'
 import json
 import pathlib
 import sys
 
-out_path, root, pg_image, server_image, admin_image, preview_image, project = sys.argv[1:]
+out_path, root, pg_image, server_image, admin_image, preview_image, project, cargo_mirror = sys.argv[1:]
 q = json.dumps
 
 yaml_text = f"""services:
@@ -461,6 +465,8 @@ yaml_text = f"""services:
     build:
       context: {q(root)}
       dockerfile: "server-rs/Dockerfile"
+      args:
+        CARGO_REGISTRY_MIRROR: {q(cargo_mirror)}
     depends_on:
       postgres:
         condition: service_healthy
@@ -471,6 +477,8 @@ yaml_text = f"""services:
       context: {q(root)}
       dockerfile: "Dockerfile"
       target: "preview-worker"
+      args:
+        CARGO_REGISTRY_MIRROR: {q(cargo_mirror)}
   admin:
     image: {q(admin_image)}
     container_name: {q(project + "-admin")}

@@ -13,6 +13,8 @@
 - 真实 DSH 未登录入口 Probe：`GET /` 的 401 登录页 + `GET /pairing/client.js`。
 - 本地壳窄 IPC、实例身份 UI、远程 `WebContentsView` 最小权限策略和按 partition 清除 Web 数据。
 - 多连接页签：每个 Profile 一个页签、最多 9 个、后台默认保活、打开去重、邻接关闭，以及“断开保留页签 / 关闭并移除页签 / 删除实例”的独立语义。页签偏好只恢复身份和顺序，重启后不会自动发起 SSH。
+- 实例卡片 `⋯` / 右键与顶部身份栏提供编辑、删除双入口；无需切换页签或先断开。菜单和弹窗打开时隐藏远端原生视图，删除后通过 `profile-deleted` 同步清理所有窗口的卡片、页签和过期编辑状态。
+- 编辑表单按基本信息与连接配置分组；仅活动实例的 SSH、端点或重连配置变化显示“保存并重连”和草稿风险，元数据保存不重连。取消、关闭和全局 Escape 统一经过未保存保护，busy 中不关闭，修订冲突保留草稿并可显式加载最新配置，常见保存失败使用可修复文案。
 - 实例栏展开 / 64px 窄栏、普通顶部身份条、后台认证提示队列，以及当前活动页签的沉浸模式。沉浸只改变本地壳和视图 bounds，不刷新 DSH、不断开 SSH；系统全屏保持独立。
 - 连接 reducer、有限重连、HostKey / Askpass prompt DTO，以及受控 DSH fixture 的完整集成测试。
 - 原生 Rust supervisor：JSONL 控制面、UDS length-prefixed 数据桥、进程组管理、父死清理和 `-O check` PID 归属验证。
@@ -39,6 +41,15 @@
 - Linux 容器内 supervisor 40 单测 + 17 e2e、Askpass 9 + 10 已通过（共 76 项），包含进程组与父死清理；Windows 原生桌面、Windows/Linux 的 Electron/凭据/签名/打包验收仍未执行。Apple 公证、自动更新和 arm64/universal2 也未执行，签名与发布包状态见 `docs/35`。
 - 单元测试、fixture、构建和 Electron smoke 均不等于真实 SSH / DSH / 签名验收。
 
+## 界面风格
+
+本地壳的配色、圆角、字号和控件尺寸对齐 DSH 原生主题（`dsh-client-ui-theme` 的 light / dark token），不使用紫色品牌色：深色主题页面底色 `#151517`、实例栏 `#1B1B1C`，浅色主题为 `#FFFFFF` / `#F9FAFB`，主按钮、焦点环和状态色都取 DSH 对应主题的值。这些取值是复制而不是引用：远端 DSH Web 是独立的 `WebContentsView`，壳不向它注入 CSS，也不修改远端 `app.asar`。
+
+- 实例默认色是 DSH 蓝 `#4176E6`。2026-12 的旧默认紫色 `#928BFF` 只在显示时映射为当前默认色（`resolveProfileColor`），不改写已保存的 Profile；其他自定义颜色原样显示。
+- 主题：本地壳同时提供浅色与深色两套 token，默认跟随系统外观；实例栏底部的「外观」可切换系统 / 浅色 / 深色，偏好保存在本地。壳的主题与远端 DSH 的主题互相独立。
+- 左上角品牌标是产品应用图标（`apps/mobile/assets/images/icon.png`）：浅色主题用原图标，深色主题用反色版（炭黑底 + 暖白标）。两版由 `scripts/build-brand-icons.py` 生成到 `src/renderer/assets/`。
+- 应用图标沿用 DSH Connect 现有图标，不属于本地壳样式。
+
 ## 运行
 
 要求 Node.js 24。不要从仓库根目录假设 npm workspace；使用 `--prefix` 或进入本目录。
@@ -55,7 +66,7 @@ make desktop-install
 make run-desktop
 ```
 
-本地 Profile 位于 Electron `app.getPath('userData')` 下的 `profiles.json`，自动休眠设置位于同目录 `settings.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理，删除实例时可按实例清除。配置包导出只含非秘密连接字段，可能包含本机 `configPath`/私钥路径引用，导入这些引用时需要重新选择授权。
+本地 Profile 位于 Electron `app.getPath('userData')` 下的 `profiles.json`，自动休眠设置位于同目录 `settings.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理。删除实例使用带实例名称和影响说明的确认弹窗，依次断开、清除该实例 Web 数据并删除 Profile；三个阶段分别以 `profile_disconnect_failed`、`profile_web_data_clear_failed`、`profile_store_delete_failed` 失败关闭。删除前在连接串行队列内复核 listener 已释放，并发重复删除按幂等成功处理；不停止远端 DSH/Agent，也不删除远端会话或文件。配置包导出只含非秘密连接字段，可能包含本机 `configPath`/私钥路径引用，导入这些引用时需要重新选择授权。
 
 需要隔离开发或验收数据时，可显式设置 `DSHC_DESKTOP_USER_DATA=/绝对路径`；该路径会在非打包运行和 smoke 模式下生效。不要把它指向日常配置目录。页签、活动页签和窄栏偏好只保存非敏感实例 ID 与布局状态。
 
@@ -80,7 +91,7 @@ npm --prefix apps/desktop run test:rust
 # 构建后启动真实 Electron，输出 smoke 标记并退出；需要 macOS GUI 会话
 npm --prefix apps/desktop run test:smoke
 
-# 隔离 Electron + 自建测试 Profile：页签打开、窄栏、关闭与截图；需要 macOS GUI 会话
+# 隔离 Electron + 自建测试 Profile：管理入口、编辑、删除、页签、窄栏与截图；需要 macOS GUI 会话
 npm --prefix apps/desktop run test:workspace-smoke
 
 # 显式启动隔离 PAM OpenSSH 容器，验证真实认证与 HostKey
@@ -101,11 +112,13 @@ make test-desktop-real-sshd
 make test-desktop-real-dsh
 ```
 
-`test:workspace-smoke` 使用文档保留地址和空 SSH Agent，不连接真实 DSH，也不读取用户凭据；截图写入 `.tmp/workspace-visual/`，测试 Profile 在结束后清理。它验证本地壳视觉与交互，不替代真实 DSH 双实例验收。
+`test:workspace-smoke` 使用文档保留地址和空 SSH Agent，不连接真实 DSH，也不读取用户凭据；通过 CDP 鼠标事件验证顶栏管理菜单、编辑弹窗、卡片删除确认和真实 Profile 删除，并覆盖页签、窄栏及截图。截图写入 `.tmp/workspace-visual/`，测试 Profile 在结束后清理。它不会创建远端 `WebContentsView`，只验证本地壳视觉、交互和 Store 生命周期，不替代真实远端视图遮挡、真实 SSH 或真实 DSH 双实例验收。
 
 ## macOS 打包、签名与公证
 
-Electron 安装与打包下载统一使用 `https://npmmirror.com/mirrors/electron/`；electron-builder 二进制下载镜像为 `https://npmmirror.com/mirrors/electron-builder-binaries/`。当前发布脚本只生成 **x64**，不能据此宣称 arm64 或 universal2 已通过。
+桌面产品名为 `DSH Connect`（应用包 `DSH Connect.app`），macOS 图标使用移动端图标 `apps/mobile/assets/images/icon.png`（对应 `build/icon.png` 与由 `iconutil` 生成的 `build/icon.icns`）。
+
+Electron 安装与打包下载统一使用 `https://npmmirror.com/mirrors/electron/`；electron-builder 二进制下载镜像为 `https://npmmirror.com/mirrors/electron-builder-binaries/`。`package:mac` 生成 **x64**，`package:mac:arm64` 生成 **arm64**（输出在 `release/mac-arm64/`）；`verify:package`、`smoke:package` 等脚本会自动选择已存在的 `release/mac/DSH Connect.app` 或 `release/mac-arm64/DSH Connect.app`，也可通过参数或 `DSHC_PACKAGED_APP_PATH` 指定。universal2 未验证。
 
 ```sh
 # CSC_NAME 不含 "Developer ID Application:" 前缀；证书私钥只由 macOS 钥匙串使用
@@ -124,7 +137,7 @@ npm --prefix apps/desktop run test:package-cdp
 npm --prefix apps/desktop run test:package-baseline
 
 # 使用 App 内签名 helper 跑真实 PAM sshd：3 种认证 + HostKey + 20 次重连回收
-DSHC_PACKAGED_APP_PATH="$PWD/apps/desktop/release/mac/DSH Desktop.app" \
+DSHC_PACKAGED_APP_PATH="$PWD/apps/desktop/release/mac/DSH Connect.app" \
   npm --prefix apps/desktop run test:packaged-helpers
 ```
 
