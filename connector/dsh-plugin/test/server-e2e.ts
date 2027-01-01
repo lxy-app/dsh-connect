@@ -502,21 +502,25 @@ async function main(): Promise<void> {
     );
     assert.deepEqual(mobileCreateReplay, mobileCreated);
     assert.equal(host.createCalls, 2, 'mobile create replay must not reach Host twice');
-    for (const agentPreset of ['standard', 'cordis'] as const) {
-      const requestId = `mobile-create-${agentPreset}-${Date.now()}-${process.pid}`;
-      const body = { requestId, deviceId, workspaceId: 'ws-1', agentPreset };
-      const created = await mobileRequest<{ readonly sessionId: string; readonly agentPreset?: string }>(
-        '/v1/mobile/sessions', phone.accessToken, { method: 'POST', body },
-      );
-      assert.equal(created.agentPreset, agentPreset, 'Host-selected Session preset reaches the phone');
-      assert.deepEqual(await mobileRequest('/v1/mobile/sessions', phone.accessToken, { method: 'POST', body }), created);
-      assert.equal(host.createPresets.at(-1), agentPreset);
-      await assert.rejects(mobileRequest('/v1/mobile/sessions', phone.accessToken, {
-        method: 'POST', body: { ...body, agentPreset: agentPreset === 'standard' ? 'cordis' : 'standard' },
-      }), /idempotency_conflict/);
-    }
-    assert.equal(host.createCalls, 4, 'preset replay and conflicting preset must not create another Session');
-    assert.deepEqual(host.createPresets, [undefined, undefined, 'standard', 'cordis']);
+    const presetBody = { requestId: `mobile-create-standard-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1', agentPreset: 'standard' };
+    const presetCreated = await mobileRequest<{ readonly sessionId: string; readonly agentPreset?: string }>(
+      '/v1/mobile/sessions', phone.accessToken, { method: 'POST', body: presetBody },
+    );
+    assert.equal(presetCreated.agentPreset, 'standard', 'Host-selected Session preset reaches the phone');
+    assert.deepEqual(await mobileRequest('/v1/mobile/sessions', phone.accessToken, { method: 'POST', body: presetBody }), presetCreated);
+    assert.equal(host.createPresets.at(-1), 'standard');
+    await assert.rejects(mobileRequest('/v1/mobile/sessions', phone.accessToken, {
+      method: 'POST', body: { ...presetBody, agentPreset: 'cordis' },
+    }), /idempotency_conflict/);
+    assert.equal(host.createCalls, 3, 'preset replay and conflicting preset must not create another Session');
+    assert.deepEqual(host.createPresets, [undefined, undefined, 'standard']);
+    // DSH 0.4.1 retired the built-in cordis preset: the Connector fails closed before
+    // Host create so the phone never receives a different mode than it selected.
+    await assert.rejects(mobileRequest('/v1/mobile/sessions', phone.accessToken, {
+      method: 'POST',
+      body: { requestId: `mobile-create-cordis-${Date.now()}-${process.pid}`, deviceId, workspaceId: 'ws-1', agentPreset: 'cordis' },
+    }), /unsupported_parameter/);
+    assert.equal(host.createCalls, 3, 'retired cordis preset must not reach Host create');
     const mobileWorkspaces = await mobileRequest<{ readonly workspaces: readonly { readonly workspace: { readonly id: string } }[] }>(
       '/v1/mobile/workspaces', phone.accessToken,
     );
@@ -1082,7 +1086,7 @@ async function main(): Promise<void> {
         'durable events and assistant stream',
         'Host unfollow after App disconnect',
         'create + prompt + model selection idempotency',
-        'mobile Session preset standard/cordis + Host echo + replay/conflict',
+        'mobile Session preset standard + retired cordis refusal + Host echo + replay/conflict',
         'mobile workspace draft catalog + new Session model before first prompt + idempotent replay',
         'mobile model catalog + Session-only selection + model/selection event',
         'mobile generated expert directory + exact-revision prompt + replay and changed-revision rejection',

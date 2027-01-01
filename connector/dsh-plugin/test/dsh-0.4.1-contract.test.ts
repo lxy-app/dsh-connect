@@ -35,7 +35,7 @@ import { fixtureWorkspace, fixtureWorkspaceRegistry } from './workspace-fixture.
 type Assert<Value extends true> = Value;
 type TargetPromptAssembleContext = Parameters<Exclude<TargetPromptSection['text'], string>>[0];
 
-/** Compile-time guards against the exact DSH 0.4.0-alpha.1 development contracts. */
+/** Compile-time guards against the exact DSH 0.4.1-alpha.1 development contracts. */
 export type WorkspaceRemainsReadable = Assert<TargetWorkspace extends HostWorkspace ? true : false>;
 export type RemovedWorkspacePathStaysRemoved = Assert<'path' extends keyof TargetWorkspace ? false : true>;
 export type PromptAgentRemainsAvailable = Assert<'agent' extends keyof TargetPromptAssembleContext ? true : false>;
@@ -63,6 +63,15 @@ export type SessionQueueInputMatches = Assert<Parameters<NonNullable<SessionCont
 export type SessionQueueOutputMatches = Assert<TargetQueueValue extends Awaited<ReturnType<NonNullable<SessionController['updateQueue']>>> ? true : false>;
 export type ModelCatalogMovedToModelController = Assert<TargetModelController['catalog'] extends HostModelController['catalog'] ? true : false>;
 export type ModelCatalogRemainsReadable = Assert<TargetModelCatalog extends ModelCatalog ? true : false>;
+
+type TargetSessionState = Awaited<ReturnType<NonNullable<TargetSessionController['state']>>>;
+type TargetPromptValue = Awaited<ReturnType<TargetSessionController['prompt']>>;
+/** DSH 0.4.1 splits step admission from the pending inbox and enriches passive state. */
+export type StateCursorPresent = Assert<TargetSessionState['cursor'] extends number ? true : false>;
+export type StateActivePresent = Assert<TargetSessionState['active'] extends boolean ? true : false>;
+export type StatePendingInputPresent = Assert<TargetSessionState['pendingInput'] extends readonly unknown[] ? true : false>;
+export type PromptAdmittedPresent = Assert<'admitted' extends keyof TargetPromptValue ? true : false>;
+export type FollowActivatePresent = Assert<'activate' extends keyof TargetFollowRequest ? true : false>;
 
 test('DSH 0.4 list has no workspace filter; Connector filters the full result locally', () => {
   const request: SessionListRequest = {};

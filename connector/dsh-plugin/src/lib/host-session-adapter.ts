@@ -439,8 +439,11 @@ export class HostSessionAdapter {
   }
 
   async create(params: SessionCreateParams): Promise<TransportEnvelope> {
-    if (params.agentPreset !== undefined && params.agentPreset !== 'standard' && params.agentPreset !== 'cordis') {
-      throw protocolError('unsupported_parameter', 'Only the standard and cordis Session presets are available remotely');
+    // DSH 0.4.1 removed the built-in cordis preset and resolves it to standard, so the
+    // Host would echo a different id than requested. Refuse before touching the Host:
+    // no orphan Session, no silent mode downgrade.
+    if (params.agentPreset !== undefined && params.agentPreset !== 'standard') {
+      throw protocolError('unsupported_parameter', 'Only the standard Session preset is available remotely; cordis was retired by DSH 0.4.1');
     }
     if (params.title !== undefined) {
       throw protocolError('unsupported_parameter', 'DSH session.create does not accept a title');

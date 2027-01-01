@@ -231,18 +231,17 @@ test('create forwards only explicitly selected remote Session presets', async ()
   assert.deepEqual(await adapter.create({ workspaceId: 'ws-a', agentPreset: 'standard' }), {
     sessionId: 's3', agentPreset: 'standard', workspaceId: 'ws-a',
   });
-  assert.deepEqual(await adapter.create({ workspaceId: 'ws-a', agentPreset: 'cordis' }), {
-    sessionId: 's3', agentPreset: 'cordis', workspaceId: 'ws-a',
-  });
   assert.deepEqual(observed, [
     { workspaceId: 'ws-a' },
     { workspaceId: 'ws-a', agentPreset: 'standard' },
-    { workspaceId: 'ws-a', agentPreset: 'cordis' },
   ]);
 });
 
 test('create rejects unsupported remote Session presets without touching Host', async () => {
   const { adapter, calls } = setup();
+  // DSH 0.4.1 resolves the retired cordis preset to standard; never create a Session
+  // whose echoed mode would differ from the explicit request.
+  await assert.rejects(adapter.create({ workspaceId: 'ws-a', agentPreset: 'cordis' }), { code: 'unsupported_parameter' });
   await assert.rejects(adapter.create({ workspaceId: 'ws-a', agentPreset: 'unknown' }), { code: 'unsupported_parameter' });
   await assert.rejects(adapter.create({ workspaceId: 'ws-a', agentPreset: '' }), { code: 'unsupported_parameter' });
   assert.equal(calls.some(([method]) => method === 'create'), false);
