@@ -58,7 +58,7 @@ export function ReplyVoiceButton({ action, disabled, onStart, onPause, onResume,
       ]}
     >
       {action === 'start' ? (
-        <Icon name="read" color={colors.textSecondary} size={16} />
+        <Icon name="read" color={colors.textSecondary} size={15} />
       ) : action === 'cancel' ? (
         <ActivityIndicator color={colors.text} size={16} />
       ) : action === 'resume' ? (

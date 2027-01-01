@@ -68,11 +68,11 @@ test('reply action order is copy, positive, negative, read with time on the righ
   assert.match(html, /aria-label="暂停朗读"/);
 });
 
-test('default reply glyphs share the same optical height', () => {
+test('the wider speaker icon is one point shorter than the other reply icons', () => {
   const html = renderAction();
   const icons = [...html.matchAll(/data-reply-icon="([^"]+)" data-reply-icon-size="([^"]+)"/g)]
     .map((match) => [match[1], match[2]]);
-  assert.deepEqual(icons, [['copy', '16'], ['thumbUp', '16'], ['thumbDown', '16'], ['read', '16']]);
+  assert.deepEqual(icons, [['copy', '16'], ['thumbUp', '16'], ['thumbDown', '16'], ['read', '15']]);
 });
 
 test('feedback can be hidden independently and copy/read remain available without prompt scope', () => {
