@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isConnectionOpen, type ConnectionPhase, type RuntimeConnection, type ViewState } from '../shared/connection.js'
+import { DEFAULT_PROFILE_COLOR, resolveProfileColor } from '../shared/profile.js'
 import type { ConnectionProfileV1, SaveProfileInput } from '../shared/profile.js'
 import type {
   BatchConnectionResult,
@@ -22,6 +23,11 @@ import {
 import { desktopApi } from './api.js'
 import { SshConfigDialog } from './SshConfigDialog.js'
 import { ProfileTransferDialog } from './ProfileTransferDialog.js'
+import brandDark from './assets/brand-dark.png'
+import brandLight from './assets/brand-light.png'
+import { applyTheme, readThemePreference, resolveTheme, subscribeSystemTheme, systemPrefersDark, writeThemePreference, type ThemePreference } from './theme.js'
+
+const THEME_OPTIONS: readonly (readonly [ThemePreference, string])[] = [['system', '系统'], ['light', '浅色'], ['dark', '深色']]
 
 const phaseLabels: Record<ConnectionPhase, string> = {
   disconnected: '未连接',
@@ -227,7 +233,7 @@ export function buildProfileFormPatch(initial: ConnectionProfileV1 | undefined, 
 
 const blankForm = (): SaveProfileInput => ({
   displayName: '',
-  color: '#928BFF',
+  color: DEFAULT_PROFILE_COLOR,
   favorite: false,
   group: '',
   note: '',
@@ -602,6 +608,9 @@ export function App() {
   const [tabs, setTabs] = useState<WorkspaceTabsState>(createInitialWorkspaceTabs)
   const [closedTabIds, setClosedTabIds] = useState<Set<string>>(() => new Set())
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(initialPreferences.sidebarMode)
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readThemePreference)
+  const [systemDark, setSystemDark] = useState(() => systemPrefersDark())
+  const theme = resolveTheme(themePreference, systemDark)
   const [presentationMode, setPresentationMode] = useState<ShellPresentationMode>('normal')
   const [immersiveControls, setImmersiveControls] = useState<'expanded' | 'collapsed'>('collapsed')
   const [editing, setEditing] = useState<ConnectionProfileV1 | 'new' | null>(null)
@@ -767,6 +776,11 @@ export function App() {
       // A preference failure must not interrupt a live connection.
     }
   }, [tabs, sidebarMode, hydrated])
+
+  // Theme: paint the resolved palette before the first frame, follow the OS while set to "system".
+  useLayoutEffect(() => { applyTheme(theme) }, [theme])
+  useEffect(() => subscribeSystemTheme(setSystemDark), [])
+  useEffect(() => { writeThemePreference(themePreference) }, [themePreference])
 
   useEffect(() => {
     let mounted = true
@@ -1314,7 +1328,7 @@ export function App() {
         >
           {immersiveControls === 'expanded' ? (
             <div className="immersive-control-bar">
-              <span className="instance-dot" style={{ backgroundColor: selected.profile.color }} />
+              <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(selected.profile.color) }} />
               <span className="immersive-instance">{selected.profile.displayName}</span>
               <span className="immersive-status">{phaseLabels[selected.runtime.phase]}</span>
               {backgroundPromptProfile !== undefined && backgroundPrompt !== undefined && (
@@ -1335,7 +1349,7 @@ export function App() {
   return (
     <div className={`app-shell ${sidebarMode === 'rail' ? 'sidebar-rail' : ''}`}>
       <aside className={`sidebar ${sidebarMode === 'rail' ? 'rail' : ''}`} inert={overlayOpen ? true : undefined}>
-        <div className="brand"><div className="brand-mark">D</div><div className="brand-copy"><strong>DSH</strong><span>桌面连接中心</span></div></div>
+        <div className="brand"><img className="brand-mark" src={theme === 'dark' ? brandDark : brandLight} alt="" draggable={false} /><div className="brand-copy"><strong>DSH</strong><span>桌面连接中心</span></div></div>
         <button type="button" className="button add-button" aria-label="添加 DSH" title="添加 DSH" onClick={() => openEditor('new')}><span>＋</span><span className="add-label">添加 DSH</span></button>
         <button type="button" className="button add-button ssh-config-button" onClick={openSshConfig}>导入 SSH Config</button>
         <div className="transfer-actions">
@@ -1451,8 +1465,8 @@ export function App() {
                         title={`${profile.displayName}\n${hostSummary(profile)}\n${phaseLabels[runtime.phase]}`}
                         onClick={() => openInstance(profile.connectionId)}
                       >
-                        <span className="instance-dot" style={{ backgroundColor: profile.color }} />
-                        <span className="instance-avatar" style={{ backgroundColor: profile.color }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
+                        <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(profile.color) }} />
+                        <span className="instance-avatar" style={{ backgroundColor: resolveProfileColor(profile.color) }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
                         <span className="instance-copy"><strong>{profile.displayName}</strong><small>{profile.ssh.target} · :{profile.remote.port}</small></span>
                         <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
                       </button>
@@ -1479,6 +1493,12 @@ export function App() {
           ))}
         </div>
         <div className="sidebar-footer" title="独立 SSH 直连 · 无中心服务 · 无 Connect 授权继承"><span className="security-icon">⌁</span><div className="sidebar-footer-copy">独立 SSH 直连<small>无中心服务 · 无 Connect 授权继承</small></div></div>
+        <div className="theme-switch" role="group" aria-label="外观主题">
+          <span className="theme-switch-label">外观</span>
+          {THEME_OPTIONS.map(([value, label]) => (
+            <button key={value} type="button" className={themePreference === value ? 'active' : ''} aria-pressed={themePreference === value} onClick={() => setThemePreference(value)}>{label}</button>
+          ))}
+        </div>
       </aside>
       <main className="main-area" inert={overlayOpen ? true : undefined}>
         <header className="topbar">
@@ -1491,7 +1511,7 @@ export function App() {
               title={`${sidebarMode === 'expanded' ? '收起' : '展开'}实例栏 (⇧⌘\\)`}
             >◧</button>
             <div className="topbar-identity">
-              {headerIdentity !== undefined && <span className="instance-dot" style={{ backgroundColor: headerIdentity.profile.color }} />}
+              {headerIdentity !== undefined && <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(headerIdentity.profile.color) }} />}
               <div>
                 <span className="eyebrow">WORKSPACE</span>
                 <h1>{headerIdentity?.profile.displayName ?? '连接你的 DSH'}</h1>
@@ -1540,7 +1560,7 @@ export function App() {
                   activateWorkspaceTab(profile.connectionId)
                 }}
               >
-                <span className="tab-color" style={{ backgroundColor: profile.color }} />
+                <span className="tab-color" style={{ backgroundColor: resolveProfileColor(profile.color) }} />
                 <span className="tab-name">{profile.displayName}</span>
                 <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
                 <span className="tab-phase">{phaseLabels[runtime.phase]}</span>
@@ -1586,7 +1606,7 @@ export function App() {
             </div>
           ) : (
             <div className="connection-stage">
-              <div className="identity-card"><span className="large-instance-dot" style={{ backgroundColor: selected.profile.color }} /><div><span className="eyebrow">当前实例</span><h2>{selected.profile.displayName}</h2><p>{liveEndpointProfile(selected).ssh.user === undefined ? '' : `${liveEndpointProfile(selected).ssh.user}@`}{liveEndpointProfile(selected).ssh.target} <span>→</span> {selected.runtime.localOrigin}{normalizedGroup(selected.profile.group) !== undefined ? ` · ${normalizedGroup(selected.profile.group)}` : ''}</p></div><span className="origin-chip">{selected.runtime.localOrigin}</span></div>
+              <div className="identity-card"><span className="large-instance-dot" style={{ backgroundColor: resolveProfileColor(selected.profile.color) }} /><div><span className="eyebrow">当前实例</span><h2>{selected.profile.displayName}</h2><p>{liveEndpointProfile(selected).ssh.user === undefined ? '' : `${liveEndpointProfile(selected).ssh.user}@`}{liveEndpointProfile(selected).ssh.target} <span>→</span> {selected.runtime.localOrigin}{normalizedGroup(selected.profile.group) !== undefined ? ` · ${normalizedGroup(selected.profile.group)}` : ''}</p></div><span className="origin-chip">{selected.runtime.localOrigin}</span></div>
               {selected.needsReconnectForProfile && selected.runtimeProfile !== undefined && (
                 <div className="hibernation-banner import-pending-banner" role="status">
                   <strong>已导入新配置（未自动重连）</strong>
