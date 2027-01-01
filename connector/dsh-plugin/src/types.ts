@@ -194,13 +194,17 @@ export interface MessageFeedbackDeleteResult {
   readonly absent: true;
 }
 
-export type SessionAgentPreset = 'standard' | 'cordis';
+/** Presets a phone may request for a new Session; DSH 0.4.1 retired `cordis`. */
+export type SessionAgentPreset = 'standard' | 'ptc';
+
+/** `cordis` stays readable on Sessions whose log predates the DSH 0.4.1 upgrade. */
+export type SessionReadablePreset = 'standard' | 'cordis' | 'ptc';
 
 export type SessionPresetGetResult =
   | {
       readonly sessionId: string;
       readonly workspaceId: string;
-      readonly agentPreset: SessionAgentPreset;
+      readonly agentPreset: SessionReadablePreset;
       readonly status: 'ready';
     }
   | {

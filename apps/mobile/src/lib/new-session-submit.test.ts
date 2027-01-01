@@ -36,7 +36,7 @@ test('explicit mode must be confirmed before any first-prompt side effect, inclu
     const calls: string[] = [];
     let createdAttempt: MobileSessionCreateResult | null = null;
     const input = {
-      agentPreset: 'cordis' as const,
+      agentPreset: 'ptc' as const,
       attachments: [image()],
       createSession: async () => {
         calls.push('create');
@@ -67,7 +67,7 @@ test('rejected explicit create cannot send a first prompt', async () => {
 });
 
 test('selected mode is verified while omitted mode accepts desktop default', async () => {
-  for (const selected of [undefined, 'standard', 'cordis'] as const) {
+  for (const selected of [undefined, 'standard', 'ptc'] as const) {
     let prompts = 0;
     const result = await submitNewSessionDraft({
       created: null,

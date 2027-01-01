@@ -11,8 +11,8 @@ type Props = {
 
 const options: { label: string; description: string; value: MobileAgentPreset | undefined }[] = [
   { label: '跟随桌面默认', description: '由桌面当前配置决定，不指定会话模式', value: undefined },
-  { label: '标准模式', description: '使用标准 Agent 预设', value: 'standard' },
-  { label: '创作模式', description: '适合创作与调整能力；仍受桌面授权和审批约束', value: 'cordis' },
+  { label: '智能体模式', description: '使用智能体 Agent 预设（DSH 默认）；仍受桌面授权和审批约束', value: 'ptc' },
+  { label: '传统模式', description: '使用传统 Agent 预设（原标准模式，DSH 0.4.1 起默认隐藏）', value: 'standard' },
 ];
 
 /** Mode is independent of the model picker; undefined is intentionally omitted from create. */

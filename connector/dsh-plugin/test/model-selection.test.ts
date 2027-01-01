@@ -353,8 +353,8 @@ test('prompt admission and model selection are serialized per Session', async ()
   assert.equal(selections.length, 1);
 });
 
-test('preset.get returns only an exact sequenced standard or cordis projection', async (t) => {
-  for (const agentPreset of ['standard', 'cordis'] as const) {
+test('preset.get returns an exact sequenced standard, cordis or ptc projection', async (t) => {
+  for (const agentPreset of ['standard', 'cordis', 'ptc'] as const) {
     await t.test(agentPreset, async () => {
       const { adapter, calls } = setup({
         projections: async (request, signal) => {

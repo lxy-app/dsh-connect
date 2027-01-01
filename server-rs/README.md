@@ -389,7 +389,7 @@ Server 测试按以下分层组织（均在仓库根目录执行命令）：
 
 显式 Rust API 模式提供 Mobile `GET /v1/mobile/access`、`GET /v1/mobile/devices`、`GET/POST /v1/mobile/sessions` 和 `GET /v1/mobile/sessions/{sessionId}/messages`。access 返回当前用户有效桌面、工作区和实际 scopes，不包含文件系统路径。devices 按 owner 返回安全设备摘要；隐藏全部工作区不会移除自有设备，可见/总数分别统计。session list 的 deviceId/workspaceId 是独立可选过滤器；缺省时按最多 4 路并发聚合有 read 权限的桌面，执行带 `workspaceIds` 和 `pageBytes=57344` 的 `session.list`，再按 workspace 过滤并合并各桌面结果与 warnings。
 
-- 新建会话要求 prompt 权限，复用 PostgreSQL 持久幂等、提交 fence 和独立 requestId；可选 `agentPreset=standard|cordis` 严格校验并参与请求哈希，省略时保持 Host 默认，显式值与桌面回显不一致时失败关闭且重放不会重复创建。首条 prompt 使用新 sessionId 和独立 requestId。
+- 新建会话要求 prompt 权限，复用 PostgreSQL 持久幂等、提交 fence 和独立 requestId；可选 `agentPreset=standard|ptc` 严格校验并参与请求哈希（`cordis` 随 DSH 0.4.1 退役并被拒绝），省略时保持 Host 默认，显式值与桌面回显不一致时失败关闭且重放不会重复创建。首条 prompt 使用新 sessionId 和独立 requestId。
 - transcript 使用 `session.transcript`，透传 cursor、limit（默认 30，1..100，空值使用默认值）和 15 秒命令界；严格 DTO 会拒绝已知字段类型错误、丢弃未知字段，并规范化 `occurredAt`、null/缺省值与 v1 可选字段省略规则。
 - session list 按 v1 约定聚合最多 128 页、20000 行和 8MiB（常量见 `crates/adapter/src/sessions.rs` 的 `LIST_PAGES_MAX`/`LIST_ROWS_MAX`/`LIST_BYTES_MAX`），每页执行前及最后一页后复核 read；后续页失败、非法/重复游标或重复条目会丢弃该桌面全部页面并转为 warning，不发布部分结果。`updatedAt` 按真实时间全局排序，序列化保留 RFC3339 offset 并压缩无效小数尾零。
 - session list 和 transcript 都在 RPC 前后校验 active user、owner/enabled policy、当前 grants 和 visibility；RPC 期间撤权不得返回数据。
@@ -411,7 +411,7 @@ Server 测试按以下分层组织（均在仓库根目录执行命令）：
 
 - `GET /v1/mobile/workspaces` 按当前用户 owner/enabled policy、桌面 grants 和 visibility 展平有效工作区，返回在线状态与实际 scopes，不包含文件系统路径（测试见 `crates/infrastructure/tests/mobile_session_controls.rs`）。
 - `POST /v1/mobile/sessions/{sessionId}/cancel` 使用独立 `cancel` scope，HTTP 准入后在共享撤权 fence 内再次校验，直接发送 `session.cancel`，不写 PG 幂等表。
-- `GET /v1/mobile/sessions/{sessionId}/preset` 通过只读 `session.preset.get` 返回 `standard|cordis` 或 `unknown`，RPC 前后复核 read，不创建 Session 或激活 Agent。
+- `GET /v1/mobile/sessions/{sessionId}/preset` 通过只读 `session.preset.get` 返回 `standard|cordis|ptc` 或 `unknown`（`cordis` 仅用于升级前会话），RPC 前后复核 read，不创建 Session 或激活 Agent。
 - 消息反馈提供 `GET /v1/mobile/sessions/{sessionId}/feedback` 与 `PUT/DELETE /v1/mobile/sessions/{sessionId}/messages/{messageId}/feedback`。反馈只经 Host Session Log 和 Connector 进程缓存/Host CAS 去重，Server 不写幂等副本；支持严格 `ifVersion`、版本冲突、目标不存在、Connector 不支持方法映射和响应一致性校验。
 
 上述工作区、cancel、Preset 与反馈的现存测试证据：`crates/infrastructure/tests/mobile_session_controls.rs`（5 项 PG/WS 用例：工作区有效 scopes/排序/不泄漏路径、cancel scope/严格 body/直连 transport/requestId 还原/撤权 fence、Preset read scope/params/严格形状与离线/超时错误映射）与 `crates/infrastructure/tests/mobile_feedback.rs`（5 项 PG/WS 用例：Host CAS 去重与 Server 不落库、prompt scope 校验、严格 DTO、Host 错误映射与响应一致性拒绝），以及 `make test-e2e` 中的反馈 list/put/delete 链路。

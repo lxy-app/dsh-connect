@@ -81,7 +81,7 @@ test('workspace disclosure centers a geometric chevron in both states', () => {
 });
 
 test('session header shows the resolved preset or an unknown-mode fallback beside its actions', () => {
-  for (const preset of ['标准模式', '创作模式', '模式未获取']) {
+  for (const preset of ['传统模式', '智能体模式', '模式未获取']) {
     const html = render({ status: statusLabel(preset) });
     assert.match(html, new RegExp(`${preset}[\\s\\S]*aria-label="新建会话"`));
   }
@@ -93,8 +93,9 @@ test('preset badge stays vertically centered in the shared session header for ev
   assert.equal(StyleSheet.flatten(header.SessionHeader(defaults).props.style).alignItems, 'center');
   const colors = { accentSoft: '#def', accent: '#345', surfaceMuted: '#333', textSecondary: '#999' };
   for (const [preset, loaded, label] of [
-    ['standard', true, '标准模式'],
-    ['cordis', true, '创作模式'],
+    ['standard', true, '传统模式'],
+    ['cordis', true, '传统模式'],
+    ['ptc', true, '智能体模式'],
     [undefined, false, '模式未获取'],
   ] as const) {
     const badge = AgentPresetBadge({ preset, loaded, colors });

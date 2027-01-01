@@ -1207,7 +1207,7 @@
         },
         "agentPreset": {
           "type": "string",
-          "enum": ["standard", "cordis"]
+          "enum": ["standard", "cordis", "ptc"]
         },
         "status": {
           "type": "string",
@@ -1334,8 +1334,8 @@
         },
         "agentPreset": {
           "type": "string",
-          "enum": ["standard", "cordis"],
-          "description": "Optional DSH Agent preset. Omit to use the Host-configured default; omission does not imply standard."
+          "enum": ["standard", "ptc"],
+          "description": "Optional DSH Agent preset: standard (legacy) or ptc (agent mode). Omit to use the Host-configured default; omission does not imply standard. The retired cordis preset is rejected."
         },
         "timeoutMs": {
           "type": "integer",

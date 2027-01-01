@@ -231,9 +231,13 @@ test('create forwards only explicitly selected remote Session presets', async ()
   assert.deepEqual(await adapter.create({ workspaceId: 'ws-a', agentPreset: 'standard' }), {
     sessionId: 's3', agentPreset: 'standard', workspaceId: 'ws-a',
   });
+  assert.deepEqual(await adapter.create({ workspaceId: 'ws-a', agentPreset: 'ptc' }), {
+    sessionId: 's3', agentPreset: 'ptc', workspaceId: 'ws-a',
+  });
   assert.deepEqual(observed, [
     { workspaceId: 'ws-a' },
     { workspaceId: 'ws-a', agentPreset: 'standard' },
+    { workspaceId: 'ws-a', agentPreset: 'ptc' },
   ]);
 });
 

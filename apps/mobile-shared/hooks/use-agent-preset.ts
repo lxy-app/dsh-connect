@@ -4,7 +4,7 @@ import type { MobileSessionPreset } from '../types/mobile';
 
 export type AgentPresetState = {
   /** The resolved preset value, or undefined when not yet known. */
-  preset: 'standard' | 'cordis' | undefined;
+  preset: 'standard' | 'cordis' | 'ptc' | undefined;
   /** Whether the first preset query has completed (successfully or not). */
   loaded: boolean;
 };
