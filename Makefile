@@ -196,7 +196,14 @@ test-desktop-real-dsh:
 	npm --prefix apps/desktop run test:real-dsh
 
 test-desktop-packaged-helpers:
-	DSHC_PACKAGED_APP_PATH="$${DSHC_PACKAGED_APP_PATH:-$(ROOT)/apps/desktop/release/mac/DSH Desktop.app}" npm --prefix apps/desktop run test:packaged-helpers
+	@if [ -z "$$DSHC_PACKAGED_APP_PATH" ]; then \
+		if [ -d "$(ROOT)/apps/desktop/release/mac/DSH Connect.app" ]; then \
+			DSHC_PACKAGED_APP_PATH="$(ROOT)/apps/desktop/release/mac/DSH Connect.app"; \
+		else \
+			DSHC_PACKAGED_APP_PATH="$(ROOT)/apps/desktop/release/mac-arm64/DSH Connect.app"; \
+		fi; \
+	fi; \
+	DSHC_PACKAGED_APP_PATH="$$DSHC_PACKAGED_APP_PATH" npm --prefix apps/desktop run test:packaged-helpers
 
 test-desktop-package-baseline:
 	npm --prefix apps/desktop run test:package-baseline
