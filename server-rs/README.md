@@ -96,11 +96,16 @@ HTTP access 事件采用 ADR 两段式层序：外层 `log_requests` 位于 `wit
 `server-rs/Dockerfile` 可在仓库根目录构建开发镜像（构建上下文必须包含根目录许可证与共享协议 fixture）：
 
 ```sh
-docker build \
-  --file server-rs/Dockerfile \
-  --tag lxyapp/dsh-connect-rs:0.4.2-dev.1 \
-  .
+make build-server   # 默认 SERVER_IMAGE=lxyapp/dsh-connect-rs:<Cargo workspace 版本>，可用 SERVER_IMAGE 覆盖
+# 等价于：docker buildx build --load --build-arg RUST_BUILD_STAGE=cache --file server-rs/Dockerfile --tag lxyapp/dsh-connect-rs:0.4.2-dev.1 .
 ```
+
+两个 Rust Dockerfile 通过 `RUST_BUILD_STAGE` 提供两种依赖缓存分支（用 `FROM ...-${RUST_BUILD_STAGE}` 选择，未选中的分支会被构建器裁剪，不执行编译）：
+
+- **`cache`（`make build-server` / `make build-preview-worker` 默认，本地开发推荐）**：使用 BuildKit `--mount=type=cache` 持久缓存 `/src/server-rs/target` 和 Cargo `registry`/`git`。首次构建仍需全量编译（Colima 4 vCPU 实测约 4m46s）并预热缓存；之后只重编**实际改动过的工作区 crate 及其下游**，第三方依赖常驻缓存且**版本号提升（仅改 workspace version）也不会触发第三方依赖重编**。实测在 Colima 4 vCPU 上：只改 `server` crate 源码约 **35 秒**完成，改 `adapter`（约 2.8 万行 handler 代码）约 **2 分 14 秒**（release `opt-level=3` 的编译开销）。缓存挂载由 BuildKit 本地管理，不进入镜像层；执行 `docker builder prune` 或重置 Colima 会清空该缓存。
+- **`layer`（Dockerfile 默认值，CI、Compose 与直接 `docker build` 使用）**：先只拷贝 `Cargo.toml`、`Cargo.lock` 和 crate 清单，用 stub `lib.rs`/`main.rs` 把第三方依赖编译进一个自包含的镜像层 `target/`，再用 `cargo clean -p` 清掉工作区占位产物，最后覆盖真实源码构建。因为产物都在层文件系统内，CI 现有的 `cache-from/to: type=gha` 可以直接导出和恢复它（BuildKit 的 cache mount 不会被 `type=gha` 导出）；源码改动命中该层时只重编工作区 crate（本地实测约 **2m27s**，从全量约 4m53s 降低）。修改 `Cargo.toml`/`Cargo.lock`（含 workspace 版本号变化）会重跑该依赖层。该分支不使用 BuildKit 专属语法，兼容传统构建器。
+
+`scripts/docker/build.sh`（`make build-server` / `make build-preview-worker` 底层调用）在宿主机已安装 buildx 时直接执行 `docker buildx build --load`；若 macOS 使用 Colima 且 buildx 装在 Colima 虚拟机内部而宿主机无插件（`docker buildx` 报错找不到命令时），会自动经 `colima ssh` 调用虚拟机内的 buildx 并 `--load` 回同一 Docker 守护进程。需要改用层缓存分支可执行 `RUST_BUILD_STAGE=layer make build-server`。
 
 `server-rs/Dockerfile` 与根 `Dockerfile` 默认使用阿里云 crates 稀疏镜像加速本地构建；可通过 `--build-arg CARGO_REGISTRY_MIRROR=` 传空值直连官方 crates.io（或传其他稀疏镜像 URL）。CI 的镜像与 Compose 冒烟构建默认传空值使用官方 crates.io，避免公共镜像 IP 黑名单拦截云端 Runner（本地跑 `compose-smoke.sh` 如需自定义稀疏镜像可设 `COMPOSE_SMOKE_CARGO_REGISTRY_MIRROR`）。
 

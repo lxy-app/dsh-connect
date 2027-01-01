@@ -4,6 +4,8 @@ CARGO_TARGET_DIR ?= $(ROOT)/server-rs/target
 CARGO_TARGET_DIR := $(abspath $(CARGO_TARGET_DIR))
 export CARGO_TARGET_DIR
 PREVIEW_WORKER_IMAGE ?= lxyapp/dsh-connect-preview-worker:latest
+SERVER_WORKSPACE_VERSION := $(shell sed -n '/^\[workspace\.package\]/,/^\[/ s/^version *= *"\([^"]*\)".*/\1/p' server-rs/Cargo.toml | head -n 1)
+SERVER_IMAGE ?= lxyapp/dsh-connect-rs:$(SERVER_WORKSPACE_VERSION)
 # Website deployment secrets and private paths are loaded from .env below.
 WEBSITE_SSH_OPTIONS = -o BatchMode=yes $(if $(WEBSITE_SSH_KEY),-i "$(WEBSITE_SSH_KEY)" -o IdentitiesOnly=yes)
 WEBSITE_PACKAGE_TIMESTAMP := $(shell date +%Y%m%d-%H%M%S)
@@ -39,7 +41,7 @@ endif
 	test-admin test-admin-e2e test-mobile test-mobile-harmony vet check run-server run-admin run-mobile run-mobile-harmony admin-install \
 	admin-build desktop-install run-desktop desktop-build desktop-package desktop-verify-package test-desktop test-desktop-rust test-desktop-smoke test-desktop-real-sshd test-desktop-real-dsh test-desktop-packaged-helpers test-desktop-package-baseline \
 	website-deploy website-deploy-check mobile-install mobile-harmony-install mobile-build mobile-harmony-build \
-	run-preview-worker build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs \
+	run-preview-worker build-server build-preview-worker run-server-rs check-server-rs fmt-server-rs vet-server-rs test-server-rs \
 	build-cli run-cli package-cli package-cli-host
 
 help:
@@ -48,6 +50,7 @@ help:
 	@echo "db-reset       停止数据库并删除数据卷（破坏性）"
 	@echo "run-server     按 server-rs/config.toml 启动 Rust Server"
 	@echo "run-preview-worker 启动独立 Office 转 PDF Worker（需 LibreOffice）"
+	@echo "build-server   构建 Rust Server 镜像（默认 SERVER_IMAGE=lxyapp/dsh-connect-rs:<workspace 版本>，自动复用依赖编译缓存）"
 	@echo "build-preview-worker 构建 Rust Office 预览 Worker 镜像"
 	@echo "run-server-rs  run-server 的兼容别名"
 	@echo "run-admin      启动管理后台开发服务器（Vite）"
@@ -156,7 +159,10 @@ package-cli:
 package-cli-host: package-cli
 
 build-preview-worker:
-	docker build --target preview-worker --tag "$(PREVIEW_WORKER_IMAGE)" .
+	DOCKERFILE=Dockerfile TARGET=preview-worker IMAGE="$(PREVIEW_WORKER_IMAGE)" bash scripts/docker/build.sh $(BUILD_ARGS)
+
+build-server:
+	DOCKERFILE=server-rs/Dockerfile IMAGE="$(SERVER_IMAGE)" bash scripts/docker/build.sh $(BUILD_ARGS)
 
 admin-install:
 	npm --prefix apps/admin install

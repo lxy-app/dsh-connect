@@ -1,8 +1,15 @@
 ARG DOCKER_REGISTRY=docker.m.daocloud.io/library
 ARG RUST_VERSION=1.100.1
 ARG ALPINE_VERSION=3.22
+# Dependency caching strategy for the build stage:
+#   layer (default): manifest-only stub pre-build in a layer (CI type=gha cache,
+#                    Compose, legacy builders).
+#   cache:           BuildKit target/registry cache mounts (fast local incremental
+#                    builds across source edits, branch switches and version bumps).
+# Local builds via make build-server / scripts/docker/build.sh pass cache.
+ARG RUST_BUILD_STAGE=layer
 
-FROM ${DOCKER_REGISTRY}/rust:${RUST_VERSION}-alpine AS build
+FROM ${DOCKER_REGISTRY}/rust:${RUST_VERSION}-alpine AS rust-base
 WORKDIR /src/server-rs
 
 # Default to Aliyun's sparse crates.io mirror for local builds; pass an empty
@@ -19,8 +26,11 @@ RUN mkdir -p "${CARGO_HOME:-/usr/local/cargo}" \
             > "${CARGO_HOME:-/usr/local/cargo}/config.toml"; \
     fi
 
-# Fetch dependencies in a separate layer so application source changes do not
-# invalidate the dependency download cache.
+# --- layer: manifest-only dependency pre-compilation in a self-contained layer ---
+FROM rust-base AS build-layer
+# Pre-fetch and pre-compile dependencies from manifests and stub crate targets
+# in a manifest-only layer. Application source edits then only recompile the
+# workspace crates instead of rebuilding every third-party dependency.
 COPY server-rs/Cargo.toml server-rs/Cargo.lock ./
 COPY server-rs/crates/adapter/Cargo.toml crates/adapter/Cargo.toml
 COPY server-rs/crates/app/Cargo.toml crates/app/Cargo.toml
@@ -31,28 +41,30 @@ COPY server-rs/crates/preview-worker/Cargo.toml crates/preview-worker/Cargo.toml
 COPY server-rs/crates/process-metrics/Cargo.toml crates/process-metrics/Cargo.toml
 COPY server-rs/crates/protocol/Cargo.toml crates/protocol/Cargo.toml
 COPY server-rs/crates/server/Cargo.toml crates/server/Cargo.toml
-RUN mkdir -p \
-        crates/adapter/src \
-        crates/app/src \
-        crates/cli/src \
-        crates/domain/src \
-        crates/infrastructure/src \
-        crates/preview-worker/src \
-        crates/process-metrics/src \
-        crates/protocol/src \
-        crates/server/src \
-    && touch \
-        crates/adapter/src/lib.rs \
-        crates/app/src/lib.rs \
-        crates/domain/src/lib.rs \
-        crates/infrastructure/src/lib.rs \
-        crates/preview-worker/src/lib.rs \
-        crates/process-metrics/src/lib.rs \
-        crates/protocol/src/lib.rs \
-    && printf 'fn main() {}\n' > crates/cli/src/main.rs \
-    && printf 'fn main() {}\n' > crates/preview-worker/src/main.rs \
-    && printf 'fn main() {}\n' > crates/server/src/main.rs
-RUN cargo fetch --locked
+COPY server-rs/crates/server/build.rs crates/server/build.rs
+# All nine crates declare src/lib.rs; only cli, preview-worker and server also
+# declare src/main.rs. Keep stubs aligned with real targets so Cargo target
+# auto-discovery matches the final build.
+RUN set -eu; \
+    for crate in adapter app cli domain infrastructure preview-worker process-metrics protocol server; do \
+        mkdir -p "crates/${crate}/src"; \
+        touch "crates/${crate}/src/lib.rs"; \
+    done; \
+    printf 'fn main() {}\n' > crates/cli/src/main.rs; \
+    printf 'fn main() {}\n' > crates/preview-worker/src/main.rs; \
+    printf 'fn main() {}\n' > crates/server/src/main.rs; \
+    cargo fetch --locked; \
+    cargo build --release --locked --package dsh-connect-server; \
+    cargo clean --release \
+        -p dsh-connect-adapter \
+        -p dsh-connect-app \
+        -p dsh-connect-cli \
+        -p dsh-connect-domain \
+        -p dsh-connect-infrastructure \
+        -p dsh-connect-preview-worker \
+        -p dsh-connect-process-metrics \
+        -p dsh-connect-protocol \
+        -p dsh-connect-server
 
 COPY server-rs/crates ./crates
 COPY server-rs/migrations ./migrations
@@ -62,6 +74,22 @@ COPY protocol/fixtures/v1/server_compat.json /src/protocol/fixtures/v1/server_co
 RUN cargo build --release --locked --package dsh-connect-server \
     && mkdir -p /out \
     && cp target/release/dsh-connect-server /out/dsh-connect-server
+
+# --- cache: BuildKit cache mounts for Cargo registry and target/ ---
+FROM rust-base AS build-cache
+COPY server-rs/Cargo.toml server-rs/Cargo.lock ./
+COPY server-rs/crates ./crates
+COPY server-rs/migrations ./migrations
+COPY protocol/fixtures/v1/server_compat.json /src/protocol/fixtures/v1/server_compat.json
+RUN --mount=type=cache,target=/src/server-rs/target \
+    --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release --locked --package dsh-connect-server \
+    && mkdir -p /out \
+    && cp target/release/dsh-connect-server /out/dsh-connect-server
+
+# Selects build-layer or build-cache and prunes the unselected branch.
+FROM build-${RUST_BUILD_STAGE} AS build
 
 FROM ${DOCKER_REGISTRY}/alpine:${ALPINE_VERSION} AS runtime
 ARG IMAGE_VERSION=0.4.2-dev.1
