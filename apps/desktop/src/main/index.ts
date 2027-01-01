@@ -10,6 +10,7 @@ import { OpenSshMasterAdapter } from './ssh/openssh-channel.js'
 import { AskpassBridge } from './ssh/askpass-bridge.js'
 import { ElectronInstanceViewManager, createNativeExternalLinkOwner } from './web/instance-view-manager.js'
 import type { SaveProfileInput } from '../shared/profile.js'
+import type { ShellPresentationState, ShellRect, WorkspaceCommand } from '../shared/shell-contract.js'
 
 const moduleDirectory = dirname(fileURLToPath(import.meta.url))
 const preloadPath = join(moduleDirectory, '../preload/index.cjs')
@@ -24,8 +25,10 @@ protocol.registerSchemesAsPrivileged([{
   privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: false },
 }])
 
-if (smokeMode) {
-  app.setPath('userData', process.env.DSHC_DESKTOP_USER_DATA ?? join(process.cwd(), '.tmp', 'desktop-user-data'))
+if (process.env.DSHC_DESKTOP_USER_DATA !== undefined && (!app.isPackaged || smokeMode)) {
+  app.setPath('userData', process.env.DSHC_DESKTOP_USER_DATA)
+} else if (smokeMode) {
+  app.setPath('userData', join(process.cwd(), '.tmp', 'desktop-user-data'))
 }
 
 function smokeStage(stage: string): void {
@@ -72,7 +75,7 @@ async function createDesktopApplication(): Promise<void> {
     minHeight: 600,
     show: false,
     backgroundColor: '#101013',
-    title: 'DSH 桌面连接中心',
+    title: 'DSH Connect',
   })
   const shellView = new WebContentsView({
     webPreferences: {
@@ -88,16 +91,56 @@ async function createDesktopApplication(): Promise<void> {
     },
   })
   window.contentView.addChildView(shellView)
-  const resizeShell = (): void => {
-    const [width = 1280, height = 820] = window.getContentSize()
-    shellView.setBounds({ x: 0, y: 0, width, height })
-  }
-  resizeShell()
-  window.on('resize', resizeShell)
-
   let service: ConnectionService
+  let activeConnectionId: string | null = null
+  let normalBounds: ShellRect = { x: 252, y: 112, width: 900, height: 600 }
+  let presentation: ShellPresentationState = { mode: 'normal', controls: 'collapsed' }
+  let shellBackground = '#101013'
+  const fullContentBounds = (): ShellRect => {
+    const [width = 1280, height = 820] = window.getContentSize()
+    return { x: 0, y: 0, width, height }
+  }
+  const orderShell = (top: boolean): void => {
+    window.contentView.addChildView(shellView, top ? undefined : 0)
+  }
+  const layoutShell = (): void => {
+    if (quitting || window.isDestroyed() || shellView.webContents.isDestroyed()) return
+    const content = fullContentBounds()
+    const background = presentation.mode === 'immersive' ? '#00000000' : '#101013'
+    if (shellBackground !== background) {
+      shellView.setBackgroundColor(background)
+      shellBackground = background
+    }
+    if (presentation.mode === 'normal') {
+      orderShell(false)
+      shellView.setBounds(content)
+      return
+    }
+    const expanded = presentation.controls === 'expanded'
+    const width = Math.min(expanded ? 460 : 160, Math.max(1, content.width - 24))
+    const height = expanded ? 52 : 6
+    shellView.setBounds({
+      x: Math.max(0, Math.round((content.width - width) / 2)),
+      y: 0,
+      width,
+      height,
+    })
+    orderShell(true)
+  }
+  const resizeShell = (): void => {
+    if (quitting || window.isDestroyed()) return
+    layoutShell()
+    if (presentation.mode === 'immersive') {
+      void service.setActiveView(activeConnectionId, fullContentBounds()).catch(() => undefined)
+    }
+  }
+
   const views = new ElectronInstanceViewManager({
     window,
+    onViewAdded: () => {
+      if (presentation.mode !== 'immersive') return
+      layoutShell()
+    },
     ownerFor: (connectionId) => createNativeExternalLinkOwner(connectionId, {
       isNetworkAllowed: (id) => service.isNetworkAllowed(id),
       localOrigin: (id) => service.localOrigin(id),
@@ -132,6 +175,10 @@ async function createDesktopApplication(): Promise<void> {
     },
   })
   await service.initialize()
+  resizeShell()
+  window.on('resize', resizeShell)
+  window.on('enter-full-screen', resizeShell)
+  window.on('leave-full-screen', resizeShell)
   openMaster.setOnMasterExit((event) => {
     askpass.invalidate(event.attemptId)
     if (event.reason !== 'stopped') void service.masterExited(event.attemptId).catch(() => undefined)
@@ -147,6 +194,7 @@ async function createDesktopApplication(): Promise<void> {
   }
   const handle = (channel: string, handler: (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown): void => {
     ipcMain.handle(channel, (event, ...args) => {
+      if (quitting || window.isDestroyed()) return undefined
       assertShellSender(event)
       return handler(event, ...args)
     })
@@ -155,8 +203,46 @@ async function createDesktopApplication(): Promise<void> {
   handle('connection.list', () => service.list())
   handle('connection.connect', (_event, connectionId) => service.connect(connectionId as string))
   handle('connection.disconnect', (_event, connectionId) => service.disconnect(connectionId as string))
-  handle('connection.set-active', (_event, connectionId, bounds) => service.setActiveView(connectionId as string | null, bounds as Parameters<ConnectionService['setActiveView']>[1]))
+  handle('connection.set-active', (_event, connectionId, bounds, options) => {
+    const requestedId = connectionId as string | null
+    const preserveIdentity = (options as { preserveIdentity?: boolean } | undefined)?.preserveIdentity === true
+    const rect = bounds as ShellRect
+    if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) throw new Error('bounds_invalid')
+    if (!preserveIdentity || requestedId !== null) activeConnectionId = requestedId
+    if (presentation.mode === 'normal') normalBounds = rect
+    const active = service.list().find((item) => item.profile.connectionId === activeConnectionId)
+    window.setTitle(active === undefined ? 'DSH Connect' : `${active.profile.displayName} — DSH Connect`)
+    return service.setActiveView(requestedId, presentation.mode === 'immersive' ? fullContentBounds() : rect)
+  })
+  handle('connection.focus', (_event, connectionId) => views.focus(connectionId as string))
   handle('connection.close-view', (_event, connectionId) => service.closeInstanceView(connectionId as string))
+  handle('presentation.set', (_event, input) => {
+    if (input === null || typeof input !== 'object') throw new Error('presentation_invalid')
+    const value = input as ShellPresentationState
+    if (!['normal', 'immersive'].includes(value.mode) || !['expanded', 'collapsed'].includes(value.controls)) {
+      throw new Error('presentation_invalid')
+    }
+    const active = service.list().find((item) => item.profile.connectionId === activeConnectionId)
+    const canEnter = active !== undefined && ['ready', 'degraded'].includes(active.runtime.phase)
+    const next: ShellPresentationState = value.mode === 'immersive' && canEnter ? value : { mode: 'normal', controls: 'collapsed' }
+    const previous = presentation
+    presentation = next
+    const apply = async (): Promise<ShellPresentationState> => {
+      try {
+        layoutShell()
+        await service.setActiveView(activeConnectionId, next.mode === 'immersive' ? fullContentBounds() : normalBounds)
+        return next
+      } catch (cause) {
+        presentation = previous
+        if (!quitting && !window.isDestroyed()) {
+          layoutShell()
+          await service.setActiveView(activeConnectionId, previous.mode === 'immersive' ? fullContentBounds() : normalBounds).catch(() => undefined)
+        }
+        throw cause
+      }
+    }
+    return apply()
+  })
   handle('profile.save', (_event, input) => service.upsertProfileFromInput(input as SaveProfileInput))
   handle('profile.delete', (_event, connectionId) => service.removeProfile(connectionId as string))
   handle('profile.clear-web-data', (_event, connectionId) => service.clearWebData(connectionId as string))
@@ -214,6 +300,35 @@ async function createDesktopApplication(): Promise<void> {
   }
   await loadRenderer()
   smokeStage('renderer_loaded')
+  const sendCommand = (command: WorkspaceCommand): void => {
+    if (!shellView.webContents.isDestroyed()) shellView.webContents.send('workspace.command', command)
+  }
+  const tabShortcuts = Array.from({ length: 9 }, (_, index) => ({
+    label: `切换到连接页签 ${index + 1}`,
+    accelerator: `CmdOrCtrl+${index + 1}`,
+    click: () => sendCommand({ type: 'select-tab', index }),
+  }))
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    {
+      label: '视图',
+      submenu: [
+        { label: '收起 / 展开实例栏', accelerator: 'CmdOrCtrl+Shift+\\', click: () => sendCommand({ type: 'toggle-sidebar' }) },
+        { label: '打开实例', click: () => sendCommand({ type: 'open-tab-picker' }) },
+        { label: '进入 / 退出沉浸模式', accelerator: 'CmdOrCtrl+Shift+Enter', click: () => sendCommand({ type: 'toggle-immersive' }) },
+        { type: 'separator' },
+        { label: '上一个连接页签', accelerator: 'CmdOrCtrl+Shift+[', click: () => sendCommand({ type: 'previous-tab' }) },
+        { label: '下一个连接页签', accelerator: 'CmdOrCtrl+Shift+]', click: () => sendCommand({ type: 'next-tab' }) },
+        ...tabShortcuts,
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+      ],
+    },
+  ]))
   if (!smokeMode) window.show()
   if (smokeMode) {
     process.stdout.write(`${JSON.stringify({ type: 'desktop_smoke_ok', profiles: service.list().length, sandbox: true })}\n`)
@@ -232,7 +347,6 @@ async function createDesktopApplication(): Promise<void> {
 
 app.whenReady().then(async () => {
   smokeStage('app_ready')
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }]))
   await createDesktopApplication()
 }).catch((error: unknown) => {
   process.stderr.write(`desktop_start_failed: ${error instanceof Error ? error.message : 'unknown'}\n`)

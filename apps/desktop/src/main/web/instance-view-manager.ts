@@ -18,18 +18,21 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
   private readonly window: BaseWindow
   private readonly ownerFor: (connectionId: string) => InstanceWebPolicyOwner
   private readonly onCrash?: (connectionId: string, generation: number, webContentsId: number) => void
+  private readonly onViewAdded?: () => void
   private readonly views = new Map<string, InstanceViewRecord>()
   private activeId: string | null = null
-  private bounds: ShellRect = { x: 252, y: 70, width: 900, height: 600 }
+  private bounds: ShellRect = { x: 252, y: 112, width: 900, height: 600 }
 
   constructor(options: {
     window: BaseWindow
     ownerFor: (connectionId: string) => InstanceWebPolicyOwner
     onCrash?: (connectionId: string, generation: number, webContentsId: number) => void
+    onViewAdded?: () => void
   }) {
     this.window = options.window
     this.ownerFor = options.ownerFor
     this.onCrash = options.onCrash
+    this.onViewAdded = options.onViewAdded
   }
 
   async create(profile: ConnectionProfileV1, generation: number, url: string): Promise<number> {
@@ -45,6 +48,7 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     view.setBackgroundColor('#121215')
     view.setVisible(false)
     this.window.contentView.addChildView(view)
+    this.onViewAdded?.()
     this.views.set(profile.connectionId, { view, generation })
     this.applyLayout()
     await contents.loadURL(url)
@@ -71,6 +75,13 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     this.activeId = connectionId
     this.bounds = bounds
     this.applyLayout()
+  }
+
+  focus(connectionId: string): void {
+    if (connectionId !== this.activeId) return
+    const record = this.views.get(connectionId)
+    if (record === undefined || record.view.webContents.isDestroyed()) return
+    record.view.webContents.focus()
   }
 
   async shutdown(): Promise<void> {

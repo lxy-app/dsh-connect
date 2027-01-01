@@ -8,6 +8,18 @@ export interface ShellRect {
   height: number
 }
 
+export type ShellPresentationMode = 'normal' | 'immersive'
+export type ShellImmersiveControls = 'expanded' | 'collapsed'
+
+export interface ShellPresentationState {
+  mode: ShellPresentationMode
+  controls: ShellImmersiveControls
+}
+
+export type WorkspaceCommand =
+  | { type: 'toggle-sidebar' | 'toggle-immersive' | 'next-tab' | 'previous-tab' | 'open-tab-picker' }
+  | { type: 'select-tab'; index: number }
+
 export interface ShellConnectionSnapshot {
   profile: ConnectionProfileV1
   runtime: RuntimeConnection
@@ -34,8 +46,10 @@ export interface DesktopShellApi {
   listConnections(): Promise<ShellConnectionSnapshot[]>
   connect(connectionId: string): Promise<void>
   disconnect(connectionId: string): Promise<void>
-  setActiveView(connectionId: string | null, bounds: ShellRect): Promise<void>
+  setActiveView(connectionId: string | null, bounds: ShellRect, options?: { preserveIdentity?: boolean }): Promise<void>
+  focusView(connectionId: string): Promise<void>
   closeInstanceView(connectionId: string): Promise<void>
+  setPresentation(state: ShellPresentationState): Promise<ShellPresentationState>
   saveProfile(input: SaveProfileInput): Promise<ConnectionProfileV1>
   deleteProfile(connectionId: string): Promise<void>
   clearWebData(connectionId: string): Promise<void>
@@ -45,4 +59,5 @@ export interface DesktopShellApi {
   exportDiagnostics(): Promise<DiagnosticExportResult>
   onConnectionChanged(listener: (snapshot: ShellConnectionSnapshot) => void): () => void
   onInteractionRequired(listener: (prompt: ShellInteractionPrompt) => void): () => void
+  onWorkspaceCommand(listener: (command: WorkspaceCommand) => void): () => void
 }
