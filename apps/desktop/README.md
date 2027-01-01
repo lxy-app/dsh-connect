@@ -12,6 +12,8 @@
 - OpenSSH Master / `-W` / `-O check` 参数构造，Askpass 环境隔离。
 - 真实 DSH 未登录入口 Probe：`GET /` 的 401 登录页 + `GET /pairing/client.js`。
 - 本地壳窄 IPC、实例身份 UI、远程 `WebContentsView` 最小权限策略和按 partition 清除 Web 数据。
+- 多连接页签：每个 Profile 一个页签、最多 9 个、后台默认保活、打开去重、邻接关闭，以及“断开保留页签 / 关闭并移除页签 / 删除实例”的独立语义。页签偏好只恢复身份和顺序，重启后不会自动发起 SSH。
+- 实例栏展开 / 64px 窄栏、普通顶部身份条、后台认证提示队列，以及当前活动页签的沉浸模式。沉浸只改变本地壳和视图 bounds，不刷新 DSH、不断开 SSH；系统全屏保持独立。
 - 连接 reducer、有限重连、HostKey / Askpass prompt DTO，以及受控 DSH fixture 的完整集成测试。
 - 原生 Rust supervisor：JSONL 控制面、UDS length-prefixed 数据桥、进程组管理、父死清理和 `-O check` PID 归属验证。
 - TypeScript supervisor client / MasterAdapter、真实 crate + fake OpenSSH 协议集成测试。
@@ -55,6 +57,17 @@ make run-desktop
 
 本地 Profile 位于 Electron `app.getPath('userData')` 下的 `profiles.json`，自动休眠设置位于同目录 `settings.json`。密码、Token、Cookie 和完整登录 URL 不写入 Profile；持久 Web 分区则由 Chromium 管理，删除实例时可按实例清除。配置包导出只含非秘密连接字段，可能包含本机 `configPath`/私钥路径引用，导入这些引用时需要重新选择授权。
 
+需要隔离开发或验收数据时，可显式设置 `DSHC_DESKTOP_USER_DATA=/绝对路径`；该路径会在非打包运行和 smoke 模式下生效。不要把它指向日常配置目录。页签、活动页签和窄栏偏好只保存非敏感实例 ID 与布局状态。
+
+常用快捷键：
+
+- `Cmd/Ctrl + Shift + \`：展开 / 收起实例栏。
+- `Cmd/Ctrl + K`：打开实例切换器。
+- `Cmd/Ctrl + Shift + Enter`：进入 / 退出当前页签的沉浸模式。
+- `Cmd/Ctrl + 1…9`：激活对应位置的连接页签。
+- `Cmd/Ctrl + Shift + ] / [`：下一个 / 上一个连接页签。
+- DSH Web 原生左侧栏继续使用 `Cmd/Ctrl + Option + B`；系统全屏继续使用平台标准入口。
+
 ## 验证
 
 ```sh
@@ -66,6 +79,9 @@ npm --prefix apps/desktop run test:rust
 
 # 构建后启动真实 Electron，输出 smoke 标记并退出；需要 macOS GUI 会话
 npm --prefix apps/desktop run test:smoke
+
+# 隔离 Electron + 自建测试 Profile：页签打开、窄栏、关闭与截图；需要 macOS GUI 会话
+npm --prefix apps/desktop run test:workspace-smoke
 
 # 显式启动隔离 PAM OpenSSH 容器，验证真实认证与 HostKey
 npm --prefix apps/desktop run test:real-sshd
@@ -80,9 +96,12 @@ npm --prefix apps/desktop run test:real-dsh
 make test-desktop
 make test-desktop-rust
 make test-desktop-smoke
+npm --prefix apps/desktop run test:workspace-smoke
 make test-desktop-real-sshd
 make test-desktop-real-dsh
 ```
+
+`test:workspace-smoke` 使用文档保留地址和空 SSH Agent，不连接真实 DSH，也不读取用户凭据；截图写入 `.tmp/workspace-visual/`，测试 Profile 在结束后清理。它验证本地壳视觉与交互，不替代真实 DSH 双实例验收。
 
 ## macOS 打包、签名与公证
 
@@ -135,4 +154,4 @@ native/ssh-supervisor/      Rust OpenSSH 进程所有权与父死清理
 native/ssh-askpass/         一次性 Askpass 原生 helper 与私有协议
 ```
 
-详细约束见 [技术设计](../../docs/34-ssh-desktop-client-technical-design.md)、[P1 实施设计](../../docs/36-ssh-desktop-client-p1-design.md) 和本目录 `AGENTS.md`。当前实施与未验收项见 [P1 实施记录](../../docs/37-ssh-desktop-client-p1-implementation.md)。
+详细约束见 [技术设计](../../docs/34-ssh-desktop-client-technical-design.md)、[P1 实施设计](../../docs/38-ssh-desktop-client-p1-design.md) 和本目录 `AGENTS.md`。当前实施与未验收项见 [P1 实施记录](../../docs/39-ssh-desktop-client-p1-implementation.md)。

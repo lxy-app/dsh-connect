@@ -7,9 +7,9 @@
  */
 
 import type { BaseWindow, IpcMainInvokeEvent, WebContents, WebContentsView } from 'electron'
-import type { ShellRect } from '../../shared/shell-contract.js'
+import type { ShellPresentationState, ShellRect } from '../../shared/shell-contract.js'
 
-export const DEFAULT_SHELL_BOUNDS: ShellRect = { x: 252, y: 70, width: 900, height: 600 }
+export const DEFAULT_SHELL_BOUNDS: ShellRect = { x: 252, y: 112, width: 900, height: 600 }
 
 export function isValidShellRect(value: unknown): value is ShellRect {
   if (value === null || typeof value !== 'object') return false
@@ -63,6 +63,9 @@ export interface ShellWindowContext {
   initialConnectionId: string | null
   autoSelectOpen: boolean
   bounds: ShellRect
+  presentation: ShellPresentationState
+  normalBounds: ShellRect
+  shellBackground: string
   lastFocusedOrder: number
   readonly registrationOrder: number
 }
@@ -96,6 +99,9 @@ export class WindowContextRegistry {
       initialConnectionId: input.initialConnectionId ?? null,
       autoSelectOpen: input.autoSelectOpen ?? false,
       bounds: { ...DEFAULT_SHELL_BOUNDS },
+      presentation: { mode: 'normal', controls: 'collapsed' },
+      normalBounds: { ...DEFAULT_SHELL_BOUNDS },
+      shellBackground: '#101013',
       lastFocusedOrder: order,
       registrationOrder: order,
     }

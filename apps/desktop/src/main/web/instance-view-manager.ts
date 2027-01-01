@@ -27,12 +27,13 @@ interface WindowLayoutState {
   focusedId: string | null
 }
 
-const INITIAL_VIEW_BOUNDS: ShellRect = { x: 252, y: 70, width: 900, height: 600 }
+const INITIAL_VIEW_BOUNDS: ShellRect = { x: 252, y: 112, width: 900, height: 600 }
 
 export class ElectronInstanceViewManager implements InstanceViewManager {
   private readonly defaultWindowId: number
   private readonly ownerFor: (connectionId: string) => InstanceWebPolicyOwner
   private readonly onCrash?: (connectionId: string, generation: number, webContentsId: number, reason?: string) => void
+  private readonly onViewAdded?: (windowId: number) => void
   private readonly views = new Map<string, InstanceViewRecord>()
   private readonly windows = new Map<number, BaseWindow>()
   private readonly layouts = new Map<number, WindowLayoutState>()
@@ -43,10 +44,12 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     window: BaseWindow
     ownerFor: (connectionId: string) => InstanceWebPolicyOwner
     onCrash?: (connectionId: string, generation: number, webContentsId: number, reason?: string) => void
+    onViewAdded?: (windowId: number) => void
   }) {
     this.defaultWindowId = typeof options.window.id === 'number' ? options.window.id : 1
     this.ownerFor = options.ownerFor
     this.onCrash = options.onCrash
+    this.onViewAdded = options.onViewAdded
     this.registerWindow(options.window)
   }
 
@@ -62,6 +65,7 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
       // Child views die with their BaseWindow; close them via intentional path so late
       // render-process-gone events never rebuild pages or trigger crash recovery.
       window.on('closed', () => {
+        this.closedHookWindows.delete(window)
         this.unregisterWindow(windowId)
       })
     }
@@ -120,6 +124,8 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     try {
       if (!this.shuttingDown && !hostWindow.isDestroyed()) {
         hostWindow.contentView.addChildView(view)
+        // Notify the shell so it can restore shellView z-order (e.g. immersive chrome stays on top).
+        this.onViewAdded?.(windowId)
       }
       this.applyLayoutForWindow(windowId)
       await contents.loadURL(url)
@@ -177,6 +183,22 @@ export class ElectronInstanceViewManager implements InstanceViewManager {
     layout.activeId = connectionId
     layout.bounds = { ...bounds }
     this.applyLayoutForWindow(windowId)
+  }
+
+  focus(connectionId: string, windowId?: number): void {
+    if (this.shuttingDown) return
+    const record = this.views.get(connectionId)
+    if (record === undefined || record.closed || record.contents.isDestroyed()) return
+    // Never focus a view owned by another window or not currently visible/active in the target window.
+    if (windowId !== undefined && record.ownerWindowId !== windowId) return
+    const layout = this.layouts.get(record.ownerWindowId)
+    if (layout === undefined || layout.activeId !== connectionId) return
+    try {
+      record.contents.focus()
+      layout.focusedId = connectionId
+    } catch {
+      // Focus is best-effort when native view/window is mid-teardown.
+    }
   }
 
   async shutdown(): Promise<void> {

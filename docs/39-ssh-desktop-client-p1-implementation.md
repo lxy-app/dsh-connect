@@ -2,7 +2,7 @@
 
 - 日期：2026-12-31
 - 状态：**P1 主体与预信任 Agent 单跳 ProxyJump 已验证；跨平台和发布专项尚未完成**
-- 上游：[产品方案](23-ssh-desktop-client-product-design.md)、[技术 RFC](34-ssh-desktop-client-technical-design.md)、[P1 实施设计](36-ssh-desktop-client-p1-design.md)、[P0 实施记录](35-ssh-desktop-client-p0-implementation.md)
+- 上游：[产品方案](23-ssh-desktop-client-product-design.md)、[技术 RFC](34-ssh-desktop-client-technical-design.md)、[P1 实施设计](38-ssh-desktop-client-p1-design.md)、[P0 实施记录](35-ssh-desktop-client-p0-implementation.md)
 
 ## 1. 当前交付范围
 
@@ -49,6 +49,13 @@
 - 窗口有独立 active/bounds/标题和实例身份；自动休眠按所有窗口是否均不可见判断。
 - 关闭非最后窗口只清理该窗口视图和所属连接，不影响其他窗口；退出仍清理全部资源。
 
+### 多连接页签与沉浸模式（整合 PR #150）
+
+- 每个 Profile 最多一个页签、最多 9 个；`openTabs` 持久化身份与顺序，主窗口重启恢复页签但不自动发起 SSH，新建空窗口不借用其他窗口的活动实例。
+- 侧栏支持展开与 64px 窄栏；普通模式由本地壳占据窗口、远程视图限制在 workspace 内，沉浸模式每窗口独立把远程视图铺到全内容区，壳缩成顶部悬浮控制条并始终置顶。
+- 页签激活同时更新壳身份和 Main 的 active/displayed view；沉浸中切换页签也调用 `connection.set-active`，不会只改变 React 标题而保留旧原生视图。
+- 后台认证提示只显示所属实例的确认角标，不抢占当前页签；沉浸模式在悬浮控制条中显示提示，用户主动处理时才退出沉浸并打开模态。
+
 ### 预信任 Agent 单跳 ProxyJump
 
 - 仅支持显式 `configPath` 中单跳 `[user@]host[:port]` + `authMethod=agent`；密码、私钥口令、多跳、嵌套跳板、URI、ProxyCommand、RemoteCommand 和自动指纹发现继续拒绝。
@@ -63,13 +70,14 @@
 | 验证 | 当前结果 |
 |---|---|
 | `npm --prefix apps/desktop run typecheck` | 通过 |
-| `make test-desktop`（TypeScript + 单元/fixture + 生产构建） | 38 个测试文件通过、2 个默认跳过；385 项通过、9 项默认环境门控跳过；main/preload/renderer 构建通过 |
+| `make test-desktop`（TypeScript + 单元/fixture + 生产构建） | 与 #150 合并后 40 个测试文件通过、2 个默认跳过；431 项通过、9 项默认环境门控跳过；main/preload/renderer 构建通过 |
 | `npm --prefix apps/desktop run test:rust` | supervisor 41 + e2e 17、Askpass 9 + e2e 10，共 77 项通过 |
 | Linux 容器原生测试（Rust 1.100.1） | supervisor 40 + e2e 17、Askpass 9 + e2e 10，共 76 项通过；含 `sockaddr_un` 平台差异、进程组与父死清理 |
 | Linux 容器 Clippy / rustfmt | 两 crate `cargo clippy --all-targets -- -D warnings` 与 `cargo fmt --check` 均通过 |
 | `make test-desktop-real-sshd` | 5/5 通过：Agent、加密私钥、密码/HostKey 变化、自定义 `-F`、预信任 Agent 单跳 ProxyJump；打包专项 1 项按环境跳过 |
 | `make test-desktop-real-dsh` | 真实 DSH 3 组通过：Token 登录/流式 Turn/上传与文件读取、同主机配对、选择性 logout；Electron WebView partition 与 Cookie 隔离通过 |
 | `make test-desktop-smoke` | 真实 Electron 主窗口 Shell IPC、连接/提示/设置查询、第二窗口创建与 Preload `getWindowContext`、第二窗口关闭和注册表回收通过；`sandbox: true`，最终日志无 IPC handler 错误 |
+| `npm --prefix apps/desktop run test:workspace-smoke` | 真实 Electron 的初始页签恢复、第二页签打开、64px 窄栏和关闭后活动页保持通过；使用文档保留地址和空 SSH Agent，不替代真实 SSH/DSH 验收 |
 | `package:mac` / `desktop-verify-package` | P1 x64 Developer ID App/DMG/ZIP 已生成；`codesign`、Team ID、Hardened Runtime、fuses、ATS、helpers 和打包 smoke（`sandbox: true`）通过；未公证 |
 | `make test-desktop-packaged-helpers` | 最终签名 App 内签名 supervisor/Askpass 6/6 通过：3 种认证、HostKey、预信任单跳 ProxyJump、`-F` 和 20 次重连（Main FD 30→30、supervisor FD 8→8） |
 | `make test-desktop-package-baseline` | **未通过**：签名 App 启动、Profile 保存、HostKey 信任与 SSH Master 到 `ready` 成功，但随后远程 `WebContentsView` 页面请求在 `onBeforeRequest` 放行后未收到响应头，停在 `ready:creating` 直至 45 s 超时；休眠回收与父死基线因此未取得通过证据 |
@@ -81,8 +89,9 @@
 
 - 目录 QA 发现配置保存回滚、generation 重置、旧 listener 误杀、重连假成功、在途断开阻塞和 HostKey 失败后入口丢失；已补 19 项并发对抗与 26 项 prompt/可访问性测试并通过。
 - 生命周期复核促成视图代次/精确句柄清理、持久 Session listener 去重和休眠不被重连复活。
-- 迁移复核发现写盘/内存同步、`update` 自动重连、认证组合、设置损坏和导入取消/重试边界；已补权威 Store 对齐、`needsReconnectForProfile/runtimeProfile`、认证跨字段校验、设置降级、token 重试与 OS 端口检查，并由最终 385 项测试覆盖。
+- 迁移复核发现写盘/内存同步、`update` 自动重连、认证组合、设置损坏和导入取消/重试边界；已补权威 Store 对齐、`needsReconnectForProfile/runtimeProfile`、认证跨字段校验、设置降级、token 重试与 OS 端口检查，并由合并后的 429 项测试覆盖。
 - ProxyJump 复核与实测确认外层 `-F` 会传给内层 jump；据此以隔离 HOME + bastion 二次预检约束两跳。真实单跳和既有 OpenSSH 场景共 5 项通过，默认门控下全部真实用例均跳过。
+- #150 合并复核修复了窗口布局与 presentation 竞态、模态被原生视图重新遮挡、菜单无条件抢焦点、stale owner 新窗假选中和连续 prompt 标题不同步；新增持久化顺序恢复与沉浸切换 native view 两项回归。
 
 ## 4. 尚未完成 / 不得宣称
 

@@ -29,6 +29,19 @@ export interface ShellRect {
   height: number
 }
 
+export type ShellPresentationMode = 'normal' | 'immersive'
+export type ShellImmersiveControls = 'expanded' | 'collapsed'
+
+export interface ShellPresentationState {
+  mode: ShellPresentationMode
+  controls: ShellImmersiveControls
+}
+
+export type WorkspaceCommand =
+  | { type: 'toggle-sidebar' | 'toggle-immersive' | 'next-tab' | 'previous-tab' | 'open-tab-picker' }
+  /** Zero-based index into the ordered visible workspace tabs. */
+  | { type: 'select-tab'; index: number }
+
 export interface ShellConnectionSnapshot {
   profile: ConnectionProfileV1
   runtime: RuntimeConnection
@@ -61,6 +74,7 @@ export interface ShellErrorShape extends SafeConnectionError {}
 
 export type ShellCommand =
   | { type: 'open-switcher' }
+  /** Legacy one-based tab index; WorkspaceCommand.select-tab is zero-based instead. */
   | { type: 'select-tab'; index: number }
   | { type: 'previous-tab' }
   | { type: 'next-tab' }
@@ -73,6 +87,13 @@ export interface ShellWindowContextInfo {
   autoSelectOpen: boolean
 }
 
+export interface ShellActiveViewOptions {
+  /** Keep the logical active identity while temporarily hiding the native view for a Shell overlay. */
+  preserveIdentity?: boolean
+  /** Prompt identity shown by the current overlay, used to keep the native window title synchronized. */
+  modalPromptConnectionId?: string | null
+}
+
 export interface DesktopShellApi {
   listConnections(): Promise<ShellConnectionSnapshot[]>
   listInteractionPrompts(): Promise<ShellInteractionPrompt[]>
@@ -80,12 +101,14 @@ export interface DesktopShellApi {
   disconnect(connectionId: string): Promise<void>
   disconnectMany(connectionIds: string[]): Promise<BatchConnectionResult[]>
   reconnectAll(): Promise<BatchConnectionResult[]>
-  setActiveView(connectionId: string | null, bounds: ShellRect, options?: { preserveIdentity?: boolean }): Promise<void>
+  setActiveView(connectionId: string | null, bounds: ShellRect, options?: ShellActiveViewOptions): Promise<void>
+  focusView(connectionId: string): Promise<void>
   /** Opens a new shell window (or focuses the existing owner window when connectionId is already open elsewhere). */
   openWindow?(connectionId?: string | null): Promise<number>
   /** Returns Main-resolved context for THIS shell's window; Renderer never supplies windowId. */
   getWindowContext?(): Promise<ShellWindowContextInfo>
   closeInstanceView(connectionId: string): Promise<void>
+  setPresentation(state: ShellPresentationState): Promise<ShellPresentationState>
   hibernateView(connectionId: string): Promise<void>
   wakeView(connectionId: string): Promise<void>
   getAutoHibernationTimeout(): Promise<number>
@@ -107,4 +130,5 @@ export interface DesktopShellApi {
   onConnectionChanged(listener: (snapshot: ShellConnectionSnapshot) => void): () => void
   onInteractionRequired(listener: (prompt: ShellInteractionPrompt) => void): () => void
   onShellCommand(listener: (command: ShellCommand) => void): () => void
+  onWorkspaceCommand(listener: (command: WorkspaceCommand) => void): () => void
 }

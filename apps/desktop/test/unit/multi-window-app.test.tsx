@@ -100,6 +100,7 @@ function setupWindowApp(windowContext: ShellWindowContextInfo | undefined, items
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', NoopResizeObserver)
   window.confirm = vi.fn(() => true)
+  window.localStorage.clear()
 })
 
 afterEach(() => {
@@ -197,5 +198,50 @@ describe('App multi-window identity and owner-redirect commands', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '新建窗口' }))
     await waitFor(() => expect(openWindow).toHaveBeenCalledWith(null))
+  })
+
+  it('restores persisted tab order in the main auto-select window without auto-connecting', async () => {
+    const a = makeSnapshot(makeProfile(1, '持久化A'), 'disconnected')
+    const b = makeSnapshot(makeProfile(2, '持久化B'), 'disconnected')
+    window.localStorage.setItem('dshc.desktop.workspace-ui.v1', JSON.stringify({
+      openTabs: [b.profile.connectionId, a.profile.connectionId],
+      activeTabId: b.profile.connectionId,
+      sidebarMode: 'expanded',
+      writerSession: 'previous-page-load',
+    }))
+    const { api } = setupWindowApp(
+      { windowId: 1, initialConnectionId: null, autoSelectOpen: true },
+      [a, b],
+    )
+    render(<App />)
+
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('持久化B'))
+    const tabs = await screen.findAllByRole('tab')
+    expect(tabs).toHaveLength(2)
+    expect(tabs[0]?.textContent).toContain('持久化B')
+    expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
+    expect(tabs[1]?.textContent).toContain('持久化A')
+    expect(api.connect).not.toHaveBeenCalled()
+  })
+
+  it('publishes the newly selected native view when a command changes tabs in immersive mode', async () => {
+    const a = makeSnapshot(makeProfile(1, '沉浸A'), 'ready', 'active')
+    const b = makeSnapshot(makeProfile(2, '沉浸B'), 'ready', 'active')
+    const { api, emitCommand } = setupWindowApp(
+      { windowId: 1, initialConnectionId: b.profile.connectionId, autoSelectOpen: true },
+      [a, b],
+    )
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('沉浸B'))
+
+    fireEvent.click(screen.getByRole('button', { name: '进入沉浸模式' }))
+    await screen.findByRole('button', { name: '退出沉浸' })
+    act(() => emitCommand({ type: 'next-tab' }))
+
+    await waitFor(() => expect(document.querySelector('.immersive-instance')?.textContent).toBe('沉浸A'))
+    await waitFor(() => {
+      const calls = (api.setActiveView as ReturnType<typeof vi.fn>).mock.calls
+      expect(calls.at(-1)?.[0]).toBe(a.profile.connectionId)
+    })
   })
 })

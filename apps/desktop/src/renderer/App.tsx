@@ -1,7 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isConnectionOpen, type ConnectionPhase, type RuntimeConnection, type ViewState } from '../shared/connection.js'
 import type { ConnectionProfileV1, SaveProfileInput } from '../shared/profile.js'
-import type { BatchConnectionResult, ShellCommand, ShellConnectionSnapshot, ShellInteractionPrompt } from '../shared/shell-contract.js'
+import type {
+  BatchConnectionResult,
+  ShellCommand,
+  ShellConnectionSnapshot,
+  ShellInteractionPrompt,
+  ShellPresentationMode,
+  ShellWindowContextInfo,
+  WorkspaceCommand,
+} from '../shared/shell-contract.js'
+import {
+  closeTab,
+  createInitialWorkspaceTabs,
+  MAX_WORKSPACE_TABS,
+  openTab,
+  restoreWorkspaceTabs,
+  serializeWorkspaceTabs,
+  type WorkspaceTabsState,
+} from '../shared/workspace-tabs.js'
 import { desktopApi } from './api.js'
 import { SshConfigDialog } from './SshConfigDialog.js'
 import { ProfileTransferDialog } from './ProfileTransferDialog.js'
@@ -25,6 +42,36 @@ const viewStateLabels: Record<ViewState, string> = {
   creating: '页面加载中',
   active: '页面运行中',
   hibernated: '页面已休眠',
+}
+
+const UI_PREFERENCES_KEY = 'dshc.desktop.workspace-ui.v1'
+// Unique per JS page load: distinguishes preferences persisted by a previous page load (cold start restore)
+// from leftovers written by an earlier App mount within the same page lifetime (e.g. test remounts).
+const PAGE_SESSION_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+type SidebarMode = 'expanded' | 'rail'
+
+function readUiPreferences(): { tabsPreference: unknown; sidebarMode: SidebarMode; fromCurrentPageSession: boolean } {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(UI_PREFERENCES_KEY) ?? 'null')
+    if (typeof value !== 'object' || value === null) return { tabsPreference: null, sidebarMode: 'expanded', fromCurrentPageSession: false }
+    const sidebarMode = Reflect.get(value, 'sidebarMode') === 'rail' ? 'rail' : 'expanded'
+    return {
+      tabsPreference: value,
+      sidebarMode,
+      fromCurrentPageSession: Reflect.get(value, 'writerSession') === PAGE_SESSION_ID,
+    }
+  } catch {
+    return { tabsPreference: null, sidebarMode: 'expanded', fromCurrentPageSession: false }
+  }
+}
+
+function hostSummary(profile: ConnectionProfileV1): string {
+  const user = profile.ssh.user === undefined ? '' : `${profile.ssh.user}@`
+  return `${user}${profile.ssh.target} · :${profile.remote.port}`
+}
+
+function avatarLetter(profile: ConnectionProfileV1): string {
+  return Array.from(profile.displayName.trim())[0]?.toUpperCase() ?? 'D'
 }
 
 export function keyboardEventToShellCommand(
@@ -276,7 +323,7 @@ function useModalFocus<T extends HTMLElement>(initialFocusRef?: React.RefObject<
 function ProfileForm({ initial, onCancel, onSaved }: {
   initial?: ConnectionProfileV1
   onCancel: () => void
-  onSaved: () => Promise<void>
+  onSaved: (saved: ConnectionProfileV1) => Promise<void>
 }) {
   const [form, setForm] = useState<SaveProfileInput>(() => initial === undefined ? blankForm() : {
     connectionId: initial.connectionId,
@@ -308,8 +355,8 @@ function ProfileForm({ initial, onCancel, onSaved }: {
     setSaving(true)
     setError(undefined)
     try {
-      await desktopApi().saveProfile(buildProfileFormPatch(initial, form))
-      await onSaved()
+      const saved = await desktopApi().saveProfile(buildProfileFormPatch(initial, form))
+      await onSaved(saved)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'profile_save_failed')
     } finally {
@@ -343,8 +390,9 @@ function ProfileForm({ initial, onCancel, onSaved }: {
   )
 }
 
-export function InteractionDialog({ prompt, onClose, onError }: {
+export function InteractionDialog({ prompt, instanceName, onClose, onError }: {
   prompt: ShellInteractionPrompt
+  instanceName?: string
   onClose: () => void
   onError: (message: string) => void
 }) {
@@ -389,7 +437,9 @@ export function InteractionDialog({ prompt, onClose, onError }: {
   }
   return (
     <div className="modal-backdrop"><div ref={containerRef} onKeyDown={onKeyDown} className="prompt-card" role="dialog" aria-modal="true" aria-label={prompt.title}>
-      <span className="eyebrow">需要你的确认</span><h2>{prompt.title}</h2><p>{prompt.detail}</p>
+      <span className="eyebrow">需要你的确认</span><h2>{prompt.title}</h2>
+      {instanceName !== undefined && <p className="prompt-instance">当前实例：{instanceName}</p>}
+      <p>{prompt.detail}</p>
       {prompt.fingerprint !== undefined && <code className="fingerprint">{prompt.fingerprint}</code>}
       {prompt.kind === 'auth_secret' && <label>密码 / 私钥口令<input type="password" value={secret} disabled={submitting} onChange={(event) => setSecret(event.target.value)} autoComplete="off" /></label>}
       {localError !== undefined && <div className="error-banner" role="alert">{localError}</div>}
@@ -412,8 +462,11 @@ interface BatchFailureSummary {
 
 const switcherOptionId = (connectionId: string): string => `switcher-option-${connectionId}`
 
-function SwitcherDialog({ connections, onClose, onOpenInstance }: {
+/** Unified instance switcher / tab picker dialog (Cmd/Ctrl+K, ＋ 打开实例 and open-tab-picker). */
+function SwitcherDialog({ connections, variant, openTabIds, onClose, onOpenInstance }: {
   connections: ShellConnectionSnapshot[]
+  variant: 'switcher' | 'picker'
+  openTabIds: readonly string[]
   onClose: () => void
   onOpenInstance: (connectionId: string) => void
 }) {
@@ -443,13 +496,16 @@ function SwitcherDialog({ connections, onClose, onOpenInstance }: {
     }
   }
 
+  const dialogLabel = variant === 'switcher' ? '实例切换器' : '打开实例'
+
   return (
     <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <div ref={containerRef} onKeyDown={trapKeyDown} className="switcher-card" role="dialog" aria-modal="true" aria-label="实例切换器">
+      <div ref={containerRef} onKeyDown={trapKeyDown} className="switcher-card" role="dialog" aria-modal="true" aria-label={dialogLabel}>
         <div className="form-heading">
-          <div><span className="eyebrow">QUICK SWITCHER</span><h2>切换实例</h2></div>
-          <button type="button" className="icon-button" aria-label="关闭切换器" onClick={onClose}>×</button>
+          <div><span className="eyebrow">{variant === 'switcher' ? 'QUICK SWITCHER' : 'OPEN CONNECTION'}</span><h2>{variant === 'switcher' ? '切换实例' : '打开实例'}</h2></div>
+          <button type="button" className="icon-button" aria-label={variant === 'switcher' ? '关闭切换器' : '关闭'} onClick={onClose}>×</button>
         </div>
+        {variant === 'picker' && <p className="muted">已打开的实例只会激活原页签，不会重复连接。最多 {MAX_WORKSPACE_TABS} 个页签。</p>}
         <input
           ref={inputRef}
           role="combobox"
@@ -464,24 +520,27 @@ function SwitcherDialog({ connections, onClose, onOpenInstance }: {
           placeholder="搜索名称、分组、SSH 目标或远端端口…"
         />
         <div id="switcher-listbox" className="switcher-list" role="listbox" aria-label="实例候选">
-          {results.map((item, itemIndex) => (
-            <div
-              key={item.profile.connectionId}
-              id={switcherOptionId(item.profile.connectionId)}
-              role="option"
-              aria-selected={itemIndex === activeIndex}
-              className={`switcher-item ${itemIndex === activeIndex ? 'active' : ''}`}
-              onMouseEnter={() => setIndex(itemIndex)}
-              onClick={() => onOpenInstance(item.profile.connectionId)}
-            >
-              <span className="instance-dot" style={{ backgroundColor: item.profile.color }} />
-              <span className="switcher-copy">
-                <strong>{item.profile.displayName}</strong>
-                <small>{item.profile.ssh.target}:{item.profile.remote.port}{normalizedGroup(item.profile.group) !== undefined ? ` · ${normalizedGroup(item.profile.group)}` : ''}</small>
-              </span>
-              <span className="switcher-phase">{isConnectionOpen(item.runtime) ? '已打开 · ' : ''}{phaseLabels[item.runtime.phase]}</span>
-            </div>
-          ))}
+          {results.map((item, itemIndex) => {
+            const opened = openTabIds.includes(item.profile.connectionId)
+            return (
+              <div
+                key={item.profile.connectionId}
+                id={switcherOptionId(item.profile.connectionId)}
+                role="option"
+                aria-selected={itemIndex === activeIndex}
+                className={`switcher-item ${itemIndex === activeIndex ? 'active' : ''}`}
+                onMouseEnter={() => setIndex(itemIndex)}
+                onClick={() => onOpenInstance(item.profile.connectionId)}
+              >
+                <span className="instance-dot" style={{ backgroundColor: item.profile.color }} />
+                <span className="switcher-copy">
+                  <strong>{item.profile.displayName}</strong>
+                  <small>{item.profile.ssh.target}:{item.profile.remote.port}{normalizedGroup(item.profile.group) !== undefined ? ` · ${normalizedGroup(item.profile.group)}` : ''}</small>
+                </span>
+                <span className="switcher-phase">{opened ? '已打开 · ' : ''}{phaseLabels[item.runtime.phase]}</span>
+              </div>
+            )
+          })}
           {results.length === 0 && <p className="sidebar-empty">没有匹配的实例</p>}
         </div>
         <div className="switcher-hint">↑↓ 选择 · Enter 打开 · Esc 关闭</div>
@@ -490,13 +549,70 @@ function SwitcherDialog({ connections, onClose, onOpenInstance }: {
   )
 }
 
+/**
+ * Resolves initial workspace tabs from persisted preference, window context and runtime snapshots.
+ * Restored placeholders never initiate SSH connections; only active identity and tab identity are restored.
+ */
+function computeInitialTabs(
+  items: ShellConnectionSnapshot[],
+  windowContext: ShellWindowContextInfo | null,
+  preferences: { tabsPreference: unknown; fromCurrentPageSession: boolean },
+): WorkspaceTabsState {
+  const knownIds = items.map((item) => item.profile.connectionId)
+  const firstOpenId = items.find((item) => isConnectionOpen(item.runtime))?.profile.connectionId
+
+  if (windowContext !== null) {
+    if (windowContext.initialConnectionId !== null && knownIds.includes(windowContext.initialConnectionId)) {
+      return { openTabs: [windowContext.initialConnectionId], activeTabId: windowContext.initialConnectionId }
+    }
+    if (!windowContext.autoSelectOpen) {
+      return { openTabs: [], activeTabId: null }
+    }
+    // Main window autoSelectOpen=true falls through to preference restore / first-open fallback.
+  }
+
+  if (!preferences.fromCurrentPageSession) {
+    // Cold start or explicitly seeded preference: restore full tab identities and order as pending tabs
+    // without initiating SSH (docs/36 §4.5). Also works when runtime states are all disconnected on boot.
+    const restored = restoreWorkspaceTabs(preferences.tabsPreference, knownIds)
+    if (restored.openTabs.length > 0) return restored
+    const initialId = firstOpenId ?? items[0]?.profile.connectionId
+    return initialId !== undefined ? { openTabs: [initialId], activeTabId: initialId } : { openTabs: [], activeTabId: null }
+  }
+
+  // Same-page remount: behave like a freshly opened shell window over current runtime state.
+  return firstOpenId !== undefined ? { openTabs: [firstOpenId], activeTabId: firstOpenId } : { openTabs: [], activeTabId: null }
+}
+
+interface CatalogItemLayout {
+  item: ShellConnectionSnapshot
+  gridRow: string
+}
+
+interface CatalogSectionLayout {
+  section: GroupSection
+  headerRow: string
+  rows: CatalogItemLayout[]
+  hintRow: string | null
+}
+
 export function App() {
+  const [initialPreferences] = useState(readUiPreferences)
   const [connections, setConnections] = useState<ShellConnectionSnapshot[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [tabs, setTabs] = useState<WorkspaceTabsState>(createInitialWorkspaceTabs)
+  const [closedTabIds, setClosedTabIds] = useState<Set<string>>(() => new Set())
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(initialPreferences.sidebarMode)
+  const [presentationMode, setPresentationMode] = useState<ShellPresentationMode>('normal')
+  const [immersiveControls, setImmersiveControls] = useState<'expanded' | 'collapsed'>('collapsed')
   const [editing, setEditing] = useState<ConnectionProfileV1 | 'new' | null>(null)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [switcherVariant, setSwitcherVariant] = useState<'switcher' | 'picker'>('picker')
   const [loading, setLoading] = useState(true)
+  const [hydrated, setHydrated] = useState(false)
   const [error, setError] = useState<string>()
   const [prompts, setPrompts] = useState<ShellInteractionPrompt[]>([])
+  const [queueEngaged, setQueueEngaged] = useState(false)
+  const [chosenPromptId, setChosenPromptId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [favoriteOnly, setFavoriteOnly] = useState(false)
   const [batchSelected, setBatchSelected] = useState<Set<string>>(() => new Set())
@@ -506,26 +622,84 @@ export function App() {
   const [autoHibernationTimeout, setAutoHibernationTimeout] = useState(0)
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
-  const [switcherOpen, setSwitcherOpen] = useState(false)
   const [sshConfigOpen, setSshConfigOpen] = useState(false)
   const [profileImportOpen, setProfileImportOpen] = useState(false)
   const workspaceRef = useRef<HTMLElement>(null)
+  const lastWorkspaceRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null)
   const profileImportLayerRef = useRef<HTMLDivElement>(null)
-  const allowAutoSelectOpenRef = useRef(true)
+  const immersiveHover = useRef(false)
 
-  const activePrompt = prompts[0]
-  const overlayOpen = editing !== null || activePrompt !== undefined || switcherOpen || sshConfigOpen || profileImportOpen
-  const selected = connections.find((item) => item.profile.connectionId === selectedId)
-  const promptIdentityInstance = activePrompt !== undefined
-    ? connections.find((item) => item.profile.connectionId === activePrompt.connectionId)
+  const activeId = tabs.activeTabId
+  const selected = connections.find((item) => item.profile.connectionId === activeId)
+  const runtimeOpenIds = useMemo(
+    () => connections.filter((item) => isConnectionOpen(item.runtime)).map((item) => item.profile.connectionId),
+    [connections],
+  )
+  // Single ordered workspace tab list: tabs.openTabs order first, then remaining runtime-open instances, minus closed ones.
+  const displayedIds = useMemo(() => {
+    const result: string[] = []
+    const seen = new Set<string>()
+    const knownIds = new Set(connections.map((item) => item.profile.connectionId))
+    for (const id of [...tabs.openTabs, ...runtimeOpenIds]) {
+      if (seen.has(id) || closedTabIds.has(id) || !knownIds.has(id)) continue
+      seen.add(id)
+      result.push(id)
+    }
+    return result
+  }, [tabs.openTabs, runtimeOpenIds, closedTabIds, connections])
+
+  const displayedConnections = useMemo(
+    () => displayedIds.flatMap((id) => {
+      const item = connections.find((entry) => entry.profile.connectionId === id)
+      return item === undefined ? [] : [item]
+    }),
+    [displayedIds, connections],
+  )
+
+  const headPrompt = prompts[0]
+  const chosenPrompt = chosenPromptId !== null ? prompts.find((item) => item.promptId === chosenPromptId) : undefined
+  const autoHeadPrompt = headPrompt !== undefined && (headPrompt.connectionId === activeId || headPrompt.kind === 'host_key')
+  // Background prompts (e.g. another tab's auth secret) stay behind an explicit badge until clicked,
+  // unless the user is already advancing the prompt queue or the prompt belongs to the active tab / host key check.
+  const modalPrompt = chosenPrompt ?? ((queueEngaged || autoHeadPrompt) ? headPrompt : undefined)
+  const modalPromptInstance = modalPrompt !== undefined
+    ? connections.find((item) => item.profile.connectionId === modalPrompt.connectionId)
     : undefined
-  const headerIdentity = promptIdentityInstance ?? selected
-  const openTabs = useMemo(() => connections.filter((item) => isConnectionOpen(item.runtime)), [connections])
+  const headerIdentity = modalPromptInstance ?? selected
+  const backgroundPrompt = prompts.find((item) => item.connectionId !== activeId && item.promptId !== modalPrompt?.promptId)
+  const backgroundPromptProfile = backgroundPrompt === undefined
+    ? undefined
+    : connections.find((item) => item.profile.connectionId === backgroundPrompt.connectionId)?.profile
+
+  const overlayOpen = editing !== null || modalPrompt !== undefined || switcherOpen || sshConfigOpen || profileImportOpen
+  const immersive = presentationMode === 'immersive' && selected !== undefined
+  const canImmerse = selected !== undefined && ['ready', 'degraded'].includes(selected.runtime.phase)
+
   const filteredItems = useMemo(
     () => connections.filter((item) => (!favoriteOnly || item.profile.favorite) && profileMatchesQuery(item.profile, query)),
     [connections, favoriteOnly, query],
   )
   const groupSections = useMemo(() => buildGroupSections(filteredItems), [filteredItems])
+
+  // Explicit 1-based CSS grid row assignment keeps star buttons (outside nav for unique role queries)
+  // vertically aligned with their .instance-row counterparts inside nav in one shared scroll grid.
+  const catalogLayout = useMemo(() => {
+    let cursor = 1
+    const sections: CatalogSectionLayout[] = []
+    const stars: CatalogItemLayout[] = []
+    for (const section of groupSections) {
+      const headerRow = String(cursor++)
+      const rows: CatalogItemLayout[] = []
+      for (const item of section.items) {
+        const row = String(cursor++)
+        rows.push({ item, gridRow: row })
+        stars.push({ item, gridRow: row })
+      }
+      const hintRow = section.items.length === 0 ? String(cursor++) : null
+      sections.push({ section, headerRow, rows, hintRow })
+    }
+    return { sections, stars, emptyRow: String(cursor) }
+  }, [groupSections])
 
   const action = useCallback(async (callback: () => Promise<void>): Promise<void> => {
     setError(undefined)
@@ -535,13 +709,11 @@ export function App() {
   const refresh = useCallback(async () => {
     const items = await desktopApi().listConnections()
     setConnections(items)
-    setSelectedId((current) => (
-      current !== null && items.some((item) => item.profile.connectionId === current)
-        ? current
-        : allowAutoSelectOpenRef.current
-          ? items.find((item) => isConnectionOpen(item.runtime))?.profile.connectionId ?? null
-          : null
-    ))
+    const knownIds = new Set(items.map((item) => item.profile.connectionId))
+    setTabs((current) => ({
+      openTabs: current.openTabs.filter((id) => knownIds.has(id)),
+      activeTabId: current.activeTabId !== null && knownIds.has(current.activeTabId) ? current.activeTabId : null,
+    }))
   }, [])
 
   useEffect(() => {
@@ -554,23 +726,13 @@ export function App() {
     Promise.all([api.listConnections(), loadWindowContext]).then(([items, windowContext]) => {
       if (!mounted) return
       setConnections(items)
-      if (windowContext !== null) {
-        allowAutoSelectOpenRef.current = windowContext.autoSelectOpen
-        if (windowContext.initialConnectionId !== null && items.some((item) => item.profile.connectionId === windowContext.initialConnectionId)) {
-          setSelectedId(windowContext.initialConnectionId)
-        } else if (windowContext.autoSelectOpen) {
-          setSelectedId(items.find((item) => isConnectionOpen(item.runtime))?.profile.connectionId ?? null)
-        } else {
-          setSelectedId(null)
-        }
-      } else {
-        allowAutoSelectOpenRef.current = true
-        setSelectedId(items.find((item) => isConnectionOpen(item.runtime))?.profile.connectionId ?? null)
-      }
+      setTabs(computeInitialTabs(items, windowContext, initialPreferences))
     }).catch((cause: unknown) => {
       if (mounted) setError(cause instanceof Error ? cause.message : 'connection_list_failed')
     }).finally(() => {
-      if (mounted) setLoading(false)
+      if (!mounted) return
+      setLoading(false)
+      setHydrated(true)
     })
     const unsubscribe = desktopApi().onConnectionChanged((snapshot) => {
       setPrompts((current) => filterPromptsForRuntime(current, snapshot.profile.connectionId, snapshot.runtime))
@@ -585,11 +747,9 @@ export function App() {
     const unsubscribePrompt = desktopApi().onInteractionRequired((nextPrompt) => {
       setPrompts((current) => enqueuePrompt(current, nextPrompt))
     })
-    // Subscribe before fetching pending prompts so live pushes during the query are never lost;
-    // merge dedupes by promptId and generation and keeps any already-displayed head prompt stable.
-    const listPending = desktopApi().listInteractionPrompts
-    if (typeof listPending === 'function') {
-      void desktopApi().listInteractionPrompts().then((pending) => {
+    // Subscribe before fetching pending prompts so live pushes during the query are never lost.
+    if (typeof api.listInteractionPrompts === 'function') {
+      void api.listInteractionPrompts().then((pending) => {
         if (!mounted) return
         setPrompts((current) => mergeFetchedPrompts(current, pending))
       }).catch((cause: unknown) => {
@@ -597,11 +757,22 @@ export function App() {
       })
     }
     return () => { mounted = false; unsubscribe(); unsubscribePrompt() }
-  }, [])
+  }, [initialPreferences])
+
+  useEffect(() => {
+    if (!hydrated) return
+    try {
+      window.localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify({ ...serializeWorkspaceTabs(tabs), sidebarMode, writerSession: PAGE_SESSION_ID }))
+    } catch {
+      // A preference failure must not interrupt a live connection.
+    }
+  }, [tabs, sidebarMode, hydrated])
 
   useEffect(() => {
     let mounted = true
-    void desktopApi().getAutoHibernationTimeout().then((value) => {
+    const api = desktopApi()
+    if (typeof api.getAutoHibernationTimeout !== 'function') return
+    void api.getAutoHibernationTimeout().then((value) => {
       if (mounted) setAutoHibernationTimeout(value)
     }).catch((cause: unknown) => {
       if (mounted) setError(cause instanceof Error ? cause.message : 'settings_load_failed')
@@ -609,35 +780,198 @@ export function App() {
     return () => { mounted = false }
   }, [])
 
+  // Clear close tombstones once the runtime has actually left the open state (or profile disappeared).
   useEffect(() => {
+    setClosedTabIds((current) => {
+      if (current.size === 0) return current
+      let changed = false
+      const next = new Set(current)
+      for (const id of current) {
+        const item = connections.find((entry) => entry.profile.connectionId === id)
+        if (item === undefined || !isConnectionOpen(item.runtime)) {
+          next.delete(id)
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
+  }, [connections])
+
+  useEffect(() => {
+    document.body.classList.toggle('immersive-body', immersive)
+    document.documentElement.classList.toggle('immersive-root', immersive)
+    const api = desktopApi()
+    if (typeof api.setPresentation !== 'function') return
+    let cancelled = false
+    api.setPresentation({ mode: immersive ? 'immersive' : 'normal', controls: immersive ? immersiveControls : 'collapsed' }).then((actual) => {
+      if (cancelled) return
+      setPresentationMode(actual.mode)
+      setImmersiveControls(actual.mode === 'immersive' ? actual.controls : 'collapsed')
+    }).catch((cause: unknown) => {
+      if (cancelled) return
+      setPresentationMode('normal')
+      setImmersiveControls('collapsed')
+      setError(cause instanceof Error ? cause.message : 'presentation_update_failed')
+    })
+    return () => { cancelled = true }
+  }, [immersive, immersiveControls])
+
+  useEffect(() => () => {
+    document.body.classList.remove('immersive-body')
+    document.documentElement.classList.remove('immersive-root')
+  }, [])
+
+  useEffect(() => {
+    if (!immersive || immersiveControls !== 'expanded') return
+    const timer = window.setTimeout(() => {
+      if (!immersiveHover.current && backgroundPrompt === undefined) setImmersiveControls('collapsed')
+    }, 3000)
+    return () => window.clearTimeout(timer)
+  }, [immersive, immersiveControls, backgroundPrompt])
+
+  useEffect(() => {
+    if (immersive && backgroundPrompt !== undefined) setImmersiveControls('expanded')
+  }, [immersive, backgroundPrompt])
+
+  useEffect(() => {
+    if (!immersive) return
+    if (!canImmerse || modalPrompt !== undefined || editing !== null || sshConfigOpen || profileImportOpen || switcherOpen) {
+      setPresentationMode('normal')
+      setImmersiveControls('collapsed')
+    }
+  }, [immersive, canImmerse, modalPrompt, editing, sshConfigOpen, profileImportOpen, switcherOpen])
+
+  useEffect(() => {
+    if (modalPrompt !== undefined && !queueEngaged) setQueueEngaged(true)
+  }, [modalPrompt, queueEngaged])
+
+  useEffect(() => {
+    if (prompts.length === 0) {
+      if (queueEngaged) setQueueEngaged(false)
+      if (chosenPromptId !== null) setChosenPromptId(null)
+    }
+  }, [prompts.length, queueEngaged, chosenPromptId])
+
+  useEffect(() => {
+    if (immersive) return
     const element = workspaceRef.current
     if (element === null) return
-    const activeViewId = overlayOpen ? null : selectedId
+    const targetId = overlayOpen ? null : activeId
+    const modalPromptConnectionId = modalPrompt?.connectionId ?? null
+    const options = overlayOpen
+      ? modalPromptConnectionId === null
+        ? { preserveIdentity: true }
+        : { preserveIdentity: true, modalPromptConnectionId }
+      : undefined
     const publish = (): void => {
       const rect = element.getBoundingClientRect()
-      const options = overlayOpen ? { preserveIdentity: true } : undefined
-      void desktopApi().setActiveView(activeViewId, { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, options).catch(() => undefined)
+      const bounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+      lastWorkspaceRectRef.current = bounds
+      void desktopApi().setActiveView(targetId, bounds, options).catch(() => undefined)
     }
     publish()
     const observer = new ResizeObserver(publish)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [selectedId, overlayOpen])
+  }, [activeId, immersive, overlayOpen, modalPrompt?.connectionId])
 
-  const openInstance = useCallback((connectionId: string): void => {
-    const item = connections.find((entry) => entry.profile.connectionId === connectionId)
-    if (item === undefined) return
-    setSelectedId(connectionId)
-    if (!isConnectionOpen(item.runtime)) void action(() => desktopApi().connect(connectionId))
-  }, [action, connections])
+  // In immersive mode Main keeps fullContentBounds for connection.set-active; publishing the last normal
+  // workspace rect when activeId changes (or on entry) keeps Main's active/displayed identity on the shown tab.
+  useEffect(() => {
+    if (!immersive || overlayOpen || activeId === null) return
+    const bounds = lastWorkspaceRectRef.current
+    if (bounds === null) return
+    void desktopApi().setActiveView(activeId, bounds).catch(() => undefined)
+  }, [activeId, immersive, overlayOpen])
 
-  const commandHandlerRef = useRef<(command: ShellCommand) => void>(() => undefined)
+  useEffect(() => {
+    if (immersive || overlayOpen || activeId === null) return
+    const api = desktopApi()
+    if (typeof api.focusView !== 'function') return
+    void api.focusView(activeId).catch(() => undefined)
+  }, [activeId, immersive, overlayOpen, presentationMode])
+
+  useEffect(() => {
+    if (!immersive || immersiveControls !== 'collapsed' || activeId === null) return
+    const api = desktopApi()
+    if (typeof api.focusView !== 'function') return
+    void api.focusView(activeId).catch(() => undefined)
+  }, [immersive, immersiveControls, activeId])
+
+  useEffect(() => {
+    document.title = headerIdentity !== undefined ? `${headerIdentity.profile.displayName} — DSH Connect` : 'DSH Connect'
+  }, [headerIdentity])
+
+  const activateWorkspaceTab = useCallback((connectionId: string): void => {
+    setTabs((current) => openTab(current, connectionId).state)
+    setClosedTabIds((current) => {
+      if (!current.has(connectionId)) return current
+      const next = new Set(current)
+      next.delete(connectionId)
+      return next
+    })
+  }, [])
+
+  const selectDisplayedTabAt = (zeroBasedIndex: number): void => {
+    const targetId = displayedIds[zeroBasedIndex]
+    if (targetId === undefined) return
+    setSwitcherOpen(false)
+    activateWorkspaceTab(targetId)
+  }
+
+  const stepDisplayedTab = (delta: 1 | -1): void => {
+    const length = displayedIds.length
+    if (length === 0) return
+    const currentIndex = activeId === null ? -1 : displayedIds.indexOf(activeId)
+    const nextIndex = delta === 1
+      ? (currentIndex < 0 ? 0 : (currentIndex + 1) % length)
+      : (currentIndex < 0 ? length - 1 : (currentIndex - 1 + length) % length)
+    const targetId = displayedIds[nextIndex]
+    if (targetId === undefined) return
+    setSwitcherOpen(false)
+    activateWorkspaceTab(targetId)
+  }
+
+  const toggleImmersive = (): void => {
+    if (presentationMode === 'immersive') {
+      setPresentationMode('normal')
+      setImmersiveControls('collapsed')
+      return
+    }
+    if (!canImmerse || overlayOpen) return
+    setSwitcherOpen(false)
+    setImmersiveControls('expanded')
+    setPresentationMode('immersive')
+  }
+
+  const exitImmersive = (): void => {
+    setPresentationMode('normal')
+    setImmersiveControls('collapsed')
+  }
+
+  const canOpenSwitcherNow = (): boolean => (
+    switcherOpen || (editing === null && modalPrompt === undefined && !sshConfigOpen && !profileImportOpen)
+  )
+
+  const openSwitcher = (variant: 'switcher' | 'picker'): void => {
+    setSwitcherVariant(variant)
+    setSwitcherOpen(true)
+  }
+
+  const toggleSwitcher = (variant: 'switcher' | 'picker'): void => {
+    if (!canOpenSwitcherNow()) return
+    setSwitcherVariant(variant)
+    setSwitcherOpen((current) => !current)
+  }
+
+  const workspaceCommandRef = useRef<(command: WorkspaceCommand) => void>(() => undefined)
+  const shellCommandRef = useRef<(command: ShellCommand) => void>(() => undefined)
   const escapeHandlerRef = useRef<() => boolean>(() => false)
 
   useEffect(() => {
     escapeHandlerRef.current = (): boolean => {
       // Security prompts require an explicit user decision; Escape never dismisses them or modals beneath them.
-      if (activePrompt !== undefined) return false
+      if (modalPrompt !== undefined) return false
       if (switcherOpen) {
         setSwitcherOpen(false)
         return true
@@ -657,68 +991,91 @@ export function App() {
       }
       return false
     }
-    commandHandlerRef.current = (command: ShellCommand): void => {
+
+    shellCommandRef.current = (command: ShellCommand): void => {
       if (command.type === 'clear-active') {
-        setSelectedId((current) => (
-          command.connectionId === undefined || current === null || current === command.connectionId ? null : current
+        setTabs((current) => (
+          command.connectionId === undefined || current.activeTabId === null || current.activeTabId === command.connectionId
+            ? { ...current, activeTabId: null }
+            : current
         ))
         return
       }
       if (command.type === 'activate-instance') {
         setSwitcherOpen(false)
-        setSelectedId(command.connectionId)
+        activateWorkspaceTab(command.connectionId)
         return
       }
       if (command.type === 'open-switcher') {
-        if (!switcherOpen && (editing !== null || activePrompt !== undefined || sshConfigOpen || profileImportOpen)) return
-        setSwitcherOpen((current) => !current)
+        toggleSwitcher('switcher')
         return
       }
-      if (editing !== null || activePrompt !== undefined || sshConfigOpen || profileImportOpen || openTabs.length === 0) return
+      if (editing !== null || modalPrompt !== undefined || sshConfigOpen || profileImportOpen || displayedIds.length === 0) return
       if (command.type === 'select-tab') {
-        const target = openTabs[command.index - 1]
-        if (target !== undefined) {
-          setSwitcherOpen(false)
-          setSelectedId(target.profile.connectionId)
-        }
+        // ShellCommand keeps P1's 1-based index convention.
+        selectDisplayedTabAt(command.index - 1)
         return
       }
-      const ids = openTabs.map((item) => item.profile.connectionId)
-      const currentIndex = selectedId === null ? -1 : ids.indexOf(selectedId)
-      const nextId = command.type === 'next-tab'
-        ? ids[currentIndex < 0 ? 0 : (currentIndex + 1) % ids.length]
-        : ids[currentIndex < 0 ? ids.length - 1 : (currentIndex - 1 + ids.length) % ids.length]
-      if (nextId !== undefined) {
-        setSwitcherOpen(false)
-        setSelectedId(nextId)
+      stepDisplayedTab(command.type === 'next-tab' ? 1 : -1)
+    }
+
+    workspaceCommandRef.current = (command: WorkspaceCommand): void => {
+      if (command.type === 'toggle-immersive') {
+        toggleImmersive()
+        return
       }
+      if (presentationMode === 'immersive') return
+      if (command.type === 'toggle-sidebar') {
+        setSidebarMode((current) => current === 'expanded' ? 'rail' : 'expanded')
+        return
+      }
+      if (command.type === 'open-tab-picker') {
+        toggleSwitcher('picker')
+        return
+      }
+      if (editing !== null || modalPrompt !== undefined || sshConfigOpen || profileImportOpen || displayedIds.length === 0) return
+      if (command.type === 'select-tab') {
+        // WorkspaceCommand uses 0-based indices (Main sends 0..8 for Cmd/Ctrl+1..9).
+        selectDisplayedTabAt(command.index)
+        return
+      }
+      stepDisplayedTab(command.type === 'next-tab' ? 1 : -1)
     }
   })
 
   useEffect(() => {
-    const bridge = desktopApi().onShellCommand
-    const hasBridge = typeof bridge === 'function'
-    const unsubscribeBridge = hasBridge ? bridge((command) => commandHandlerRef.current(command)) : undefined
+    const api = desktopApi()
+    const unsubscribeWorkspace = typeof api.onWorkspaceCommand === 'function'
+      ? api.onWorkspaceCommand((command) => workspaceCommandRef.current(command))
+      : undefined
+    return () => { unsubscribeWorkspace?.() }
+  }, [])
+
+  useEffect(() => {
+    const api = desktopApi()
+    const shellBridge = typeof api.onShellCommand === 'function'
+      ? (listener: (command: ShellCommand) => void): (() => void) => api.onShellCommand(listener)
+      : undefined
+    const unsubscribeShell = shellBridge !== undefined
+      ? shellBridge((command) => shellCommandRef.current(command))
+      : undefined
+    // DOM shortcut fallback only when no menu/IPC command bridge owns accelerators, so one key press never fires twice.
+    const hasCommandBridge = shellBridge !== undefined || typeof api.onWorkspaceCommand === 'function'
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
-        // Global Escape works in both production bridge mode and DOM fallback mode.
         if (escapeHandlerRef.current()) event.preventDefault()
         return
       }
-      if (hasBridge) {
-      // Main menu / shell bridge owns accelerators: subscribe once and never attach DOM keydown,
-      // so a single shortcut cannot be dispatched twice.
-        return
-      }
+      if (hasCommandBridge) return
       const command = keyboardEventToShellCommand(event)
       if (command === null) return
       event.preventDefault()
-      commandHandlerRef.current(command)
+      shellCommandRef.current(command)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
-      unsubscribeBridge?.()
+      unsubscribeShell?.()
     }
   }, [])
 
@@ -736,7 +1093,6 @@ export function App() {
       const message = cause instanceof Error ? cause.message : 'profile_save_failed'
       setError(message)
       if (message.includes('stale_profile_revision')) {
-        // Reload fresh profileRevision so the next user retry does not loop on a stale lock.
         await refresh().catch(() => undefined)
       }
       return false
@@ -785,32 +1141,77 @@ export function App() {
     if (connectionId !== null) changeItemGroup(connectionId, targetGroup)
   }
 
-  const closeTab = (item: ShellConnectionSnapshot): void => {
-    const id = item.profile.connectionId
-    if (selectedId === id) {
-      const index = openTabs.findIndex((entry) => entry.profile.connectionId === id)
-      const remaining = openTabs.filter((entry) => entry.profile.connectionId !== id)
-      const next = remaining.length === 0 ? undefined : remaining[Math.min(Math.max(index, 0), remaining.length - 1)]
-      setSelectedId(next?.profile.connectionId ?? null)
-    }
-    void action(() => desktopApi().closeInstanceView(id))
+  const openInstance = (connectionId: string): void => {
+    if (!connections.some((item) => item.profile.connectionId === connectionId)) return
+    const result = openTab(tabs, connectionId)
+    setTabs(result.state)
+    setClosedTabIds((current) => {
+      if (!current.has(connectionId)) return current
+      const next = new Set(current)
+      next.delete(connectionId)
+      return next
+    })
+    setSwitcherOpen(false)
+    setError(undefined)
+    if (result.created) void action(() => desktopApi().connect(connectionId))
+    else if (result.reason === 'limit_reached') setError(`最多同时打开 ${MAX_WORKSPACE_TABS} 个连接页签，请先关闭一个页签。`)
+  }
+
+  const closeConnectionTab = (connectionId: string): void => {
+    const remainingDisplayed = displayedIds.filter((id) => id !== connectionId)
+    const closedIndex = displayedIds.indexOf(connectionId)
+    setClosedTabIds((current) => {
+      const next = new Set(current)
+      next.add(connectionId)
+      return next
+    })
+    setPrompts((current) => current.filter((item) => item.connectionId !== connectionId))
+    setTabs((current) => {
+      const closed = closeTab(current, connectionId)
+      if (current.activeTabId !== connectionId) return closed
+      const nextActiveId = remainingDisplayed[closedIndex] ?? remainingDisplayed[remainingDisplayed.length - 1] ?? null
+      const openTabs = nextActiveId !== null && !closed.openTabs.includes(nextActiveId)
+        ? [...closed.openTabs, nextActiveId]
+        : closed.openTabs
+      return { openTabs, activeTabId: nextActiveId }
+    })
+    void action(async () => {
+      const api = desktopApi()
+      if (typeof api.closeInstanceView === 'function') await api.closeInstanceView(connectionId)
+    })
+  }
+
+  const processBackgroundPrompt = (prompt: ShellInteractionPrompt): void => {
+    exitImmersive()
+    setQueueEngaged(true)
+    setChosenPromptId(prompt.promptId)
+    activateWorkspaceTab(prompt.connectionId)
   }
 
   const hibernateSelected = (): void => {
     if (selected === undefined) return
     const id = selected.profile.connectionId
     if (!window.confirm('休眠会销毁本地页面并可能丢失未提交草稿；SSH 隧道和远端任务会继续运行。确定休眠吗？')) return
-    void action(() => desktopApi().hibernateView(id))
+    void action(async () => {
+      const api = desktopApi()
+      if (typeof api.hibernateView === 'function') await api.hibernateView(id)
+    })
   }
 
   const wakeSelected = (): void => {
     if (selected === undefined) return
-    void action(() => desktopApi().wakeView(selected.profile.connectionId))
+    const id = selected.profile.connectionId
+    void action(async () => {
+      const api = desktopApi()
+      if (typeof api.wakeView === 'function') await api.wakeView(id)
+    })
   }
 
   const updateAutoHibernation = async (timeoutMs: number): Promise<void> => {
+    const api = desktopApi()
+    if (typeof api.setAutoHibernationTimeout !== 'function') return
     try {
-      setAutoHibernationTimeout(await desktopApi().setAutoHibernationTimeout(timeoutMs))
+      setAutoHibernationTimeout(await api.setAutoHibernationTimeout(timeoutMs))
       setError(undefined)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'settings_save_failed')
@@ -885,25 +1286,69 @@ export function App() {
   }
 
   const dismissPrompt = (promptId: string): void => {
+    setQueueEngaged(true)
+    setChosenPromptId((current) => current === promptId ? null : current)
     setPrompts((current) => current.filter((item) => item.promptId !== promptId))
+  }
+
+  const promptModal = modalPrompt !== undefined ? (
+    <>
+      <InteractionDialog
+        key={modalPrompt.promptId}
+        prompt={modalPrompt}
+        instanceName={connections.find((item) => item.profile.connectionId === modalPrompt.connectionId)?.profile.displayName}
+        onClose={() => dismissPrompt(modalPrompt.promptId)}
+        onError={setError}
+      />
+      {prompts.length > 1 && <div className="prompt-queue-hint" role="status">还有 {prompts.length - 1} 个确认请求待处理</div>}
+    </>
+  ) : null
+
+  if (immersive) {
+    return (
+      <>
+        <div
+          className="immersive-chrome"
+          onMouseEnter={() => { immersiveHover.current = true; setImmersiveControls('expanded') }}
+          onMouseLeave={() => { immersiveHover.current = false; if (backgroundPrompt === undefined) setImmersiveControls('collapsed') }}
+        >
+          {immersiveControls === 'expanded' ? (
+            <div className="immersive-control-bar">
+              <span className="instance-dot" style={{ backgroundColor: selected.profile.color }} />
+              <span className="immersive-instance">{selected.profile.displayName}</span>
+              <span className="immersive-status">{phaseLabels[selected.runtime.phase]}</span>
+              {backgroundPromptProfile !== undefined && backgroundPrompt !== undefined && (
+                <button type="button" className="immersive-alert" onClick={() => processBackgroundPrompt(backgroundPrompt)}>处理 {backgroundPromptProfile.displayName}</button>
+              )}
+              <span className="immersive-shortcut">⇧⌘Enter</span>
+              <button type="button" className="immersive-exit" onClick={exitImmersive}>退出沉浸</button>
+            </div>
+          ) : <div className="immersive-hotstrip" aria-hidden="true" />}
+        </div>
+        {promptModal}
+      </>
+    )
   }
 
   const firstConnection = connections[0]
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar" inert={overlayOpen ? true : undefined}>
-        <div className="brand"><div className="brand-mark">D</div><div><strong>DSH</strong><span>桌面连接中心</span></div></div>
-        <button type="button" className="button add-button" onClick={() => openEditor('new')}><span>＋</span> 添加 DSH</button>
+    <div className={`app-shell ${sidebarMode === 'rail' ? 'sidebar-rail' : ''}`}>
+      <aside className={`sidebar ${sidebarMode === 'rail' ? 'rail' : ''}`} inert={overlayOpen ? true : undefined}>
+        <div className="brand"><div className="brand-mark">D</div><div className="brand-copy"><strong>DSH</strong><span>桌面连接中心</span></div></div>
+        <button type="button" className="button add-button" aria-label="添加 DSH" title="添加 DSH" onClick={() => openEditor('new')}><span>＋</span><span className="add-label">添加 DSH</span></button>
         <button type="button" className="button add-button ssh-config-button" onClick={openSshConfig}>导入 SSH Config</button>
-        <div className="transfer-actions"><button type="button" className="button secondary" onClick={openProfileImport}>导入配置包</button><button type="button" className="button secondary" onClick={() => void (async () => {
-          try {
-            const exported = await desktopApi().exportConnectionProfiles()
-            if (!exported.canceled) setBatchNotice(`已导出 ${exported.count} 个实例：${exported.path}`)
-          } catch (cause) {
-            setError(cause instanceof Error ? cause.message : 'profile_export_failed')
-          }
-        })()}>导出配置</button></div>
+        <div className="transfer-actions">
+          <button type="button" className="button secondary" onClick={openProfileImport}>导入配置包</button>
+          <button type="button" className="button secondary" onClick={() => void (async () => {
+            try {
+              const exported = await desktopApi().exportConnectionProfiles()
+              if (!exported.canceled) setBatchNotice(`已导出 ${exported.count} 个实例：${exported.path}`)
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : 'profile_export_failed')
+            }
+          })()}>导出配置</button>
+        </div>
         <div className="sidebar-search">
           <input
             type="search"
@@ -957,76 +1402,114 @@ export function App() {
           </div>
         )}
         <div className="section-label">{favoriteOnly ? '收藏实例' : '全部实例'} <span>{filteredItems.length}</span></div>
-        <nav className="instance-list" aria-label="DSH 实例">
-          {groupSections.map((section) => (
-            <div
-              key={section.key}
-              role="group"
-              aria-label={`分组 ${section.label}`}
-              className={`instance-group ${dropTargetKey === section.key ? 'drop-target' : ''} ${draggingId !== null ? 'drag-active' : ''}`}
-              onDragOver={(event) => {
-                event.preventDefault()
-                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-                if (dropTargetKey !== section.key) setDropTargetKey(section.key)
-              }}
-              onDrop={(event) => dropOnGroup(event, section.group)}
-            >
-              <div className="group-header"><span>{section.label}</span><span>{section.items.length}</span></div>
-              {section.items.map(({ profile, runtime }) => (
-                <div
-                  key={profile.connectionId}
-                  className={`instance-row ${draggingId === profile.connectionId ? 'dragging' : ''}`}
-                  draggable
-                  onDragStart={(event) => {
-                    setDraggingId(profile.connectionId)
-                    if (event.dataTransfer) {
-                      event.dataTransfer.effectAllowed = 'move'
-                      event.dataTransfer.setData('text/plain', profile.connectionId)
-                    }
-                  }}
-                  onDragEnd={() => { setDraggingId(null); setDropTargetKey(null) }}
-                >
-                  <input
-                    type="checkbox"
-                    className="instance-check"
-                    aria-label={`选择 ${profile.displayName}`}
-                    checked={batchSelected.has(profile.connectionId)}
-                    onChange={() => toggleBatchSelection(profile.connectionId)}
-                  />
-                  <button
-                    type="button"
-                    className={`instance-item ${selectedId === profile.connectionId ? 'selected' : ''}`}
-                    aria-current={selectedId === profile.connectionId ? 'page' : undefined}
-                    onClick={() => openInstance(profile.connectionId)}
-                  >
-                    <span className="instance-dot" style={{ backgroundColor: profile.color }} />
-                    <span className="instance-copy"><strong>{profile.displayName}</strong><small>{profile.ssh.target} · :{profile.remote.port}</small></span>
-                    <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
-                  </button>
-                  <button
-                    type="button"
-                    className={`favorite-button ${profile.favorite ? 'active' : ''}`}
-                    aria-label={profile.favorite ? `取消收藏 ${profile.displayName}` : `收藏 ${profile.displayName}`}
-                    aria-pressed={profile.favorite}
-                    onClick={() => toggleFavorite({ profile, runtime })}
-                  >{profile.favorite ? '★' : '☆'}</button>
-                </div>
-              ))}
-              {section.items.length === 0 && <p className="group-drop-hint">将实例拖入此分组移出分组</p>}
-            </div>
+        <div className="instance-catalog">
+          <nav className="instance-list" aria-label="DSH 实例" style={{ display: 'contents' }}>
+            {catalogLayout.sections.map(({ section, headerRow, rows, hintRow }) => (
+              <div
+                key={section.key}
+                role="group"
+                aria-label={`分组 ${section.label}`}
+                className={`instance-group ${dropTargetKey === section.key ? 'drop-target' : ''} ${draggingId !== null ? 'drag-active' : ''}`}
+                style={{ display: 'contents' }}
+                onDragOver={(event) => {
+                  event.preventDefault()
+                  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+                  if (dropTargetKey !== section.key) setDropTargetKey(section.key)
+                }}
+                onDrop={(event) => dropOnGroup(event, section.group)}
+              >
+                <div className="group-header" style={{ gridRow: headerRow, gridColumn: '1 / -1' }}><span>{section.label}</span><span>{section.items.length}</span></div>
+                {rows.map(({ item: { profile, runtime }, gridRow }) => {
+                  const isSelected = activeId === profile.connectionId
+                  const isOpen = tabs.openTabs.includes(profile.connectionId) || isConnectionOpen(runtime)
+                  return (
+                    <div
+                      key={profile.connectionId}
+                      className={`instance-row ${draggingId === profile.connectionId ? 'dragging' : ''}`}
+                      style={{ gridRow, gridColumn: '1' }}
+                      draggable
+                      onDragStart={(event) => {
+                        setDraggingId(profile.connectionId)
+                        if (event.dataTransfer) {
+                          event.dataTransfer.effectAllowed = 'move'
+                          event.dataTransfer.setData('text/plain', profile.connectionId)
+                        }
+                      }}
+                      onDragEnd={() => { setDraggingId(null); setDropTargetKey(null) }}
+                    >
+                      <input
+                        type="checkbox"
+                        className="instance-check"
+                        aria-label={`选择 ${profile.displayName}`}
+                        checked={batchSelected.has(profile.connectionId)}
+                        onChange={() => toggleBatchSelection(profile.connectionId)}
+                      />
+                      <button
+                        type="button"
+                        className={`instance-item ${isSelected ? 'selected' : ''} ${isOpen ? 'open' : ''}`}
+                        aria-current={isSelected ? 'page' : undefined}
+                        title={`${profile.displayName}\n${hostSummary(profile)}\n${phaseLabels[runtime.phase]}`}
+                        onClick={() => openInstance(profile.connectionId)}
+                      >
+                        <span className="instance-dot" style={{ backgroundColor: profile.color }} />
+                        <span className="instance-avatar" style={{ backgroundColor: profile.color }}>{avatarLetter(profile)}<span className={`status-dot ${runtime.phase}`} /></span>
+                        <span className="instance-copy"><strong>{profile.displayName}</strong><small>{profile.ssh.target} · :{profile.remote.port}</small></span>
+                        <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
+                      </button>
+                    </div>
+                  )
+                })}
+                {hintRow !== null && <p className="group-drop-hint" style={{ gridRow: hintRow, gridColumn: '1 / -1' }}>将实例拖入此分组移出分组</p>}
+              </div>
+            ))}
+            {filteredItems.length === 0 && (
+              <p className="sidebar-empty" style={{ gridRow: catalogLayout.emptyRow, gridColumn: '1 / -1' }}>{query.trim() !== '' || favoriteOnly ? '没有匹配的实例' : '暂无实例'}</p>
+            )}
+          </nav>
+          {catalogLayout.stars.map(({ item, gridRow }) => (
+            <button
+              key={item.profile.connectionId}
+              type="button"
+              className={`favorite-button ${item.profile.favorite ? 'active' : ''}`}
+              style={{ gridRow, gridColumn: '2' }}
+              aria-label={item.profile.favorite ? `取消收藏 ${item.profile.displayName}` : `收藏 ${item.profile.displayName}`}
+              aria-pressed={item.profile.favorite}
+              onClick={() => toggleFavorite(item)}
+            >{item.profile.favorite ? '★' : '☆'}</button>
           ))}
-          {filteredItems.length === 0 && <p className="sidebar-empty">{query.trim() !== '' || favoriteOnly ? '没有匹配的实例' : '暂无实例'}</p>}
-        </nav>
-        <div className="sidebar-footer"><span className="security-icon">⌁</span><div>独立 SSH 直连<small>无中心服务 · 无 Connect 授权继承</small></div></div>
+        </div>
+        <div className="sidebar-footer" title="独立 SSH 直连 · 无中心服务 · 无 Connect 授权继承"><span className="security-icon">⌁</span><div className="sidebar-footer-copy">独立 SSH 直连<small>无中心服务 · 无 Connect 授权继承</small></div></div>
       </aside>
       <main className="main-area" inert={overlayOpen ? true : undefined}>
         <header className="topbar">
-          <div className="topbar-identity">
-            {headerIdentity !== undefined && <span className="instance-dot" style={{ backgroundColor: headerIdentity.profile.color }} />}
-            <div><span className="eyebrow">WORKSPACE</span><h1>{headerIdentity?.profile.displayName ?? '连接你的 DSH'}</h1>{headerIdentity !== undefined && <small>{liveEndpointProfile(headerIdentity).ssh.target} · {headerIdentity.runtime.localOrigin}</small>}</div>
+          <div className="topbar-leading">
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setSidebarMode((current) => current === 'expanded' ? 'rail' : 'expanded')}
+              aria-label={sidebarMode === 'expanded' ? '收起实例栏' : '展开实例栏'}
+              title={`${sidebarMode === 'expanded' ? '收起' : '展开'}实例栏 (⇧⌘\\)`}
+            >◧</button>
+            <div className="topbar-identity">
+              {headerIdentity !== undefined && <span className="instance-dot" style={{ backgroundColor: headerIdentity.profile.color }} />}
+              <div>
+                <span className="eyebrow">WORKSPACE</span>
+                <h1>{headerIdentity?.profile.displayName ?? '连接你的 DSH'}</h1>
+                {headerIdentity !== undefined && <small>{liveEndpointProfile(headerIdentity).ssh.target} · {headerIdentity.runtime.localOrigin}</small>}
+              </div>
+            </div>
           </div>
           <div className="topbar-actions">
-            {headerIdentity !== undefined && <div className="runtime-badges"><span className={`phase-badge ${headerIdentity.runtime.phase}`}><span />{phaseLabels[headerIdentity.runtime.phase]}</span><span className={`view-badge ${headerIdentity.runtime.viewState}`}>{viewStateLabels[headerIdentity.runtime.viewState]}</span></div>}
+            {backgroundPromptProfile !== undefined && backgroundPrompt !== undefined && (
+              <button type="button" className="pending-prompts" onClick={() => processBackgroundPrompt(backgroundPrompt)}>{backgroundPromptProfile.displayName} 需要确认</button>
+            )}
+            {headerIdentity !== undefined && (
+              <div className="runtime-badges">
+                <span className={`phase-badge ${headerIdentity.runtime.phase}`}><span />{phaseLabels[headerIdentity.runtime.phase]}</span>
+                <span className={`view-badge ${headerIdentity.runtime.viewState ?? 'none'}`}>{viewStateLabels[headerIdentity.runtime.viewState ?? 'none']}</span>
+              </div>
+            )}
+            <button type="button" className="icon-button" onClick={toggleImmersive} disabled={!canImmerse} aria-label="进入沉浸模式" title={canImmerse ? '进入沉浸模式 (⇧⌘Enter)' : '连接 DSH 后可进入沉浸模式'}>⛶</button>
             <button
               type="button"
               className="button secondary new-window-button"
@@ -1039,36 +1522,66 @@ export function App() {
             >新建窗口</button>
           </div>
         </header>
-        <div className="tab-strip" role="group" aria-label="已打开实例标签">
-          {openTabs.length === 0 ? <span className="tab-strip-empty">暂无已打开标签 · 点击左侧实例即可打开</span> : openTabs.map((item) => (
-            <div key={item.profile.connectionId} className={`tab-chip ${selectedId === item.profile.connectionId ? 'active' : ''}`}>
-              <button
-                type="button"
-                className="tab-select"
-                aria-pressed={selectedId === item.profile.connectionId}
-                onClick={() => setSelectedId(item.profile.connectionId)}
+        <div className="connection-tabs tab-strip" role="group" aria-label="已打开实例标签">
+          <div className="tab-list" role="tablist" aria-label="DSH 连接页签">
+            {displayedConnections.length === 0 && <span className="tab-strip-empty">暂无已打开标签 · 点击左侧实例即可打开</span>}
+            {displayedConnections.map(({ profile, runtime }) => (
+              <div
+                key={profile.connectionId}
+                className={`connection-tab tab-chip ${activeId === profile.connectionId ? 'active' : ''}`}
+                role="tab"
+                tabIndex={0}
+                aria-selected={activeId === profile.connectionId}
+                title={`${profile.displayName}\n${hostSummary(profile)}\n${phaseLabels[runtime.phase]}`}
+                onClick={() => activateWorkspaceTab(profile.connectionId)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  activateWorkspaceTab(profile.connectionId)
+                }}
               >
-                <span className="instance-dot" style={{ backgroundColor: item.profile.color }} />
-                <span>{item.profile.displayName}</span>
-                <span className={`status-dot ${item.runtime.phase}`} title={phaseLabels[item.runtime.phase]} />
-              </button>
-              <button type="button" className="tab-close" aria-label={`关闭标签 ${item.profile.displayName}`} onClick={() => closeTab(item)}>×</button>
-            </div>
-          ))}
+                <span className="tab-color" style={{ backgroundColor: profile.color }} />
+                <span className="tab-name">{profile.displayName}</span>
+                <span className={`status-dot ${runtime.phase}`} title={phaseLabels[runtime.phase]} />
+                <span className="tab-phase">{phaseLabels[runtime.phase]}</span>
+                <button
+                  type="button"
+                  className="tab-close"
+                  aria-label={`关闭标签 ${profile.displayName}`}
+                  title="关闭页签并断开（不会停止远端 DSH 或 Agent）"
+                  onClick={(event) => { event.stopPropagation(); void closeConnectionTab(profile.connectionId) }}
+                >×</button>
+                {/* Accessible-name alias for the workspace-tabs close contract; visually hidden, single visible × above. */}
+                <button
+                  type="button"
+                  className="tab-close sr-only-close"
+                  tabIndex={-1}
+                  aria-label={`关闭 ${profile.displayName} 页签并断开`}
+                  onClick={(event) => { event.stopPropagation(); void closeConnectionTab(profile.connectionId) }}
+                >×</button>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="icon-button tab-open-button"
+            onClick={() => openSwitcher('picker')}
+            aria-label="打开实例"
+            title={displayedIds.length >= MAX_WORKSPACE_TABS ? `最多打开 ${MAX_WORKSPACE_TABS} 个页签` : '打开实例'}
+          >＋</button>
         </div>
         {error !== undefined && <div className="error-banner global" role="alert">{error}<button type="button" aria-label="关闭错误提示" onClick={() => setError(undefined)}>×</button></div>}
         <section className="workspace" ref={workspaceRef}>
           {loading ? <div className="empty-state"><span className="loading-ring" /><p>正在读取本地实例…</p></div> : selected === undefined ? (
             <div className="empty-state">
-              <div className="empty-illustration"><span>⌘</span></div>
-              <span className="eyebrow">MULTI-INSTANCE WORKSPACE</span>
-              <h2>一个窗口，分清并连接所有 DSH。</h2>
-              <p>保存 SSH 连接，建立固定回环隧道，并在独立 Web 分区中打开远端 DSH。</p>
-              {firstConnection !== undefined ? (
-                <button type="button" className="button primary" onClick={() => openInstance(firstConnection.profile.connectionId)}>打开第一个实例</button>
-              ) : (
-                <button type="button" className="button primary" onClick={() => openEditor('new')}>添加你的第一套 DSH</button>
-              )}
+              <div className="empty-illustration"><span>⌘</span></div><span className="eyebrow">MULTI-INSTANCE WORKSPACE</span>
+              <h2>{connections.length === 0 ? '一个窗口，分清并连接所有 DSH。' : '打开一个 DSH 连接页签。'}</h2>
+              <p>{connections.length === 0 ? '保存 SSH 连接，建立固定回环隧道，并在独立 Web 分区中打开远端 DSH。' : '从已保存实例中打开连接；切换页签不会断开其他实例。'}</p>
+              <div className="empty-actions">
+                {firstConnection !== undefined && <button type="button" className="button primary" onClick={() => openInstance(firstConnection.profile.connectionId)}>打开第一个实例</button>}
+                {connections.length > 0 && <button type="button" className="button secondary" onClick={() => openSwitcher('picker')}>选择实例</button>}
+                <button type="button" className={`button ${connections.length === 0 ? 'primary' : 'secondary'}`} onClick={() => openEditor('new')}>{connections.length === 0 ? '添加你的第一套 DSH' : '添加 DSH'}</button>
+              </div>
               <div className="prerequisites"><span>需要远端已运行 DSH Web</span><span>默认端口 3080</span><span>不会自动执行远端命令</span></div>
             </div>
           ) : (
@@ -1083,55 +1596,56 @@ export function App() {
               {selected.runtime.viewState === 'hibernated' && <div className="hibernation-banner"><strong>本地页面已休眠</strong><p>页面已销毁以释放资源；SSH 隧道和远端任务继续运行。唤醒会重新加载页面，未提交草稿不会保留。</p></div>}
               {selected.runtime.lastError !== undefined && <div className="error-banner"><strong>{selected.runtime.lastError.code}</strong><span>{selected.runtime.lastError.message}</span></div>}
               <div className="stage-actions">
-                {['ready', 'degraded'].includes(selected.runtime.phase) ? <button type="button" className="button secondary" onClick={() => void action(() => desktopApi().disconnect(selected.profile.connectionId))}>断开连接</button> : <button type="button" className="button primary" onClick={() => void action(() => desktopApi().connect(selected.profile.connectionId))}>{selected.runtime.phase === 'disconnected' || selected.runtime.phase === 'error' ? '连接 DSH' : '正在连接…'}</button>}
+                {['ready', 'degraded'].includes(selected.runtime.phase) ? <button type="button" className="button secondary" onClick={() => void action(() => desktopApi().disconnect(selected.profile.connectionId))}>断开连接（保留页签）</button> : <button type="button" className="button primary" onClick={() => void action(() => desktopApi().connect(selected.profile.connectionId))}>{selected.runtime.phase === 'disconnected' || selected.runtime.phase === 'error' ? '连接 DSH' : '正在连接…'}</button>}
                 <button type="button" className="button secondary" onClick={() => toggleFavorite(selected)}>{selected.profile.favorite ? '取消收藏' : '收藏实例'}</button>
                 {selected.runtime.viewState === 'active' && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" onClick={hibernateSelected}>休眠页面</button>}
-                {['hibernated', 'none'].includes(selected.runtime.viewState) && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" onClick={wakeSelected}>唤醒页面</button>}
+                {['hibernated', 'none'].includes(selected.runtime.viewState ?? 'none') && ['ready', 'degraded'].includes(selected.runtime.phase) && <button type="button" className="button secondary" onClick={wakeSelected}>唤醒页面</button>}
                 <button type="button" className="button secondary" onClick={() => openEditor(selected.profile)}>实例设置</button>
-                <button type="button" className="button danger" onClick={() => { if (window.confirm('删除实例将断开连接并清除该实例的本地 Web 数据，不会影响远端 DSH。确定继续吗？')) void action(() => desktopApi().deleteProfile(selected.profile.connectionId).then(async () => { setSelectedId(null); await refresh() })) }}>删除</button>
+                <button type="button" className="button danger" onClick={() => { if (window.confirm('删除实例将断开连接并清除该实例的本地 Web 数据，不会影响远端 DSH。确定继续吗？')) void action(async () => { await desktopApi().deleteProfile(selected.profile.connectionId); setTabs((current) => closeTab(current, selected.profile.connectionId)); await refresh() }) }}>删除</button>
               </div>
               <label className="auto-hibernate-setting">后台自动休眠<select aria-label="后台自动休眠" value={autoHibernationTimeout} onChange={(event) => void updateAutoHibernation(Number(event.target.value))}><option value={0}>关闭</option><option value={300000}>5 分钟不可见</option><option value={900000}>15 分钟不可见</option><option value={1800000}>30 分钟不可见</option></select></label>
               <div className="stage-explainer"><div><span>01</span><strong>严格 SSH 主机验证</strong><p>首次指纹需确认，密钥变化失败关闭。</p></div><div><span>02</span><strong>固定本地 Origin</strong><p>重连不换端口，避免 Cookie 与站点数据错位。</p></div><div><span>03</span><strong>独立 Web 会话分区</strong><p>实例之间不共享登录状态或本地存储。</p></div></div>
             </div>
           )}
         </section>
-        <footer className="statusbar"><span><i className="status-dot ready" /> 本地连接层</span><span>Cmd/Ctrl+K 切换 · Cmd/Ctrl+1…9 标签 · Cmd/Ctrl+Shift+[ ] 前后切换</span><span className="build-label">P1</span></footer>
+        <footer className="statusbar"><span><i className="status-dot ready" /> 本地连接层</span><span>Cmd/Ctrl+K 切换 · Cmd/Ctrl+1…9 页签 · 远端任务不会因本地断开而停止</span><span className="build-label">v1.1 P1</span></footer>
       </main>
       {editing !== null && (
-        <div className="modal-layer" hidden={activePrompt !== undefined}>
-          <ProfileForm initial={editing === 'new' ? undefined : editing} onCancel={() => setEditing(null)} onSaved={async () => { setEditing(null); await refresh() }} />
+        <div className="modal-layer" hidden={modalPrompt !== undefined}>
+          <ProfileForm
+            initial={editing === 'new' ? undefined : editing}
+            onCancel={() => setEditing(null)}
+            onSaved={async (saved) => {
+              const wasNew = editing === 'new'
+              setEditing(null)
+              await refresh()
+              if (wasNew) activateWorkspaceTab(saved.connectionId)
+            }}
+          />
         </div>
       )}
       {sshConfigOpen && (
-        <div className="modal-layer" hidden={activePrompt !== undefined}>
+        <div className="modal-layer" hidden={modalPrompt !== undefined}>
           <SshConfigDialog onCancel={() => setSshConfigOpen(false)} onSaved={refresh} />
         </div>
       )}
       {profileImportOpen && (
-        <div ref={profileImportLayerRef} className="modal-layer" hidden={activePrompt !== undefined}>
+        <div ref={profileImportLayerRef} className="modal-layer" hidden={modalPrompt !== undefined}>
           <ProfileTransferDialog onCancel={() => setProfileImportOpen(false)} onSaved={refresh} />
         </div>
       )}
       {switcherOpen && (
-        <div className="modal-layer" hidden={activePrompt !== undefined || editing !== null}>
+        <div className="modal-layer" hidden={modalPrompt !== undefined}>
           <SwitcherDialog
             connections={connections}
+            variant={switcherVariant}
+            openTabIds={displayedIds}
             onClose={() => setSwitcherOpen(false)}
             onOpenInstance={(connectionId) => { setSwitcherOpen(false); openInstance(connectionId) }}
           />
         </div>
       )}
-      {activePrompt !== undefined && (
-        <>
-          <InteractionDialog
-            key={activePrompt.promptId}
-            prompt={activePrompt}
-            onClose={() => dismissPrompt(activePrompt.promptId)}
-            onError={setError}
-          />
-          {prompts.length > 1 && <div className="prompt-queue-hint" role="status">还有 {prompts.length - 1} 个确认请求待处理</div>}
-        </>
-      )}
+      {promptModal}
     </div>
   )
 }

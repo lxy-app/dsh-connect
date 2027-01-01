@@ -111,7 +111,8 @@ function setupDesktop(initial: ShellConnectionSnapshot[], initialPrompts: ShellI
   let onConnection: ((snapshot: ShellConnectionSnapshot) => void) | undefined
   let onPrompt: ((prompt: ShellInteractionPrompt) => void) | undefined
   // Omit onShellCommand by default so DOM keydown fallback is exercised; bridge test attaches it explicitly.
-  const mock: Omit<DesktopShellApi, 'onShellCommand'> & Partial<Pick<DesktopShellApi, 'onShellCommand'>> = {
+  const optionalApiKeys = ['onShellCommand', 'focusView', 'setPresentation', 'onWorkspaceCommand'] as const
+  const mock: Omit<DesktopShellApi, typeof optionalApiKeys[number]> & Partial<Pick<DesktopShellApi, typeof optionalApiKeys[number]>> = {
     listConnections: vi.fn(async () => items.map((item) => ({ ...item }))),
     listInteractionPrompts: vi.fn(async () => initialPrompts),
     connect: vi.fn(async () => undefined),

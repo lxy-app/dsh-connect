@@ -1,0 +1,203 @@
+import { spawn } from 'node:child_process'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { resolve } from 'node:path'
+import electronPath from 'electron'
+import WebSocket from 'ws'
+
+const A = '00000000-0000-4000-8000-000000000001'
+const B = '00000000-0000-4000-8000-000000000002'
+const userData = resolve('.tmp/desktop-ui-review')
+const outputDirectory = resolve('.tmp/workspace-visual')
+const delay = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms))
+
+function fixtureProfile(connectionId, displayName, color, localPort) {
+  return {
+    connectionId,
+    profileRevision: 1,
+    displayName,
+    color,
+    favorite: false,
+    ssh: { target: `192.0.2.${connectionId.at(-1)}`, user: 'demo', port: 22, authMethod: 'agent' },
+    remote: { host: '127.0.0.1', port: 3080 },
+    local: { host: '127.0.0.1', port: localPort },
+    partitionKey: `persist:dshc-instance-${connectionId}`,
+    reconnect: { enabled: true, maxAttempts: 5 },
+    createdAt: '2026-12-31T00:00:00.000Z',
+    updatedAt: '2026-12-31T00:00:00.000Z',
+  }
+}
+
+async function freePort() {
+  const server = createServer()
+  server.listen(0, '127.0.0.1')
+  await new Promise((resolvePromise) => server.once('listening', resolvePromise))
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('visual_smoke_port_missing')
+  await new Promise((resolvePromise) => server.close(resolvePromise))
+  return address.port
+}
+
+async function freePorts(count) {
+  const ports = new Set()
+  while (ports.size < count) ports.add(await freePort())
+  return [...ports]
+}
+
+async function waitFor(condition, code, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const value = await condition()
+    if (value !== undefined) return value
+    await delay(100)
+  }
+  throw new Error(code)
+}
+
+function connectSocket(url) {
+  const socket = new WebSocket(url)
+  return new Promise((resolvePromise, reject) => {
+    socket.once('open', () => resolvePromise(socket))
+    socket.once('error', () => reject(new Error('visual_smoke_socket_failed')))
+  })
+}
+
+function cdpClient(socket) {
+  let nextId = 0
+  const pending = new Map()
+  socket.on('message', (data) => {
+    const message = JSON.parse(data.toString())
+    if (typeof message.id !== 'number') return
+    const entry = pending.get(message.id)
+    if (entry === undefined) return
+    pending.delete(message.id)
+    clearTimeout(entry.timer)
+    if (message.error !== undefined) entry.reject(new Error(message.error.message))
+    else entry.resolve(message.result)
+  })
+  return async (method, params = {}) => {
+    const id = ++nextId
+    const response = new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`visual_smoke_timeout_${method}`))
+      }, 20_000)
+      pending.set(id, { resolve: resolvePromise, reject, timer })
+    })
+    socket.send(JSON.stringify({ id, method, params }))
+    return response
+  }
+}
+
+mkdirSync(outputDirectory, { recursive: true })
+mkdirSync(userData, { recursive: true })
+const [port, localPortA, localPortB] = await freePorts(3)
+writeFileSync(resolve(userData, 'profiles.json'), JSON.stringify({
+  schemaVersion: 1,
+  profiles: [
+    fixtureProfile(A, 'Home Demo', '#928BFF', localPortA),
+    fixtureProfile(B, 'Remote Demo', '#55C798', localPortB),
+  ],
+}, null, 2))
+const child = spawn(electronPath, [
+  '.',
+  '--remote-debugging-address=127.0.0.1',
+  `--remote-debugging-port=${port}`,
+], {
+  env: {
+    ...process.env,
+    DSHC_DESKTOP_USER_DATA: userData,
+    SSH_AUTH_SOCK: resolve(userData, 'no-agent.sock'),
+    SSH_AGENT_PID: '',
+    ELECTRON_RUN_AS_NODE: undefined,
+    NODE_OPTIONS: undefined,
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
+let stderr = ''
+const browserEvents = []
+child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk.toString('utf8')}`.slice(-65_536) })
+child.stdout.resume()
+let pageSocket
+let browserSocket
+let failed = false
+
+try {
+  const page = await waitFor(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error('visual_smoke_app_exited')
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`)
+      const pages = await response.json()
+      return pages.find((candidate) => candidate.type === 'page' && candidate.url.startsWith('dsh-shell:'))
+    } catch {
+      return undefined
+    }
+  }, 'visual_smoke_shell_timeout', 30_000)
+  pageSocket = await connectSocket(page.webSocketDebuggerUrl)
+  const pageCommand = cdpClient(pageSocket)
+  pageSocket.on('message', (data) => {
+    const message = JSON.parse(data.toString())
+    if (message.method === 'Runtime.exceptionThrown' || message.method === 'Runtime.consoleAPICalled' || message.method === 'Log.entryAdded') {
+      browserEvents.push(message.params)
+    }
+  })
+  await pageCommand('Runtime.enable')
+  await pageCommand('Log.enable')
+  const evaluate = async (expression) => {
+    const result = await pageCommand('Runtime.evaluate', {
+      expression, awaitPromise: true, returnByValue: true, userGesture: true,
+    })
+    if (result.exceptionDetails !== undefined) {
+      throw new Error(result.exceptionDetails.exception?.description ?? 'visual_smoke_evaluation_failed')
+    }
+    return result.result?.value
+  }
+  await waitFor(async () => await evaluate('typeof window.dshcDesktop === "object" ? true : undefined'), 'visual_smoke_bridge_timeout')
+  await delay(1000)
+  await waitFor(async () => await evaluate('document.querySelectorAll(\'[role="tab"]\').length === 1 ? true : undefined'), 'visual_smoke_initial_tab_timeout')
+  await evaluate('document.querySelector(\'[title^="Remote Demo"]\').click()')
+  await waitFor(async () => await evaluate('document.querySelectorAll(\'[role="tab"]\').length === 2 ? true : undefined'), 'visual_smoke_tabs_timeout')
+
+  const capture = async (name) => {
+    const result = await pageCommand('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+    const path = resolve(outputDirectory, name)
+    writeFileSync(path, Buffer.from(result.data, 'base64'))
+    return path
+  }
+  const expandedPath = await capture('tabs-expanded.png')
+  await evaluate('document.querySelector(\'[aria-label="收起实例栏"]\').click()')
+  await waitFor(async () => await evaluate('document.querySelector(\'.sidebar-rail\') !== null ? true : undefined'), 'visual_smoke_rail_timeout')
+  const railPath = await capture('tabs-rail.png')
+
+  await evaluate('document.querySelector(\'[aria-label="关闭 Remote Demo 页签并断开"]\').click()')
+  await waitFor(async () => await evaluate('document.querySelectorAll(\'[role="tab"]\').length === 1 ? true : undefined'), 'visual_smoke_close_timeout')
+  const activeName = await evaluate('document.querySelector(\'[role="tab"]\').textContent')
+  if (typeof activeName !== 'string' || !activeName.includes('Home Demo')) throw new Error('visual_smoke_wrong_active_tab')
+  const finalPath = await capture('tabs-after-close.png')
+
+  const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()
+  browserSocket = await connectSocket(version.webSocketDebuggerUrl)
+  const browserCommand = cdpClient(browserSocket)
+  await browserCommand('Browser.close').catch(() => undefined)
+  const exited = await Promise.race([
+    new Promise((resolvePromise) => child.once('exit', resolvePromise)),
+    delay(10_000).then(() => undefined),
+  ])
+  if (exited === undefined && child.exitCode === null && child.signalCode === null) throw new Error('visual_smoke_exit_timeout')
+  if (browserEvents.some((event) => event.exceptionDetails !== undefined)) throw new Error('visual_smoke_renderer_exception')
+  process.stdout.write(`${JSON.stringify({ type: 'workspace_visual_smoke_ok', openedSecondTab: true, rail: true, closePreservedActive: true, screenshots: [expandedPath, railPath, finalPath] })}\n`)
+} catch (error) {
+  failed = true
+  process.stderr.write(`workspace_visual_smoke_failed: ${error instanceof Error ? error.stack : 'unknown'}\n${stderr}\n${JSON.stringify(browserEvents)}\n`)
+} finally {
+  pageSocket?.close()
+  browserSocket?.close()
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
+  await Promise.race([
+    new Promise((resolvePromise) => child.once('exit', resolvePromise)),
+    delay(2_000),
+  ])
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+  rmSync(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  process.exitCode = failed ? 1 : 0
+}
