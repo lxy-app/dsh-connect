@@ -1751,6 +1751,7 @@ window.__ModuleLoader__.load({
         } catch (reason) {
           console.warn(`DSH Connect ${name} failed`, reason);
           setError(describeError(reason));
+          try { await refresh(); } catch (refreshReason) { console.warn('DSH Connect status refresh failed', refreshReason); }
           setBusy('');
           return;
         }

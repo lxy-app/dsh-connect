@@ -118,6 +118,26 @@ test('a pending challenge is invalidated when its Connector connection drops', a
   );
 });
 
+test('a failed authorize send invalidates the challenge instead of trapping the panel', async () => {
+  const { transport, store, pairing } = setup();
+  const starting = pairing.startPairing({ pairingCode: 'DC-TEST', deviceName: 'MacBook' });
+  transport.emit('message', {
+    type: 'pair.challenge', requestId: transport.sent[0]?.requestId, deviceId: 'dev-1', fingerprint: 'AA:BB:CC', pairingToken: 'secret',
+  });
+  await starting;
+  transport.send = () => {
+    throw Object.assign(new Error('Connection is offline'), { code: 'connector_offline' });
+  };
+  await assert.rejects(
+    pairing.authorize({ workspaces: [{ id: 'ws-1' }], scopes: readOnlyScopes }),
+    { code: 'connector_offline' },
+  );
+  assert.equal(pairing.state, 'pairing_failed');
+  assert.equal(pairing.publicChallenge(), null);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(store.values.has('pendingPairing'), false);
+});
+
 test('Server pairing failures do not issue a device identity', async () => {
   const { transport, store, pairing } = setup();
   const starting = pairing.startPairing({ pairingCode: 'DC-USED', deviceName: 'MacBook' });
@@ -125,6 +145,26 @@ test('Server pairing failures do not issue a device identity', async () => {
   await assert.rejects(starting, { code: 'code_used' });
   assert.equal(pairing.state, 'pairing_failed');
   assert.equal(store.values.has('deviceToken'), false);
+});
+
+test('a Server authorization error invalidates the pending challenge', async () => {
+  const { transport, store, pairing } = setup();
+  const starting = pairing.startPairing({ pairingCode: 'DC-TEST', deviceName: 'MacBook' });
+  transport.emit('message', {
+    type: 'pair.challenge', requestId: transport.sent[0]?.requestId, deviceId: 'dev-1', fingerprint: 'AA:BB:CC', pairingToken: 'secret',
+  });
+  await starting;
+  const authorizing = pairing.authorize({ workspaces: [{ id: 'ws-1' }], scopes: readOnlyScopes });
+  transport.emit('message', {
+    type: 'pair.error',
+    requestId: transport.sent[1]?.requestId,
+    error: { code: 'pairing_challenge_expired', message: 'Challenge expired' },
+  });
+  await assert.rejects(authorizing, { code: 'pairing_challenge_expired' });
+  assert.equal(pairing.state, 'pairing_failed');
+  assert.equal(pairing.publicChallenge(), null);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(store.values.has('pendingPairing'), false);
 });
 
 test('a delayed challenge write cannot resurrect after disconnect', async () => {
