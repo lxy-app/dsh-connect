@@ -59,6 +59,14 @@ iOS/Android 和鸿蒙会话页统一使用共享状态机和轮询策略：
 
 本次验证：Mobile 368/368 测试、ESLint、TypeScript 和 iOS/Android JS bundle 导出通过。原生 `expo-sqlite`、真实设备渲染和弱网交互仍未做真机验收。
 
+### 2027-01-02：会话 tab 导航与分页性能优化
+
+- 最近聊天恢复按账号 Scope 在进程内只执行一次，且只针对没有显式 tab 的冷启动；主动切换 tab、清除筛选或从聊天返回首页都直接展示会话列表，不再触发 `router.replace` 形成中间页或返回循环。
+- 首页初次加载使用 `limit=50` 和 `nextCursor` 分页，`FlatList` 以 `initialNumToRender=12`、`maxToRenderPerBatch=12`、`windowSize=7` 窗口化渲染并 memo 卡片；分页标题显示“已加载 N 个会话”，全部加载后才显示真实总数。滚动到底部继续补页，搜索/状态筛选需要全局结果时逐页补全，失败不自动重试。
+- 首页聚焦刷新有 30 秒节流，初次分页完成前不让全量 silent 请求占位。完整刷新递增分页代次，使旧分页响应失效；账号/筛选代次同时隔离权限与设备响应。旧内容在静默刷新期间保持显示，不再整页 loading；首次恢复需要 fresh 会话结果，失败时展示缓存列表和错误重试入口，不会卡在加载页。
+- 只有无筛选、无 warnings 且无 `nextCursor` 的完整聚合结果才可调用 `writeHome`。单页、部分页和设备/工作区筛选结果只更新内存，绝不替换全量首页缓存；离线、部分失败不删除旧缓存。
+- 本次验证：Mobile 409/409 测试、ESLint、TypeScript、iOS/Android JS bundle 导出与鸿蒙 `npm run check` 通过。真机路由切换、FlatList 滚动帧率、原生 SQLite、弱网与 HAP 验收仍未执行。
+
 ## P2：`session.sync` 增量协议
 
 新增 additive v1 接口，既有 `/messages` 和 `session.transcript` 完全保留：
