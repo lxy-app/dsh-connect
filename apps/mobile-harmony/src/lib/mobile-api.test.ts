@@ -18,8 +18,72 @@ import {
   getMobileWorkspaces,
   loginMobileDevice,
   MobileApiError,
+  stopMobileSpeechPlayback,
   selectMobileSessionModel,
 } from './mobile-api';
+
+
+// A stalled body must not outlive the request timer, and an external abort must
+// not be reported as a retryable timeout.
+test('request timeout still fires while the response body stalls', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  });
+  // Run the 15s request timer on a short real timer so the test stays fast.
+  globalThis.setTimeout = ((callback: () => void, delay?: number) =>
+    originalSetTimeout(callback, delay === 15_000 ? 30 : delay)) as typeof setTimeout;
+  let aborted = false;
+  globalThis.fetch = async (_input, init) => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    // The body only settles when the request layer aborts its own signal.
+    text: () => new Promise<string>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); }, { once: true });
+    }),
+  } as unknown as Response);
+
+  await assert.rejects(
+    getMobileAccessOverview('https://connect.example.com', 'mobile-token'),
+    (error: unknown) => {
+      assert.ok(error instanceof MobileApiError);
+      assert.equal(error.code, 'timeout');
+      assert.equal(error.retryable, true);
+      return true;
+    },
+  );
+  assert.equal(aborted, true);
+});
+
+test('an externally aborted request reports cancelled, not timeout', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const external = new AbortController();
+  globalThis.fetch = async (_input, init) => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    text: () => new Promise<string>((_resolve, reject) => {
+      // Only the request layer's own signal settles the body.
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }),
+  } as unknown as Response);
+
+  const pending = stopMobileSpeechPlayback('https://connect.example.com', 'mobile-token', {
+    deviceId: 'dev-1', workspaceId: 'ws-1', playbackId: 'pb-1',
+  }, external.signal);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  external.abort();
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof MobileApiError);
+    assert.equal(error.code, 'cancelled');
+    assert.equal(error.retryable, false);
+    return true;
+  });
+});
 
 test('getMobileMessageContent requests UTF-8 slices and validates byte spans', async (t) => {
   const originalFetch = globalThis.fetch;

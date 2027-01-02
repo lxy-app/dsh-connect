@@ -11,7 +11,11 @@ export type SessionStreamHandlers = {
   onEnd: (attemptId?: string) => void;
   onRefresh: () => void;
   onModelRefresh: () => void;
-  onError: (message: string) => void;
+  /**
+   * Server-sent error frame. `retryable: false` (for example `follow_superseded`)
+   * means the client must stop reconnecting until the user re-enters the screen.
+   */
+  onError: (error: { code: string; message: string; retryable: boolean }) => void;
 };
 
 export type SessionStreamOptions = {
@@ -112,7 +116,11 @@ export function openSessionStream(
     if (!frame) return;
     if (frame.type === 'error') {
       const error = isRecord(frame.error) ? frame.error : {};
-      handlers.onError(typeof error.message === 'string' ? error.message : '实时连接返回错误。');
+      handlers.onError({
+        code: typeof error.code === 'string' && error.code ? error.code : 'stream_error',
+        message: typeof error.message === 'string' && error.message ? error.message : '实时连接返回错误。',
+        retryable: error.retryable !== false,
+      });
       return;
     }
     if (frame.type !== 'event') return;
@@ -149,7 +157,11 @@ export function openSessionStream(
       return;
     }
     if (kind === 'connector.error') {
-      handlers.onError(typeof data.message === 'string' ? data.message : '桌面 Connector 报错。');
+      handlers.onError({
+        code: typeof data.code === 'string' && data.code ? data.code : 'connector_error',
+        message: typeof data.message === 'string' && data.message ? data.message : '桌面 Connector 报错。',
+        retryable: true,
+      });
       return;
     }
     if (kind === 'attachment.ready') {
@@ -172,7 +184,7 @@ export function openSessionStream(
   };
 
   socket.onerror = () => {
-    if (!closed) handlers.onError('实时连接失败，已回退到轮询。');
+    if (!closed) handlers.onError({ code: 'socket_error', message: '实时连接失败，已回退到轮询。', retryable: true });
   };
 
   socket.onclose = () => {

@@ -66,6 +66,7 @@ import { dedupeAndSortMobileMessages } from '@shared/lib/mobile-cache';
 import { parseMobileSessionSyncCursor, readSessionSyncLatest } from '@shared/lib/session-sync';
 import { initialSessionSyncState, recordSessionSyncFailure, recordSessionSyncSuccess } from '@shared/lib/session-sync-state';
 import { sessionPollIntervalMs, shouldOpenSessionStream } from '@shared/lib/session-sync-policy';
+import { isStreamStable, isTerminalStreamError, streamBackoffDelay } from '@shared/lib/stream-reconnect-policy';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { groupTurns, recentTurnMessages, runningTurnIndex, shouldShowTimeDivider, turnReplyMarkdown, turnSpeechTargets } from '@shared/lib/turn-grouping';
 import { mergeTurnInfoList, turnReasonAllowsAutoPlay } from '@shared/lib/turn-info';
@@ -285,6 +286,9 @@ function ChatScreenContent() {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [assistantStream, setAssistantStream] = useState<AssistantStreamState>(initialAssistantStreamState);
   const inflight = useRef(false);
+  // Set when a refresh arrives while a sync is already running; the running
+  // sync drains it in its finally block so the refresh is never dropped.
+  const syncRequestedRef = useRef(false);
   const cursorInitialized = useRef(false);
   const latestSeqRef = useRef(0);
   const transcriptRef = useRef<MobileTranscript | null>(null);
@@ -557,7 +561,10 @@ function ChatScreenContent() {
         setLoading(false);
         return;
       }
-      if (inflight.current) return;
+      if (inflight.current) {
+        syncRequestedRef.current = true;
+        return;
+      }
       inflight.current = true;
       if (mode === 'initial') setLoading(true);
       if (mode === 'refresh') {
@@ -648,6 +655,10 @@ function ChatScreenContent() {
         inflight.current = false;
         setLoading(false);
         setRefreshing(false);
+        if (syncRequestedRef.current) {
+          syncRequestedRef.current = false;
+          void loadLatest('silent');
+        }
       }
     },
     [authorized, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
@@ -699,11 +710,13 @@ function ChatScreenContent() {
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
     let retryScheduled = false;
+    let terminal = false;
+    let connectedAt = 0;
 
     function scheduleReconnect(): void {
-      if (disposed || retryScheduled) return;
+      if (disposed || retryScheduled || terminal) return;
       retryScheduled = true;
-      const delay = Math.min(1_000 * 2 ** Math.min(attempts, 3), 8_000);
+      const delay = streamBackoffDelay(attempts);
       attempts += 1;
       retryTimer = setTimeout(() => {
         retryScheduled = false;
@@ -712,10 +725,10 @@ function ChatScreenContent() {
     }
 
     async function connect(): Promise<void> {
-      if (disposed) return;
+      if (disposed || terminal) return;
       try {
         const current = await connection();
-        if (disposed) return;
+        if (disposed || terminal) return;
         socket = openSessionStream(
           {
             serverUrl: current.serverUrl,
@@ -726,10 +739,12 @@ function ChatScreenContent() {
           },
           {
             onOpen: () => {
-              if (disposed) return;
-              attempts = 0;
-              retryScheduled = false;
+              if (disposed || terminal) return;
+              // The handshake alone does not prove the subscription is healthy.
+              // Only a connection that stays up for a while resets the backoff.
+              connectedAt = Date.now();
               setStreamConnected(true);
+              void loadLatest('silent');
             },
             onClose: () => {
               if (disposed) return;
@@ -752,15 +767,32 @@ function ChatScreenContent() {
             onModelRefresh: () => {
               void refreshModel(true);
             },
-            onError: () => undefined,
+            onError: (error) => {
+              if (disposed) return;
+              if (!error.retryable || isTerminalStreamError(error.code)) {
+                // A superseded or revoked subscription must not be fought over.
+                terminal = true;
+                setStreamConnected(false);
+                if (retryTimer !== undefined) clearTimeout(retryTimer);
+                socket?.close();
+              }
+            },
           },
         );
       } catch {
-        if (disposed) return;
+        if (disposed || terminal) return;
         setStreamConnected(false);
         scheduleReconnect();
       }
     }
+
+    // Reset the backoff only once a connection has stayed open long enough.
+    const stabilityTimer = setInterval(() => {
+      if (!disposed && !terminal && connectedAt > 0 && isStreamStable(connectedAt, Date.now())) {
+        attempts = 0;
+        connectedAt = 0;
+      }
+    }, 5_000);
 
     setAssistantStream((current) => current.clearAfter === 0
       ? { ...current, clearAfter: latestSeqRef.current }
@@ -769,6 +801,7 @@ function ChatScreenContent() {
     return () => {
       disposed = true;
       setStreamConnected(false);
+      clearInterval(stabilityTimer);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       socket?.close();
     };
@@ -784,6 +817,9 @@ function ChatScreenContent() {
   ]);
 
   const partialInflightRef = useRef<Set<string>>(new Set());
+  // Long partial replies are hydrated a few at a time so a transcript with many
+  // truncated messages does not fan out into dozens of parallel range reads.
+  const PARTIAL_HYDRATE_CONCURRENCY = 2;
   const scopeRef = useRef(playbackScope);
   useEffect(() => {
     scopeRef.current = playbackScope;
@@ -831,6 +867,7 @@ function ChatScreenContent() {
     const scopeAtStart = playbackScope;
     const inflightKey = `${scopeAtStart}:${target.seq}`;
     if (partialInflightRef.current.has(inflightKey)) return;
+    if (partialInflightRef.current.size >= PARTIAL_HYDRATE_CONCURRENCY) return;
     partialInflightRef.current.add(inflightKey);
     void (async () => {
       try {

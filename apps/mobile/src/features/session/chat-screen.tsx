@@ -63,6 +63,7 @@ import { parseMobileSessionSyncCursor, readSessionSyncLatest } from '@shared/lib
 import { appendAssistantDelta, beginAssistantStream, endAssistantStream, initialAssistantStreamState, shouldClearAssistantStream, type AssistantStreamState } from '@shared/lib/assistant-stream-state';
 import { initialSessionSyncState, recordSessionSyncFailure, recordSessionSyncSuccess } from '@shared/lib/session-sync-state';
 import { sessionPollIntervalMs, shouldOpenSessionStream } from '@shared/lib/session-sync-policy';
+import { isStreamStable, isTerminalStreamError, streamBackoffDelay } from '@shared/lib/stream-reconnect-policy';
 import { interactionBelongsToSession } from '@shared/lib/interaction-feedback';
 import { groupTurns, recentTurnMessages, runningTurnIndex, shouldShowTimeDivider, turnReplyMarkdown, turnSpeechTargets } from '@shared/lib/turn-grouping';
 import { mergeTurnInfoList, turnReasonAllowsAutoPlay } from '@shared/lib/turn-info';
@@ -268,10 +269,17 @@ function ChatScreenContent() {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [assistantStream, setAssistantStream] = useState<AssistantStreamState>(initialAssistantStreamState);
   const inflight = useRef(false);
+  // Set when a refresh arrives while a sync is already running; the running
+  // sync drains it in its finally block so the refresh is never dropped.
+  const syncRequestedRef = useRef(false);
   const cursorInitialized = useRef(false);
   const latestSeqRef = useRef(0);
   const cacheScope = session ? mobileAccountScope(session) : null;
   const transcriptRef = useRef<MobileTranscript | null>(null);
+  // Cached messages older than the rendered latest window. They are paged in
+  // on demand so a cold start never renders all 500 retained messages at once.
+  const cachedOlderRef = useRef<MobileMessage[]>([]);
+  const HISTORY_PAGE_SIZE = 30;
   const syncCursorRef = useRef<string | null>(null);
   const syncUnsupportedRef = useRef(false);
   const [cacheReadScope, setCacheReadScope] = useState<string | null>(null);
@@ -294,9 +302,12 @@ function ChatScreenContent() {
       const latestIds = new Set(cached.transcript.messages.map((message) => message.seq));
       transcriptRef.current = cached.transcript;
       setTranscript(cached.transcript);
-      setOlder(cached.allMessages.filter((message) => !latestIds.has(message.seq)));
+      const olderCached = cached.allMessages.filter((message) => !latestIds.has(message.seq));
+      // Render only the newest window; keep the rest for on-demand paging.
+      cachedOlderRef.current = olderCached;
+      setOlder([]);
       setOlderCursor(cached.transcript.nextCursor);
-      setOlderHasMore(cached.transcript.hasMore);
+      setOlderHasMore(olderCached.length > 0 || cached.transcript.hasMore);
       latestSeqRef.current = cached.allMessages.reduce((highest, message) => Math.max(highest, message.seq), 0);
       cursorInitialized.current = true;
       setLoading(false);
@@ -566,7 +577,10 @@ function ChatScreenContent() {
         setLoading(false);
         return;
       }
-      if (inflight.current) return;
+      if (inflight.current) {
+        syncRequestedRef.current = true;
+        return;
+      }
       inflight.current = true;
       const syncGeneration = nextMobileCacheWriteGeneration();
       if (mode === 'initial') setLoading(true);
@@ -678,6 +692,10 @@ function ChatScreenContent() {
         inflight.current = false;
         setLoading(false);
         setRefreshing(false);
+        if (syncRequestedRef.current) {
+          syncRequestedRef.current = false;
+          void loadLatest('silent');
+        }
       }
     },
     [authorized, cacheGeneration, cacheScope, deviceId, sessionId, workspaceId, refreshPreset, refreshQueue],
@@ -727,11 +745,13 @@ function ChatScreenContent() {
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
     let retryScheduled = false;
+    let terminal = false;
+    let connectedAt = 0;
 
     function scheduleReconnect(): void {
-      if (disposed || retryScheduled) return;
+      if (disposed || retryScheduled || terminal) return;
       retryScheduled = true;
-      const delay = Math.min(1_000 * 2 ** Math.min(attempts, 3), 8_000);
+      const delay = streamBackoffDelay(attempts);
       attempts += 1;
       retryTimer = setTimeout(() => {
         retryScheduled = false;
@@ -740,10 +760,10 @@ function ChatScreenContent() {
     }
 
     async function connect(): Promise<void> {
-      if (disposed) return;
+      if (disposed || terminal) return;
       try {
         const current = await connection();
-        if (disposed) return;
+        if (disposed || terminal) return;
         socket = openSessionStream(
           {
             serverUrl: current.serverUrl,
@@ -754,10 +774,12 @@ function ChatScreenContent() {
           },
           {
             onOpen: () => {
-              if (disposed) return;
-              attempts = 0;
-              retryScheduled = false;
+              if (disposed || terminal) return;
+              // The handshake alone does not prove the subscription is healthy.
+              // Only a connection that stays up for a while resets the backoff.
+              connectedAt = Date.now();
               setStreamConnected(true);
+              void loadLatest('silent');
             },
             onClose: () => {
               if (disposed) return;
@@ -780,15 +802,32 @@ function ChatScreenContent() {
             onModelRefresh: () => {
               void refreshModel(true);
             },
-            onError: () => undefined,
+            onError: (error) => {
+              if (disposed) return;
+              if (!error.retryable || isTerminalStreamError(error.code)) {
+                // A superseded or revoked subscription must not be fought over.
+                terminal = true;
+                setStreamConnected(false);
+                if (retryTimer !== undefined) clearTimeout(retryTimer);
+                socket?.close();
+              }
+            },
           },
         );
       } catch {
-        if (disposed) return;
+        if (disposed || terminal) return;
         setStreamConnected(false);
         scheduleReconnect();
       }
     }
+
+    // Reset the backoff only once a connection has stayed open long enough.
+    const stabilityTimer = setInterval(() => {
+      if (!disposed && !terminal && connectedAt > 0 && isStreamStable(connectedAt, Date.now())) {
+        attempts = 0;
+        connectedAt = 0;
+      }
+    }, 5_000);
 
     setAssistantStream((current) => current.clearAfter === 0
       ? { ...current, clearAfter: latestSeqRef.current }
@@ -797,6 +836,7 @@ function ChatScreenContent() {
     return () => {
       disposed = true;
       setStreamConnected(false);
+      clearInterval(stabilityTimer);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       socket?.close();
     };
@@ -812,6 +852,9 @@ function ChatScreenContent() {
   ]);
 
   const partialInflightRef = useRef<Set<string>>(new Set());
+  // Long partial replies are hydrated a few at a time so a transcript with many
+  // truncated messages does not fan out into dozens of parallel range reads.
+  const PARTIAL_HYDRATE_CONCURRENCY = 2;
   const scopeRef = useRef(playbackScope);
   useEffect(() => {
     scopeRef.current = playbackScope;
@@ -859,6 +902,7 @@ function ChatScreenContent() {
     const scopeAtStart = playbackScope;
     const inflightKey = `${scopeAtStart}:${target.seq}`;
     if (partialInflightRef.current.has(inflightKey)) return;
+    if (partialInflightRef.current.size >= PARTIAL_HYDRATE_CONCURRENCY) return;
     partialInflightRef.current.add(inflightKey);
     void (async () => {
       try {
@@ -1005,10 +1049,24 @@ function ChatScreenContent() {
   }, [deviceId, lastCompletedTurn, playbackScope, sessionId, speak, streamText, transcript?.active, voiceHydrated, voiceMode, voiceSettings.autoPlay, voiceSettings.ttsProvider, workspaceId]);
 
   const loadOlder = useCallback(async () => {
-    if (!olderCursor || loadingOlder) return;
+    if (loadingOlder || (!olderCursor && cachedOlderRef.current.length === 0)) return;
     const syncGeneration = nextMobileCacheWriteGeneration();
     setLoadingOlder(true);
     try {
+      // Serve the next page from the local cache first; only fall back to the
+      // network once the retained older messages have been paged through.
+      const cachedPage = cachedOlderRef.current.slice(-HISTORY_PAGE_SIZE);
+      if (cachedPage.length > 0) {
+        const cachedPageIds = new Set(cachedPage.map((message) => message.seq));
+        cachedOlderRef.current = cachedOlderRef.current.filter((message) => !cachedPageIds.has(message.seq));
+        setOlder((current) => {
+          const map = new Map<number, MobileMessage>();
+          for (const message of [...cachedPage, ...current]) map.set(message.seq, message);
+          return [...map.values()].sort((left, right) => left.seq - right.seq);
+        });
+        setOlderHasMore(cachedOlderRef.current.length > 0 || olderHasMore);
+        return;
+      }
       const page = await authorized((serverUrl, token) =>
         getMobileTranscript(serverUrl, token, sessionId, {
           deviceId,
@@ -1043,7 +1101,7 @@ function ChatScreenContent() {
     } finally {
       setLoadingOlder(false);
     }
-  }, [authorized, cacheGeneration, cacheScope, deviceId, loadingOlder, olderCursor, sessionId, workspaceId]);
+  }, [authorized, cacheGeneration, cacheScope, deviceId, loadingOlder, olderCursor, olderHasMore, sessionId, workspaceId]);
 
   /** Reads one picked local file into memory for upload. */
   const readAttachmentBytes = useCallback(async (uri: string): Promise<Uint8Array> => {
