@@ -1,7 +1,46 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { pcm16LeToFloat32, PcmStreamChunker, PCM_STREAM_BUFFER_BYTES, wrapPcmInWav } from '@shared/lib/pcm-stream';
+import {
+  pcm16LeToFloat32,
+  PCM_SAMPLE_ALIGN_MAX_BYTES,
+  PcmSampleAligner,
+  PcmStreamChunker,
+  PCM_STREAM_BUFFER_BYTES,
+  wrapPcmInWav,
+} from '@shared/lib/pcm-stream';
+
+test('PCM sample aligner emits complete samples immediately without coalescing to a playback block', () => {
+  const aligner = new PcmSampleAligner();
+  const first = aligner.push(new Uint8Array([10, 20, 30]));
+  assert.deepEqual(first.map((chunk) => [...chunk]), [[10, 20]]);
+
+  const second = aligner.push(new Uint8Array([40, 50, 60]));
+  assert.deepEqual(second.map((chunk) => [...chunk]), [[30, 40, 50, 60]]);
+
+  const thirdInput = new Uint8Array(100_001).map((_, index) => index % 251);
+  const third = aligner.push(thirdInput);
+  assert.deepEqual(third.map((chunk) => chunk.byteLength), [PCM_SAMPLE_ALIGN_MAX_BYTES, 100_000 - PCM_SAMPLE_ALIGN_MAX_BYTES]);
+  for (const chunk of third) assert.equal(chunk.byteLength % 2, 0);
+
+  const fourth = aligner.push(new Uint8Array([99]));
+  assert.deepEqual(fourth.map((chunk) => [...chunk]), [[thirdInput[thirdInput.length - 1], 99]]);
+  aligner.flush();
+
+  const expected = Buffer.concat([
+    Buffer.from([10, 20, 30, 40, 50, 60]),
+    Buffer.from(thirdInput),
+    Buffer.from([99]),
+  ]);
+  const emitted = Buffer.concat([...first, ...second, ...third, ...fourth].map((chunk) => Buffer.from(chunk)));
+  assert.ok(emitted.equals(expected));
+});
+
+test('PCM sample aligner rejects a terminal half sample', () => {
+  const aligner = new PcmSampleAligner();
+  aligner.push(new Uint8Array([1]));
+  assert.throws(() => aligner.flush(), /半个采样/);
+});
 
 test('PCM chunker preserves sample alignment and emits bounded buffers', () => {
   const chunker = new PcmStreamChunker();

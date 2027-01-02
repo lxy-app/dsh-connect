@@ -169,8 +169,13 @@ export class HarmonyPcmOutputModule extends ExpoModule {
 
   private fill(buffer: ArrayBuffer, renderer: audio.AudioRenderer, epoch: number): audio.AudioDataCallbackResult {
     if (epoch !== this.epoch || this.renderer !== renderer) return audio.AudioDataCallbackResult.INVALID;
-    if (this.finishing && this.queuedBytes === 0) {
-      if (!this.paused) this.beginDrain(renderer, epoch);
+    if (this.queuedBytes === 0) {
+      // INVALID buffers are not played; never enqueue silence frames while waiting or draining.
+      if (this.finishing && !this.paused) this.beginDrain(renderer, epoch);
+      return audio.AudioDataCallbackResult.INVALID;
+    }
+    if (!this.finishing && this.queuedBytes < buffer.byteLength) {
+      // Keep partial frames in our queue until they fill a whole callback buffer; Audio Kit flags partial VALID buffers as glitches.
       return audio.AudioDataCallbackResult.INVALID;
     }
     const output = new Uint8Array(buffer);
@@ -185,7 +190,8 @@ export class HarmonyPcmOutputModule extends ExpoModule {
       this.queuedBytes -= count;
       if (chunk.position === chunk.data.byteLength) this.queue.shift();
     }
-    if (offset < output.byteLength) output.fill(0, offset); // Network starvation: silence, never replay stale samples.
+    // Only the final frame after finish() can be short; Audio Kit requires zero-padding that last frame.
+    if (offset < output.byteLength) output.fill(0, offset);
     this.wakeWriters();
     if (this.finishing && this.queuedBytes === 0 && !this.paused) this.beginDrain(renderer, epoch);
     return audio.AudioDataCallbackResult.VALID;

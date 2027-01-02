@@ -1,5 +1,5 @@
 import { HarmonyPcmOutputNative } from '../../modules/harmony-pcm-output';
-import { PcmStreamChunker } from '@shared/lib/pcm-stream';
+import { PcmSampleAligner } from '@shared/lib/pcm-stream';
 import { publishVolcPcm, readCachedVolcPcm } from '@/lib/volc-tts-cache';
 import {
   openVolcTtsStream,
@@ -24,7 +24,7 @@ type Subscription = { remove(): void };
 export class HarmonyStreamPlayer {
   private session: VolcTtsStreamSession | null = null;
   private readonly listeners: Subscription[] = [];
-  private readonly chunker = new PcmStreamChunker(24_000 * 2);
+  private readonly aligner = new PcmSampleAligner();
   private writeTail: Promise<void> = Promise.resolve();
   private readonly audioChunks: Uint8Array[] = [];
   private audioBytes = 0;
@@ -169,8 +169,8 @@ export class HarmonyStreamPlayer {
     // The decoder's buffer may be reused; both cache publication and native writes own a copy.
     const copy = pcm.slice();
     if (!this.fromCache) this.audioChunks.push(copy);
-    // Network frames may end halfway through one 16-bit sample; align them before native writes.
-    for (const aligned of this.chunker.push(copy)) {
+    // Network frames may end halfway through one 16-bit sample; align and feed native immediately so its buffer can build up.
+    for (const aligned of this.aligner.push(copy)) {
       this.enqueueAligned(aligned);
     }
   }
@@ -196,8 +196,7 @@ export class HarmonyStreamPlayer {
     if (this.stopped || this.failed || this.inputFinished) return;
     this.inputFinished = true;
     try {
-      const tail = this.chunker.flush();
-      if (tail) this.enqueueAligned(tail);
+      this.aligner.flush();
       await this.writeTail;
       if (this.stopped || this.failed) return;
       if (this.audioBytes === 0) throw new Error('火山 TTS 未返回音频内容。');
