@@ -75,8 +75,20 @@ export function WorkspaceDisclosureButton({ Icon, colors, name, count, selected,
   );
 }
 
+export function SessionMenuButton({ onPress, surface, color }: { onPress: () => void; surface: string; color: string }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel="打开会话侧边栏" onPress={onPress}
+      hitSlop={2} style={({ pressed }) => [styles.menu, { backgroundColor: surface }, pressed && styles.pressed]}>
+      <View style={styles.menuLines}>
+        <View style={[styles.stroke, { width: 18, backgroundColor: color }]} />
+        <View style={[styles.stroke, { width: 12, backgroundColor: color }]} />
+      </View>
+    </Pressable>
+  );
+}
+
 export function SessionHeader({
-  Icon, colors, title, deviceName, workspaceName, online, refreshing, status, onOpenDrawer, onCreate, onRefresh, children,
+  Icon, colors, title, deviceName, workspaceName, online, refreshing, onOpenDrawer, onCreate, onRefresh, children,
 }: {
   Icon: HeaderIcon;
   colors: Colors;
@@ -85,7 +97,6 @@ export function SessionHeader({
   online?: boolean;
   workspaceName: string;
   refreshing: boolean;
-  status: ReactNode;
   onOpenDrawer?: () => void;
   onCreate: () => void;
   onRefresh: () => void;
@@ -94,13 +105,7 @@ export function SessionHeader({
   return (
     <View style={styles.header}>
       {onOpenDrawer && (
-        <Pressable accessibilityRole="button" accessibilityLabel="打开会话侧边栏" onPress={onOpenDrawer}
-          hitSlop={2} style={({ pressed }) => [styles.menu, { backgroundColor: colors.surface }, pressed && styles.pressed]}>
-          <View style={styles.menuLines}>
-            <View style={[styles.stroke, { width: 18, backgroundColor: colors.text }]} />
-            <View style={[styles.stroke, { width: 12, backgroundColor: colors.text }]} />
-          </View>
-        </Pressable>
+        <SessionMenuButton onPress={onOpenDrawer} surface={colors.surface} color={colors.text} />
       )}
       <Pressable
         style={styles.heading}
@@ -114,7 +119,7 @@ export function SessionHeader({
         <View style={styles.meta}>
           <DesktopIndicator Icon={Icon} size={14} color={colors.textSecondary} online={online}
             colors={colors} background={colors.background} />
-          <Text numberOfLines={1} style={[styles.name, !!workspaceName && styles.deviceName, { color: colors.textSecondary }]}>
+          <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.name, !!workspaceName && styles.deviceName, { color: colors.textSecondary }]}>
             {deviceName}
           </Text>
           {!!workspaceName && (
@@ -126,7 +131,6 @@ export function SessionHeader({
           {!!onOpenDrawer && <View style={[styles.chevron, { borderColor: colors.textSecondary }]} />}
         </View>
       </Pressable>
-      {status}
       <View style={styles.actions}>
         <View style={[styles.pill, { backgroundColor: colors.surface }]} />
         <Pressable accessibilityRole="button" accessibilityLabel="新建会话" onPress={onCreate}

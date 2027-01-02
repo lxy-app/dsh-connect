@@ -1,24 +1,62 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { mergeMobileSessionPage, mobileSessionKey, nextAutoRequireAllKey, shouldAttemptInitialSessionRestore } from '@shared/lib/session-restore';
+import { mergeMobileSessionPage, mobileSessionKey, nextAutoRequireAllKey, restoreSessionSelection, saveSessionSelection, sessionRouteParams } from '@shared/lib/session-restore';
 import type { MobileSession } from '@shared/types/mobile';
 
-const restoreInput = {
-  tab: 'sessions',
-  hasExplicitTab: false,
-  manualSessionBrowsing: false,
-  hasWorkspaceFilter: false,
-  alreadyRestored: false,
+const account = {
+  serverUrl: 'https://example.com', mobileDeviceId: 'mobile-a',
+  user: { id: 'alice', displayName: 'Alice', email: 'alice@example.com', role: 'member' },
 };
 
-test('initial session restore runs only for an unhandled implicit cold start', () => {
-  assert.equal(shouldAttemptInitialSessionRestore(restoreInput), true);
-  assert.equal(shouldAttemptInitialSessionRestore({ ...restoreInput, alreadyRestored: true }), false);
-  assert.equal(shouldAttemptInitialSessionRestore({ ...restoreInput, hasExplicitTab: true }), false);
-  assert.equal(shouldAttemptInitialSessionRestore({ ...restoreInput, manualSessionBrowsing: true }), false);
-  assert.equal(shouldAttemptInitialSessionRestore({ ...restoreInput, hasWorkspaceFilter: true }), false);
-  assert.equal(shouldAttemptInitialSessionRestore({ ...restoreInput, tab: 'devices' }), false);
+function store() {
+  let raw: string | null = null;
+  return {
+    read: async () => raw,
+    write: async (_key: string, value: string) => { raw = value; },
+  };
+}
+
+test('no selection, explicitly cleared selection and corrupt preferences skip all session lists', async () => {
+  const storage = store();
+  let requests = 0;
+  const list = async () => { requests++; return { sessions: [session('first')], warnings: [] }; };
+  assert.equal(await restoreSessionSelection(storage, account, list), null);
+  void saveSessionSelection(storage, account, session('previous'));
+  await saveSessionSelection(storage, account, null);
+  assert.equal(await restoreSessionSelection(storage, account, list), null);
+  await storage.write('', 'invalid');
+  assert.equal(await restoreSessionSelection(storage, account, list), null);
+  assert.equal(requests, 0);
+});
+
+test('restore only the selected account, mobile, desktop, workspace and readable session', async () => {
+  const storage = store();
+  const original = session('chosen', 'Private title');
+  await saveSessionSelection(storage, account, original);
+  assert.doesNotMatch(await storage.read() ?? '', /Private title|scopes/);
+  const updated = session('chosen', 'Renamed');
+  const unrelated = [
+    session('first'), { ...updated, deviceId: 'another' }, { ...updated, workspaceId: 'other' },
+    { ...updated, scopes: [] },
+  ];
+  let requests = 0;
+  const list = async (target: { deviceId: string; workspaceId: string }) => {
+    requests++;
+    assert.deepEqual(target, { deviceId: 'dev-1', workspaceId: 'ws-1' });
+    return { sessions: [...unrelated, updated], warnings: [] };
+  };
+  for (const other of [
+    { ...account, serverUrl: 'https://elsewhere.test' },
+    { ...account, user: { ...account.user, id: 'bob' } },
+    { ...account, mobileDeviceId: 'mobile-b' },
+  ]) assert.equal(await restoreSessionSelection(storage, other, list), null);
+  assert.equal(requests, 0);
+  assert.deepEqual(await restoreSessionSelection(storage, account, list), updated);
+  assert.equal(requests, 1);
+  assert.equal(await restoreSessionSelection(storage, account, async () => ({ sessions: unrelated, warnings: [] })), null);
+  assert.equal(await restoreSessionSelection(storage, account, async () => { throw new Error('offline'); }), null);
+  assert.equal(sessionRouteParams(updated).awaitingReply, '');
 });
 
 function session(id: string, title = id): MobileSession {

@@ -4,6 +4,7 @@ import { Image } from 'expo-image';
 // is their visible box height; each trimmed aspect ratio preserves the same
 // optical height for copy, ratings and the wider linear speaker.
 const CHAT_ICONS = {
+  sessions: { source: require('../../assets/tab-icons/sessions.png'), aspect: 1 },
   desktop: { source: require('../../assets/tab-icons/devices.png'), aspect: 1 },
   folder: { source: require('../../assets/chat-icons/workspace-folder.png'), aspect: 1 },
   folderFilled: { source: require('../../assets/chat-icons/workspace-folder-filled.png'), aspect: 1 },

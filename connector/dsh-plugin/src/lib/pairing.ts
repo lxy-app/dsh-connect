@@ -80,8 +80,7 @@ export class PairingController extends EventEmitter {
     transport.on('disconnected', () => {
       this.#attempt += 1;
       if (this.#state !== 'connected' && this.#state !== 'offline') {
-        this.#challenge = null;
-        void this.#store.set('pendingPairing', null).catch(() => {});
+        this.#invalidateChallenge();
       }
       this.#setState(this.#state === 'connected' ? 'offline' : 'disconnected');
       this.#pending?.deferred.reject(protocolError(
@@ -124,6 +123,7 @@ export class PairingController extends EventEmitter {
       });
     } catch (error) {
       if (this.#pending === pending) this.#pending = null;
+      this.#invalidateChallenge();
       this.#setState('pairing_failed');
       throw error;
     }
@@ -154,6 +154,7 @@ export class PairingController extends EventEmitter {
       });
     } catch (error) {
       if (this.#pending === pending) this.#pending = null;
+      this.#invalidateChallenge();
       this.#setState('pairing_failed');
       throw error;
     }
@@ -223,6 +224,7 @@ export class PairingController extends EventEmitter {
     } catch (error) {
       this.#pending?.deferred.reject(error);
       this.#pending = null;
+      this.#invalidateChallenge();
       this.#setState('pairing_failed');
       this.emit('pairingError', error);
     }
@@ -238,8 +240,7 @@ export class PairingController extends EventEmitter {
         // explicit pairing instead of persisting a credential after timeout.
         this.#attempt += 1;
         this.#pending = null;
-        this.#challenge = null;
-        void this.#store.set('pendingPairing', null).catch(() => {});
+        this.#invalidateChallenge();
         this.#setState('pairing_failed');
         const error = protocolError(
           'pairing_response_timeout',
@@ -266,6 +267,11 @@ export class PairingController extends EventEmitter {
       ...(this.#challenge.ownerAccount === undefined ? {} : { ownerAccount: this.#challenge.ownerAccount }),
       expiresAt: this.#challenge.expiresAt,
     };
+  }
+
+  #invalidateChallenge(): void {
+    this.#challenge = null;
+    void this.#store.set('pendingPairing', null).catch(() => {});
   }
 
   #setState(state: PairingState): void {

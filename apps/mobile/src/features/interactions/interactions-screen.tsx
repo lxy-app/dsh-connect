@@ -73,7 +73,7 @@ export function InteractionsScreen({ embedded = false }: { embedded?: boolean })
   );
 
   const openSession = (interaction: MobileInteraction) => {
-    router.push({
+    router.replace({
       pathname: '/session/[sessionId]',
       params: {
         sessionId: interaction.sessionId,

@@ -2080,9 +2080,16 @@ export function App() {
               type="button"
               className="icon-button"
               onClick={() => setSidebarMode((current) => current === 'expanded' ? 'rail' : 'expanded')}
-              aria-label={sidebarMode === 'expanded' ? '收起实例栏' : '展开实例栏'}
-              title={`${sidebarMode === 'expanded' ? '收起' : '展开'}实例栏 (⇧⌘\\)`}
-            >◧</button>
+              aria-expanded={!rail}
+              aria-label={rail ? '展开实例栏' : '收起实例栏'}
+              title={`${rail ? '展开' : '收起'}实例栏 (⇧⌘\\)`}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="1" y="2" width="14" height="12" rx="2.25" />
+                <path d="M5.5 2v12" />
+                <path d={rail ? 'M9.25 6l2 2-2 2' : 'M11.25 6l-2 2 2 2'} />
+              </svg>
+            </button>
             <div className="topbar-identity">
               {headerIdentity !== undefined && <span className="instance-dot" style={{ backgroundColor: resolveProfileColor(headerIdentity.profile.color) }} />}
               <div>

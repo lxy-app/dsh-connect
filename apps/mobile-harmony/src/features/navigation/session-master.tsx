@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 
 import { SessionDrawer } from '@/features/navigation/session-drawer';
-import { useMobileSession } from '@/providers/mobile-session-provider';
+import { sessionRouteParams } from '@shared/lib/session-restore';
 import type { MobileSession } from '@shared/types/mobile';
 
 /** Persistent Pad browser; replacing params keeps the detail on the same route. */
@@ -9,28 +9,20 @@ export function SessionMaster({
   currentSessionId,
   currentDeviceId,
   currentWorkspaceId,
+  onCreate,
+  disabled,
 }: {
   currentSessionId?: string;
   currentDeviceId?: string;
   currentWorkspaceId?: string;
+  onCreate?: (deviceId: string, workspaceId: string) => void;
+  disabled?: boolean;
 }) {
   const router = useRouter();
-  const { rememberSession } = useMobileSession();
-
   const openSession = (session: MobileSession) => {
-    if (currentSessionId === session.sessionId) return;
-    rememberSession(session);
-    const params = {
-      sessionId: session.sessionId,
-      deviceId: session.deviceId,
-      workspaceId: session.workspaceId,
-      title: session.title,
-      deviceName: session.deviceName,
-      workspaceName: session.workspaceName,
-      scopes: JSON.stringify(session.scopes),
-      // SET_PARAMS merges params; clear any waiting marker left by a newly created session.
-      awaitingReply: '',
-    };
+    if (disabled || (currentSessionId === session.sessionId && currentDeviceId === session.deviceId
+      && currentWorkspaceId === session.workspaceId)) return;
+    const params = sessionRouteParams(session);
     if (currentSessionId) {
       // Update the current dynamic route in place, preserving its key and master state.
       router.setParams(params);
@@ -47,7 +39,11 @@ export function SessionMaster({
       currentDeviceId={currentDeviceId}
       currentWorkspaceId={currentWorkspaceId}
       onClose={() => undefined}
-      onCreateSession={(deviceId, workspaceId) => router.push({ pathname: '/new-session', params: { deviceId, workspaceId } })}
+      onCreateSession={(deviceId, workspaceId) => {
+        if (disabled) return;
+        if (onCreate) onCreate(deviceId, workspaceId);
+        else router.replace({ pathname: '/new-session', params: { deviceId, workspaceId } });
+      }}
       onOpenSession={openSession}
     />
   );

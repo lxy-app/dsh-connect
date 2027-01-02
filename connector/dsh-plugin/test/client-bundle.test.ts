@@ -219,6 +219,16 @@ test('Desktop panel can still change its own grants after pairing', async () => 
   assert.match(source, /pair\.updateGrants/);
 });
 
+test('Desktop action failures refresh status so a stale challenge cannot be resubmitted', async () => {
+  const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
+  const run = source.split('const run = async')[1]?.split('const confirmServerChange')[0];
+  assert.ok(run, 'desktop action runner must exist');
+  const failure = run.split('} catch (reason) {')[1]?.split('// The action is committed')[0];
+  assert.ok(failure, 'desktop action failure path must exist');
+  assert.match(failure, /setError\(describeError\(reason\)\)/);
+  assert.match(failure, /await refresh\(\)/);
+});
+
 test('First pairing uses plain-language control levels without weakening explicit desktop grants', async () => {
   const source = await readFile(new URL('../../src/client.ts', import.meta.url), 'utf8');
   assert.match(source, /const \[selected, setSelected\] = useState<string\[\]>\(\[\]\)/);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  initialDraftTarget,
   matchesMobileSessionFilter,
   mergeMobileHomeDevices,
   resolveMobileNewSessionAction,
@@ -127,4 +128,16 @@ test('new session action never falls back to another device for an explicit filt
   assert.equal(result.enabled, false);
   assert.equal(result.target, null);
   assert.match(result.disabledReason ?? '', /当前筛选/);
+});
+
+test('first draft prefers an online workspace and never redirects an explicit device to another desktop', () => {
+  const offline = { ...shared, deviceId: 'offline', online: false };
+  const readOnly = { ...shared, deviceId: 'readonly', grant: { ...shared.grant!,
+    workspaces: [{ id: 'readonly', name: 'readonly', scopes: ['read'] }] } };
+  const devices = [offline, readOnly, shared];
+  assert.deepEqual(initialDraftTarget(devices), { deviceId: 'dev-shared', workspaceId: 'ws-shared' });
+  assert.deepEqual(initialDraftTarget(devices, 'offline'), { deviceId: 'offline', workspaceId: 'ws-shared' });
+  assert.equal(initialDraftTarget(devices, 'readonly'), null);
+  assert.equal(initialDraftTarget(devices, 'revoked'), null);
+  assert.equal(initialDraftTarget([]), null);
 });

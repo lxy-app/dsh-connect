@@ -81,7 +81,7 @@ export function SessionDrawer({
       if (result.overview.status === 'fulfilled') {
         const identity = identityRef.current;
         const currentSessions = result.sessions.status === 'fulfilled' ? result.sessions.value.sessions : [];
-        const current = currentSessions.find((item) => item.sessionId === identity.currentSessionId);
+        const current = currentSessions.find((item) => item.deviceId === identity.currentDeviceId && item.workspaceId === identity.currentWorkspaceId && item.sessionId === identity.currentSessionId);
         const nextDevice = current?.deviceId ?? identity.currentDeviceId ?? available[0]?.deviceId ?? '';
         const nextDesktop = available.find((desktop) => desktop.deviceId === nextDevice) ?? available[0];
         const nextWorkspace = current?.workspaceId
@@ -116,7 +116,7 @@ export function SessionDrawer({
 
   useEffect(() => {
     if (currentSessionId) {
-      const current = sessions.find((session) => session.sessionId === currentSessionId);
+      const current = sessions.find((session) => session.deviceId === currentDeviceId && session.workspaceId === currentWorkspaceId && session.sessionId === currentSessionId);
       if (!current) return;
       setDeviceId(current.deviceId);
       setWorkspaceId(current.workspaceId);
@@ -316,7 +316,7 @@ export function SessionDrawer({
                           key={session.sessionId}
                           accessibilityRole="button"
                           onPress={() => onOpenSession(session)}
-                          style={[styles.sessionButton, session.sessionId === currentSessionId && { backgroundColor: theme.accentSoft }]}
+                          style={[styles.sessionButton, session.deviceId === currentDeviceId && session.workspaceId === currentWorkspaceId && session.sessionId === currentSessionId && { backgroundColor: theme.accentSoft }]}
                         >
                           <View style={[styles.sessionDot, { backgroundColor: session.status === 'running' ? theme.accent : theme.success }]} />
                           <View style={styles.sessionText}>

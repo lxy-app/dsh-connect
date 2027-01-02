@@ -3,6 +3,9 @@ import * as Device from 'expo-device';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
+import { saveSessionSelection } from '@shared/lib/session-restore';
+import { workspaceOrderStorage } from '@/lib/workspace-order-storage';
+
 import { clearAttachmentDocumentCache } from '@/lib/attachment-document';
 import { clearOriginalFileCache } from '@/lib/attachment-original';
 import { mobileCache } from '@/lib/mobile-cache';
@@ -56,7 +59,7 @@ type MobileSessionContextValue = MobileSessionState & {
   /** Returns a fresh token for a WebSocket handshake. */
   connection: () => Promise<AuthorizedConnection>;
   lastSession: MobileSession | null;
-  rememberSession: (session: MobileSession) => void;
+  rememberSession: (session: MobileSession | null) => void;
 };
 
 const MobileSessionContext = createContext<MobileSessionContextValue | null>(null);
@@ -244,6 +247,7 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
       const stored = storedFromLogin(normalizedServerUrl, response, device.name);
       operationGeneration.current += 1;
       const generation = advanceCacheGeneration();
+      setLastSession(null);
       sessionRef.current = stored;
       const notice = await persist(stored);
 
@@ -265,6 +269,8 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
     const cacheCleared = current ? await bestEffortClearLocalData(current, generation) : true;
     await deleteStoredMobileSession();
     operationGeneration.current += 1;
+    if (current) void saveSessionSelection(workspaceOrderStorage, current, null);
+    setLastSession(null);
     sessionRef.current = null;
     setState({ status: 'unpaired', session: null, notice: cacheCleared ? null : '已退出登录，但本机缓存清理失败，请检查应用数据。' });
     if (current) {
@@ -275,7 +281,12 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
   const dismissNotice = useCallback(() => {
     setState((current) => ({ ...current, notice: null }));
   }, []);
-  const rememberSession = useCallback((next: MobileSession) => setLastSession(next), []);
+  const rememberSession = useCallback((next: MobileSession | null) => {
+    const account = sessionRef.current;
+    if (!account) return;
+    setLastSession(next);
+    void saveSessionSelection(workspaceOrderStorage, account, next);
+  }, []);
 
   const refreshSessionForRequest = useCallback(async (
     expected: StoredMobileSession,
@@ -313,6 +324,8 @@ export function MobileSessionProvider({ children }: { children: ReactNode }) {
     }
     const latest = sessionRef.current ?? state.session;
     if (!latest || !isSameStoredSession(latest, invalidated)) return;
+    void saveSessionSelection(workspaceOrderStorage, invalidated, null);
+    setLastSession(null);
     sessionRef.current = null;
     setState({
       status: 'unpaired',

@@ -100,7 +100,7 @@ export function SessionsTab({
     <View style={styles.headerContainer}>
       <View style={styles.header}>
         <View style={styles.headerText}>
-          <Text style={[styles.title, { color: theme.text }]}>会话</Text>
+          <Text style={[styles.title, { color: theme.text }]}>查找会话</Text>
           <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
             {workspaceCount === 0
               ? '账号暂无可访问的工作区'

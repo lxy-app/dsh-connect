@@ -41,7 +41,8 @@ import { MarkdownText } from '@/components/markdown';
 import { ReadAloudButton } from '@/components/read-aloud-button';
 import { TurnCard } from '@/components/turn-card';
 import { ChatIcon } from '@/components/chat-icon';
-import { AgentPresetBadge } from '@shared/components/agent-preset-badge';
+import { agentPresetLabel } from '@shared/components/agent-preset-badge';
+import { sameSession, sessionRouteParams } from '@shared/lib/session-restore';
 import { SessionHeader } from '@shared/components/session-header';
 import { useAgentPreset } from '@shared/hooks/use-agent-preset';
 import { useGeneratedExperts } from '@shared/hooks/use-generated-experts';
@@ -154,6 +155,7 @@ function ChatScreenContent() {
     workspaceName?: string;
     scopes?: string;
     awaitingReply?: string;
+    tab?: HomeTab;
   }>();
 
   const sessionId = single(params.sessionId);
@@ -185,7 +187,8 @@ function ChatScreenContent() {
   const [error, setError] = useState<string | null>(null);
   const [syncState, setSyncState] = useState(initialSessionSyncState);
   const syncStateRef = useRef(initialSessionSyncState);
-  const [screenFocused, setScreenFocused] = useState(true);
+  const tabActive = !params.tab || params.tab === 'sessions';
+  const [screenFocused, setScreenFocused] = useState(tabActive);
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [streamConnected, setStreamConnected] = useState(false);
   const [draft, setDraft] = useState('');
@@ -402,13 +405,13 @@ function ChatScreenContent() {
   }, [audioStream]);
   const voiceEventsActive = useRef(true);
   useFocusEffect(useCallback(() => {
-    voiceEventsActive.current = true;
-    setScreenFocused(true);
+    voiceEventsActive.current = tabActive;
+    setScreenFocused(tabActive);
     return () => {
       voiceEventsActive.current = false;
       setScreenFocused(false);
     };
-  }, []));
+  }, [tabActive]));
 
   useSpeechRecognitionEvent('start', () => {
     if (!voiceEventsActive.current) return;
@@ -535,7 +538,7 @@ function ChatScreenContent() {
     });
   }, [authorized, deviceId, sessionId, workspaceId]);
   const running = transcript?.active === true;
-  const queue = useSessionQueue(readQueue, updateQueue, Boolean(canPrompt && sessionId && deviceId && workspaceId), running);
+  const queue = useSessionQueue(readQueue, updateQueue, Boolean(screenFocused && appActive && canPrompt && sessionId && deviceId && workspaceId), running);
   const refreshQueue = queue.refresh;
   const actOnQueue = (id: string, action: QueueAction) => {
     void queue.act(id, action).catch((cause: unknown) => {
@@ -1028,7 +1031,7 @@ function ChatScreenContent() {
     }
     // Do not start TTS over an active recording. Leave the sequence pending so
     // enabling auto-play is not required again after the recording ends.
-    if (voiceMode || transcript?.active || streamText) return;
+    if (!screenFocused || voiceMode || transcript?.active || streamText) return;
     const speechText = markdownToSpeechText(turnReplyMarkdown(completed));
     const targets = turnSpeechTargets(completed, { deviceId, workspaceId, sessionId });
     const firstTarget = targets[0];
@@ -1046,7 +1049,7 @@ function ChatScreenContent() {
     }).catch((cause: unknown) => {
       Alert.alert('语音播报失败', cause instanceof Error ? cause.message : '请稍后重试。');
     });
-  }, [deviceId, lastCompletedTurn, playbackScope, sessionId, speak, streamText, transcript?.active, voiceHydrated, voiceMode, voiceSettings.autoPlay, voiceSettings.ttsProvider, workspaceId]);
+  }, [deviceId, lastCompletedTurn, playbackScope, screenFocused, sessionId, speak, streamText, transcript?.active, voiceHydrated, voiceMode, voiceSettings.autoPlay, voiceSettings.ttsProvider, workspaceId]);
 
   const loadOlder = useCallback(async () => {
     if (loadingOlder || (!olderCursor && cachedOlderRef.current.length === 0)) return;
@@ -1569,29 +1572,18 @@ function ChatScreenContent() {
   };
   const openNewSession = (nextDeviceId = deviceId, nextWorkspaceId = workspaceId) => {
     setDrawerOpen(false);
-    router.push({
+    router.replace({
       pathname: '/new-session',
       params: { deviceId: nextDeviceId, workspaceId: nextWorkspaceId },
     });
   };
   const openDrawerSession = (next: MobileSession) => {
-    rememberSession(next);
     setDrawerOpen(false);
-    router.push({
-      pathname: '/session/[sessionId]',
-      params: {
-        sessionId: next.sessionId,
-        deviceId: next.deviceId,
-        workspaceId: next.workspaceId,
-        title: next.title,
-        deviceName: next.deviceName,
-        workspaceName: next.workspaceName,
-        scopes: JSON.stringify(next.scopes),
-      },
-    });
+    if (sameSession(next, { deviceId, workspaceId, sessionId })) return;
+    router.replace({ pathname: '/session/[sessionId]', params: sessionRouteParams(next) });
   };
   const changeTab = (next: HomeTab) => {
-    if (next !== 'sessions') router.navigate({ pathname: '/', params: { tab: next } });
+    if (next !== 'sessions') router.setParams({ tab: next });
   };
   const activeFeedbackDraft = feedbackDraftScope === playbackScope ? feedbackDraft : null;
   const voiceActive = voiceMode && (voicePreparing || voiceListening || voiceStopping);
@@ -1633,7 +1625,6 @@ function ChatScreenContent() {
           online={deviceOnline}
           workspaceName={workspaceName}
           refreshing={refreshing}
-          status={<AgentPresetBadge preset={presetState.preset} loaded={presetState.loaded} colors={theme} />}
           onOpenDrawer={() => setDrawerOpen(true)}
           onCreate={() => openNewSession()}
           onRefresh={() => void loadLatest('refresh')}
@@ -2050,12 +2041,12 @@ function ChatScreenContent() {
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="查看会话模型"
+                accessibilityLabel={`查看会话模型，${agentPresetLabel(presetState)}`}
                 onPress={openModelSheet}
                 style={({ pressed }) => [styles.readOnlyModelAction, { backgroundColor: theme.surfaceMuted }, pressed && styles.pressed]}
               >
                 <Text style={[styles.readOnlyModelActionText, { color: theme.accent }]}>
-                  {modelCatalog ? `会话模型 · ${currentModelName}` : '查看会话模型'}
+                  {modelCatalog ? `会话模型 · ${currentModelName}` : '查看会话模型'} · {agentPresetLabel(presetState)}
                 </Text>
               </Pressable>
             </View>
@@ -2069,6 +2060,7 @@ function ChatScreenContent() {
       )}
       <MoreOptionsSheet
         visible={moreOptionsOpen}
+        presetState={presetState}
         catalog={modelCatalog}
         refreshing={modelRefreshing}
         attachmentSlots={MAX_PROMPT_ATTACHMENTS - attachments.length}

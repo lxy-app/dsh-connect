@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type * as PickerModule from '@shared/components/device-picker-sheet';
 import type { AgentPresetBadge as PresetBadge } from '@shared/components/agent-preset-badge';
+import type * as NewSessionModule from '@shared/components/new-session-controls';
 import type * as HeaderModule from '@shared/components/session-header';
 import type { ComponentProps } from 'react';
 
@@ -20,7 +21,13 @@ function loadComponent<T>(name: string): T {
   const exports = {} as T;
   runInNewContext(outputText, {
     exports,
-    require: (id: string) => load(id === 'react-native' ? 'react-native-web' : id),
+    require: (id: string) => {
+      if (id === './session-header') return header;
+      if (id === './agent-preset-picker') return loadComponent('agent-preset-picker');
+      if (id === '../hooks/use-workspace-order') return { useWorkspaceOrder: () => ({ order: [] }) };
+      if (id === '../lib/workspace-order') return load('../../../mobile-shared/lib/workspace-order');
+      return load(id === 'react-native' ? 'react-native-web' : id);
+    },
   });
   return exports;
 }
@@ -28,14 +35,11 @@ const header = loadComponent<typeof HeaderModule>('session-header');
 const { DevicePickerSheet } = loadComponent<typeof PickerModule>('device-picker-sheet');
 const { AgentPresetBadge } = loadComponent<{ AgentPresetBadge: typeof PresetBadge }>('agent-preset-badge');
 const { renderToStaticMarkup } = load('react-dom/server');
-const { Text } = load('react-native-web');
-const statusLabel = (label: string) => load('react').createElement(Text, null, label);
-
 const defaults: ComponentProps<typeof header.SessionHeader> = {
   Icon: () => null,
   colors: { text: '#fff', textSecondary: '#999', surface: '#222', background: '#111', success: '#0c8', statusNeutral: '#777' },
   title: '评估产品付费方案', deviceName: '李伟的 Mac mini', workspaceName: 'memflow', online: true,
-  refreshing: false, status: statusLabel('创作模式'), onOpenDrawer() {}, onCreate() {}, onRefresh() {},
+  refreshing: false, onOpenDrawer() {}, onCreate() {}, onRefresh() {},
 };
 
 function render(overrides: Partial<typeof defaults> = {}): string {
@@ -99,15 +103,9 @@ test('workspace disclosure centers a geometric chevron in both states', () => {
   assert.equal(expandedStyle.top, -1);
 });
 
-test('session header shows the resolved preset or an unknown-mode fallback beside its actions', () => {
-  for (const preset of ['传统模式', '智能体模式', '模式未获取']) {
-    const html = render({ status: statusLabel(preset) });
-    assert.match(html, new RegExp(`${preset}[\\s\\S]*aria-label="新建会话"`));
-  }
-  assert.doesNotMatch(render(), /运行中|等待中|空闲/);
-});
-
-test('preset badge stays vertically centered in the shared session header for every mode', () => {
+test('header reserves its second line for device and workspace, options show the read-only preset', () => {
+  assert.doesNotMatch(render(), /运行中|等待中|空闲|传统模式|智能体模式|模式未获取/);
+  assert.equal(header.SessionHeader(defaults).props.children[1].props.children[1].props.children[1].props.ellipsizeMode, 'middle');
   const { StyleSheet } = load('react-native-web');
   assert.equal(StyleSheet.flatten(header.SessionHeader(defaults).props.style).alignItems, 'center');
   const colors = { accentSoft: '#def', accent: '#345', surfaceMuted: '#333', textSecondary: '#999' };
@@ -119,7 +117,7 @@ test('preset badge stays vertically centered in the shared session header for ev
   ] as const) {
     const badge = AgentPresetBadge({ preset, loaded, colors });
     assert.equal(StyleSheet.flatten(badge.props.style).alignSelf, 'center');
-    assert.match(render({ status: badge }), new RegExp(`${label}[\\s\\S]*aria-label="新建会话"`));
+    assert.match(renderToStaticMarkup(badge), new RegExp(label));
   }
 });
 
@@ -147,4 +145,29 @@ test('device picker identifies each authorized device, its presence and the curr
   assert.doesNotMatch(office, /✓/);
   assert.match(home, /✓/);
   assert.match(renderPicker({ ...props, devices: [] }), /暂无已授权设备/);
+});
+
+test('new session presents target, desktop default and the drawer entry without submitting', () => {
+  const { NewSessionHeader, NewSessionIntro, NewSessionTarget, FirstPromptButton } =
+    loadComponent<typeof NewSessionModule>('new-session-controls');
+  const colors = { ...defaults.colors, accent: '#222', accentSoft: '#aaa', onAccent: '#fff', border: '#ccc' };
+  const desktop = {
+    deviceId: 'desk', deviceName: 'Liwei DSH Desktop Home', online: true,
+    connectorVersion: '', availableWorkspaces: [], availableScopes: [],
+  };
+  const workspace = { id: 'connect', name: 'DSH Connect' };
+  const { createElement, Fragment } = load('react');
+  const noop = () => assert.fail('rendering an empty draft must not trigger actions');
+  const html = renderToStaticMarkup(createElement(Fragment, null,
+    createElement(NewSessionHeader, { colors, bottomInset: 0, disabled: false, onChange: noop, onOpenDrawer: noop }),
+    createElement(NewSessionIntro, { colors, onContinue: noop, icon: null }),
+    createElement(NewSessionTarget, {
+      colors, bottomInset: 0, desktops: [desktop], desktop, workspace, disabled: false, onSelect: noop, icon: null,
+    }),
+    createElement(FirstPromptButton, { colors, busy: false, disabled: true, retry: false, onPress: noop }),
+  ));
+  assert.match(html, /打开会话侧边栏.*新会话.*跟随桌面默认.*想让 DSH 做什么？.*继续已有会话/s);
+  assert.match(html, /选择工作区，DSH Connect，Liwei DSH Desktop Home，在线/);
+  assert.match(html, /创建会话并发送首条指令/);
+  assert.doesNotMatch(html, /返回会话|查找会话|发起一个桌面任务/);
 });

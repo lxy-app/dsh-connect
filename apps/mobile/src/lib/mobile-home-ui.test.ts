@@ -11,12 +11,14 @@ function readHome(shell: (file: string) => URL, file: string): string {
   return readFileSync(shell(file), 'utf8');
 }
 
-test('both shells keep the selected device when entering and clearing session filters', () => {
+test('only explicit device browsing opens search and honors device scope', () => {
   for (const [name, shell] of shells) {
     const home = readHome(shell, 'home-screen.tsx');
     assert.match(home, /onOpenSessions=\{\(deviceId\) => \{/, name);
     assert.match(home, /setWorkspaceFilter\(\{\s+deviceId,/, name);
-    assert.match(home, /onClearFilter=\{\(\) => \{\s+setWorkspaceFilter\(null\);\s+setManualSessionBrowsing\(true\);/, name);
+    assert.match(home, /onClearFilter=.*[\s\S]*setWorkspaceFilter\(null\)/, name);
+    assert.match(home, /browsing && tab === 'devices'/, name);
+    assert.doesNotMatch(home, /setTab\('sessions'\)/, name);
     const sessions = readHome(shell, 'sessions-tab.tsx');
     assert.match(sessions, /matchesMobileSessionFilter\(session, workspaceFilter\)/, name);
   }
@@ -25,7 +27,7 @@ test('both shells keep the selected device when entering and clearing session fi
 test('both shells expose guarded new-session actions and owned/shared empty states', () => {
   for (const [name, shell] of shells) {
     const home = readHome(shell, 'home-screen.tsx');
-    assert.match(home, /router\.push\(\{ pathname: '\/new-session', params: target \}\)/, name);
+    assert.match(home, /router\.replace\(\{ pathname: '\/new-session', params: target \}\)/, name);
     const sessions = readHome(shell, 'sessions-tab.tsx');
     assert.equal((sessions.match(/label="新建会话"/g) ?? []).length, 2, name);
     assert.match(sessions, /actionLabel="新建会话"/, name);
