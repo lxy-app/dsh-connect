@@ -44,7 +44,8 @@ test('both shells use paged requests and virtualized cards instead of eager full
     assert.match(home, /lastFullRefreshRef\.current > 0/, name);
     assert.match(home, /const requireAllSessions = useCallback/, name);
     assert.match(home, /sessionQuery|sessionStatusFilter/, name);
-    if (name === 'mobile') assert.match(home, /!workspaceFilter && cacheScope && shouldPersistMobileHomeSnapshot/, name);
+    assert.match(home, /filtersPending=\{sessionListRequestKey !== sessionRequestKey\}/, name);
+    if (name === 'mobile') assert.match(home, /browsing && generation === fullLoadGenerationRef\.current && !workspaceFilter && !sessionQuery\.trim\(\) && sessionStatusFilter === 'all' && cacheScope && shouldPersistMobileHomeSnapshot/, name);
     assert.match(home, /browsing \? authorized.*getMobileSessions/, name);
     if (name === 'mobile') assert.match(home, /loadCompleteHomeSnapshot/, name);
     const sessions = readHome(shell, 'sessions-tab.tsx');

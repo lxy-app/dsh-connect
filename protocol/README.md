@@ -269,6 +269,11 @@ POST   /v1/mobile/sessions/{id}/cancel   → 需要 cancel scope
 
 **边界：** `/v1/devices`、`/v1/sessions`、`/v1/events/ws` 等调试 API 仍只接受 bootstrap token。移动 Access Token 只能访问上述 `/v1/mobile/*` 接口，且受所有者/策略授权与 visibility 约束；移动端通过 `/v1/mobile/events/ws` 订阅 `assistant.stream` 增量（Connector 已归一化为 `start/delta/end`），HTTP transcript 仍作为断线恢复和最终消息的兜底。原生 App 使用 `Authorization` 头；浏览器不能在 WebSocket 握手中设置自定义头，因此该路径额外接受短时 `accessToken` 查询参数，生产必须使用 WSS 并避免记录完整 URL。
 
+## 会话列表筛选与目录事件 v1
+
+- `GET /v1/mobile/sessions` 新增可选 `status=running|idle` 与 `query` 文本筛选（标题、工作区名、桌面名，大小写不敏感，最多 256 字符）。响应中的 `total/running` 是应用筛选后、分页前的计数；`limit/cursor` 语义与旧版不传参数的全量聚合保持兼容。
+- `GET /v1/mobile/session-catalog/ws` 仅转发目录级 `session.summary`：由带 Connector 校验 `workspaceId` 元数据的原 `session.event` 派生到设备与工作区隔离的 `__catalog__:<workspaceId>` 目录桶，`data` 只保留允许的消息类型提示，不含正文、工具参数或真实 sessionId，且只发送给握手工作区匹配的订阅；缺少元数据时 fail closed。它不执行 Host `session.follow/unfollow`，也不创建伪 DSH Session，复用移动 token 鉴权、workspace read、visibility/RevocationRegistry、慢消费者、心跳与关停语义，目录断开不影响既有 `assistant.stream`。目录事件是 best-effort 提示，未 follow 的会话不保证产生事件，客户端仍须保留定时和手动刷新。
+
 ## 移动端会话增量同步 v1（session.sync）
 
 `GET /v1/mobile/sessions/{sessionId}/sync` 与只读命令 `session.sync` 是 additive 的 v1 契约，用于替代旧 App“每次全量拉 transcript”的恢复方式；既有 `/messages` 与 `session.transcript` 的请求/响应和语义完全不变，也不改变 WebSocket `follow` 与 `assistant.stream` 语义。

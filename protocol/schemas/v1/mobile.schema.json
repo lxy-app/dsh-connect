@@ -520,6 +520,16 @@
           "type": "string",
           "description": "Opaque keyset cursor for the next page. Present only when the request opted into paging with \`limit\` and more sessions remain."
         },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total number of sessions after applying status and text filters, before applying the page limit."
+        },
+        "running": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of running sessions after applying status and text filters, before applying the page limit."
+        },
         "warnings": {
           "type": "array",
           "items": {

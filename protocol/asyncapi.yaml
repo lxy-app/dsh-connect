@@ -158,6 +158,48 @@ channels:
           - $ref: schemas/v1/events.schema.json#/$defs/FollowResult
           - $ref: schemas/v1/events.schema.json#/$defs/Event
           - $ref: schemas/v1/events.schema.json#/$defs/EventError
+  mobileSessionCatalog:
+    description: |
+      Mobile catalog summary endpoint
+      GET /v1/mobile/session-catalog/ws?deviceId={deviceId}&workspaceId={workspaceId}.
+      Requires a mobile login access token (Authorization header; browser clients
+      may use the `accessToken` query parameter) and an active read grant for the
+      workspace on the given desktop. This channel never runs a Host
+      session.follow, never creates a DSH Session, and emits no follow.result
+      opening frame. Whenever the Server broadcasts an original kind=session.event
+      with Connector-validated workspaceId metadata (the original frame is still
+      delivered unchanged on matching session subscriptions), it also derives a
+      kind=session.summary catalog frame on this channel with envelope sessionId
+      set to the public catalog constant "__catalog__" (CATALOG_SESSION_ID) and
+      data limited to the original message type (user/message, assistant/message
+      or turn/end) without payload, tool arguments or the source session id.
+      The workspaceId metadata must match the handshake workspace; events without
+      it fail closed and produce no catalog summary. Envelope deviceId, seq and
+      occurredAt mirror the source event, while eventId is generated as
+      catalog:<seq>; seq refers to the source session, not a durable log for
+      "__catalog__", so this channel supports no cursor replay. Other event kinds
+      never produce session.summary and only matching kind=session.summary frames
+      are relayed. Catalog subscribers on the same desktop coexist without
+      superseding one another. Revocation (mobile device, user access, or desktop
+      grant change) closes the subscription immediately with an EventError frame
+      code=unauthorized followed by a Close frame; slow consumer, connector
+      offline and shutdown reuse the mobileEvents slow_consumer/device_offline
+      error + Close semantics, bounded per-subscriber buffering and 20s
+      Ping/Pong heartbeat.
+    parameters:
+      deviceId:
+        schema: {type: string}
+      workspaceId:
+        schema: {type: string}
+    publish:
+      description: |
+        Frames produced by Server for the authorized catalog WebSocket client.
+        The only pushed event kind is `session.summary`; error frames precede
+        the WebSocket Close frame on revocation or stream teardown.
+      message:
+        oneOf:
+          - $ref: schemas/v1/events.schema.json#/$defs/Event
+          - $ref: schemas/v1/events.schema.json#/$defs/EventError
   appEvents:
     description: |
       App/debug endpoint GET /v1/events/ws?deviceId={deviceId}&sessionId={sessionId}&cursor={cursor}.
@@ -220,3 +262,17 @@ components:
       name: follow.result
       payload:
         $ref: schemas/v1/events.schema.json#/$defs/FollowResult
+    SessionSummary:
+      name: session.summary
+      summary: Server-derived session catalog summary event
+      description: |
+        Derived by Server from a `session.event` broadcast and published on
+        `mobileSessionCatalog` (never published by Connector). Envelope `kind`
+        is `session.summary`, envelope `sessionId` is `"__catalog__"`, `data`
+        contains only the allowed message `type` and never message payload or
+        tool arguments. `eventId` is generated as `catalog:<seq>` instead of
+        exposing the source session id; `workspaceId` is retained for the
+        Server's workspace authorization filter. Other envelope fields (`v`,
+        `deviceId`, `seq`, `occurredAt`) are cloned from the original event.
+      payload:
+        $ref: schemas/v1/events.schema.json#/$defs/Event

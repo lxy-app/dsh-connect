@@ -262,6 +262,7 @@ fn send_interaction(interactions: &InteractionService) {
         event_id: "event-settings".to_owned(),
         device_id: "dev-settings".to_owned(),
         session_id: "ses-settings".to_owned(),
+        workspace_id: None,
         seq: None,
         kind: "interaction.request".to_owned(),
         occurred_at: created_at.clone(),

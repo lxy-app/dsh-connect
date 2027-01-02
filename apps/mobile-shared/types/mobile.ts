@@ -125,6 +125,10 @@ export type MobileAccessWarning = {
 export type MobileSessionList = {
   sessions: MobileSession[];
   warnings: MobileAccessWarning[];
+  /** Total sessions after filters and before pagination, when supplied by the Server. */
+  total?: number;
+  /** Running sessions after filters and before pagination, when supplied by the Server. */
+  running?: number;
   /** Opaque keyset cursor for the next page; present only when paging was requested and more sessions remain. */
   nextCursor?: string;
 };

@@ -2211,6 +2211,7 @@ mod tests {
                 ),
                 device_id: DEVICE_ID.to_owned(),
                 session_id: SESSION_ID.to_owned(),
+                workspace_id: None,
                 seq: None,
                 kind: "interaction.request".to_owned(),
                 occurred_at: now.format(&rfc).expect("time"),

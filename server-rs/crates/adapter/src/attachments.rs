@@ -1302,6 +1302,7 @@ async fn connector_upload(
             event_id: format!("evt_{}", &sha256[..16]),
             device_id: record.device_id.as_str().to_owned(),
             session_id: record.session_id.as_str().to_owned(),
+            workspace_id: None,
             seq: None,
             kind: "attachment.ready".to_owned(),
             occurred_at: now.format(&Rfc3339).unwrap_or_default(),

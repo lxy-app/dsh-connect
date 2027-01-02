@@ -1905,6 +1905,16 @@ paths:
           required: false
           description: Opaque keyset cursor returned as `nextCursor`.
           schema: {type: string, maxLength: 4096}
+        - name: status
+          in: query
+          required: false
+          description: Optional lifecycle filter. All matching sessions are counted before applying `limit`.
+          schema: {type: string, enum: [running, idle]}
+        - name: query
+          in: query
+          required: false
+          description: Optional case-insensitive text filter over title, workspace name, and desktop name (max 256 characters).
+          schema: {type: string, maxLength: 256}
       responses:
         "200":
           description: Filtered session metadata and per-device warnings.

@@ -362,7 +362,7 @@ export async function getMobileWorkspaces(
 export async function getMobileSessions(
   serverUrl: string,
   accessToken: string,
-  filter: { deviceId?: string; workspaceId?: string; limit?: number; cursor?: string } = {},
+  filter: { deviceId?: string; workspaceId?: string; limit?: number; cursor?: string; status?: 'running' | 'idle'; query?: string } = {},
 ): Promise<MobileSessionList> {
   const query = new URLSearchParams();
   if (filter.deviceId) query.set('deviceId', filter.deviceId);
@@ -370,6 +370,8 @@ export async function getMobileSessions(
   // Paging is opt-in: without `limit` the Server returns the full aggregate.
   if (filter.limit !== undefined) query.set('limit', String(filter.limit));
   if (filter.cursor) query.set('cursor', filter.cursor);
+  if (filter.status) query.set('status', filter.status);
+  if (filter.query) query.set('query', filter.query);
   const encoded = query.toString();
   const suffix = encoded ? `?${encoded}` : '';
   const payload = await requestJSON(serverUrl, `/v1/mobile/sessions${suffix}`, {
@@ -1163,7 +1165,14 @@ function parseSessionList(value: unknown): MobileSessionList {
     sessions: value.sessions.map(parseSession),
     warnings: Array.isArray(value.warnings) ? value.warnings.map(parseWarning) : [],
     ...(typeof value.nextCursor === 'string' && value.nextCursor ? { nextCursor: value.nextCursor } : {}),
+    ...(value.total !== undefined ? { total: optionalCount(value.total) } : {}),
+    ...(value.running !== undefined ? { running: optionalCount(value.running) } : {}),
   };
+}
+
+function optionalCount(value: unknown): number {
+  if (!isNonNegativeSafeInteger(value)) throw invalidResponse();
+  return value;
 }
 
 function parseSession(value: unknown): MobileSession {
