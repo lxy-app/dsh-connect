@@ -5,9 +5,10 @@
 bootstrap_token = "replace-with-a-long-random-token"
 
 # PostgreSQL 18 only; SQLite and MySQL are not supported by the Rust Server.
+# With Compose, use postgres:5432 and match DSH_CONNECT_POSTGRES_PASSWORD.
 database_url = "postgres://dsh:dsh@127.0.0.1:5432/dsh_connect?sslmode=disable"
 
-# Optional defaults.
+# Optional defaults. With Compose, listen on 0.0.0.0:8787 inside the container.
 listen_addr = "127.0.0.1:8787"
 server_url = "http://127.0.0.1:8787"
 

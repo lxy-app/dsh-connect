@@ -428,7 +428,7 @@ pub struct AttachmentRecord {
 
 字节与元数据分离：blob 按内容寻址落盘到 `<attachment_dir>/<sha256前2位>/<完整sha256>`（`write_blob` 先写同目录 `.upload-*` 临时文件，`sync_all` 后原子 rename，目录权限 `0700`、文件 `0600`），DB 只存索引与存储路径引用（避免 PostgreSQL TOAST 膨胀，天然去重）。
 
-`attachment_dir` 是 TOML 配置项（默认 `./dsh-connect-attachments`），相对于 Server 进程工作目录解析；容器镜像工作目录为 `/data/attachments`，需挂载命名卷（如 `docker-compose.server-rs.yml` 的 `dsh-connect-rs-attachments`）持久保存，否则容器重建后 blob 丢失（元数据仍在，可重新拉取）。
+`attachment_dir` 是 TOML 配置项（默认 `./dsh-connect-attachments`），相对于 Server 进程工作目录解析；容器镜像工作目录为 `/data/attachments`，需挂载命名卷（如 `docker-compose.yml` 的 `dsh-connect-rs-attachments`）持久保存，否则容器重建后 blob 丢失（元数据仍在，可重新拉取）。
 
 ### 8.2 学习型索引
 
@@ -975,7 +975,7 @@ App 选择（ImagePicker / DocumentPicker）
 
 ### 部署与验收边界
 
-- 主 Server 镜像（根 `Dockerfile` 默认目标或 `server-rs/Dockerfile`）不包含 LibreOffice。根 `Dockerfile` 的 `preview-worker` target（Rust `dsh-connect-preview-worker` 二进制，可运行 `make build-preview-worker` 构建）与 `docker-compose.server-rs.yml` 的 `office-preview` profile 提供可选独立容器；本地也可设置 `DSH_CONNECT_PREVIEW_WORKER_TOKEN` 后运行 `make run-preview-worker`（需本机 LibreOffice）。容器不发布宿主机端口，使用 `init`、只读根文件系统、临时 `/tmp`、移除 Linux capabilities、`no-new-privileges` 和无外部访问的内部网络。Worker 默认最多并发执行 2 个转换，排队也受超时约束；LibreOffice 子进程只获得最小环境白名单，不继承 Worker Token。
+- 主 Server 镜像（根 `Dockerfile` 默认目标或 `server-rs/Dockerfile`）不包含 LibreOffice。根 `Dockerfile` 的 `preview-worker` target（Rust `dsh-connect-preview-worker` 二进制，可运行 `make build-preview-worker` 构建）与 `docker-compose.yml` 的 `office-preview` profile 提供可选独立容器；本地也可设置 `DSH_CONNECT_PREVIEW_WORKER_TOKEN` 后运行 `make run-preview-worker`（需本机 LibreOffice）。容器不发布宿主机端口，使用 `init`、只读根文件系统、临时 `/tmp`、移除 Linux capabilities、`no-new-privileges` 和无外部访问的内部网络。Worker 默认最多并发执行 2 个转换，排队也受超时约束；LibreOffice 子进程只获得最小环境白名单，不继承 Worker Token。
 - 新增 PDF 原生组件后必须重新构建 iOS/Android Development Build 与鸿蒙 HAP。JS bundle、ESLint、TypeScript 和单元测试不能代替真实文档版式、分页、缩放、中文及权限收回的原生验收。
 - PPT 动画/音视频不属于 PDF 静态预览范围；加密、损坏、超限文件应明确失败，不能无限等待。MD 内相对路径资源只有在另行显式交付并获得不透明附件 id 时才允许打开。
 - 未实现上传进度百分比、断点续传与后台上传；大文件在弱网下仍是一次性请求。
@@ -1055,7 +1055,7 @@ App 选择（ImagePicker / DocumentPicker）
 - 修复将上传后长度归属到摘要对应的 blob 记录，刷新时同时修复旧错误值，并使用摘要条件更新防止与上传完成竞态。现行 Rust 实现在 `PgAttachmentStore::learn_declarations`（`server-rs/crates/infrastructure/src/attachments.rs`）中通过 SQL `CASE` 在已有 `sha256` 时取 `attachment_blobs` 的字节数，并保护 `ready`/`fetching`/`failed` 状态与 `upload` 行不被声明刷新覆盖。客户端长度校验保持不变，临时诊断代码已移除。
 - 修复生效需要更新并重启 Rust Server（`server-rs/`）；更新后关闭旧预览、退出并重新进入会话再打开附件，以重新获取历史消息中的附件元数据（仅刷新最新消息可能保留已加载的旧消息）。当时完成部署后，PAD 上原始 `README.md` 的大小已由 8.7 KB 修正为 8.9 KB；重开预览、标题/列表/链接渲染及长文滚动均通过真机验证。HTML 展示此前已由用户确认正常。
 - 现行复验：附件状态与字节一致性测试位于 `server-rs/crates/infrastructure/src/attachments.rs` 与 `server-rs/crates/adapter/src/attachments.rs` 测试模块，运行 `make check-server-rs`（含配置 `DSH_CONNECT_REQUIRE_PG=1` 与 `DSH_CONNECT_TEST_DATABASE_URL` 的 PostgreSQL 18 集成测试）及 `make test-e2e` 验证；本次文档更新未重跑，部署由用户手动完成。
-- 现行镜像构建：根 `Dockerfile` 默认目标构建 Rust Server（`dsh-connect-server`，启动参数为 `--config /app/config.toml`，挂载 TOML 到 `/app/config.toml` 并挂载持久卷到 `/data/attachments`），`preview-worker` target 构建 Rust Office Worker，也可使用 `server-rs/Dockerfile` 与 `docker-compose.server-rs.yml`；Admin 静态站点由 `apps/admin/Dockerfile` 独立构建部署，不再与 Server 二进制打进同一镜像。
+- 现行镜像构建：根 `Dockerfile` 默认目标构建 Rust Server（`dsh-connect-server`，启动参数为 `--config /app/config.toml`，挂载 TOML 到 `/app/config.toml` 并挂载持久卷到 `/data/attachments`），`preview-worker` target 构建 Rust Office Worker，也可使用 `server-rs/Dockerfile` 与 `docker-compose.yml`；Admin 静态站点由 `apps/admin/Dockerfile` 独立构建部署，不再与 Server 二进制打进同一镜像。
 
 ## 23. 鸿蒙原生附件选择（2026-11-23）
 

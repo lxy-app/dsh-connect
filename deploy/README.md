@@ -20,28 +20,28 @@
 两种拓扑**二选一**即可，都保证后端明文端口不直接暴露公网：
 
 - **拓扑 A · 容器化边缘 Nginx（本目录自带 Compose）**
-  `公网客户端 --HTTPS/WSS--> tls-nginx 容器(443) --HTTP(仅 Docker 内部桥接网络)--> server 容器(8787)`
+  `公网客户端 --HTTPS/WSS--> tls-nginx 容器(443) --HTTP(仅 Docker 内部桥接网络)--> server-rs 容器(8787)`
   同时宿主机仍只通过 `127.0.0.1:8787` 暴露后端明文端口，方便本机排障。
 - **拓扑 B · 宿主机系统 Nginx**
-  `公网客户端 --HTTPS/WSS--> 宿主机 Nginx(443) --HTTP(127.0.0.1)--> server 容器(127.0.0.1:8787)`
+  `公网客户端 --HTTPS/WSS--> 宿主机 Nginx(443) --HTTP(127.0.0.1)--> server-rs 容器(127.0.0.1:8787)`
   若同时把 `location /` 指向 `127.0.0.1:8080` 的 Admin 容器，Web 页面与 `/v1` API 同域名且 API 只经过**一跳**反代。
 
 ## 2. Compose 默认绑定与健康检查语义
 
-根目录两个 Compose 文件的宿主机明文端口均改为**默认仅绑定回环地址 `127.0.0.1`**，并保留显式变量覆盖能力：
+根目录 `docker-compose.yml` 默认只在宿主机回环地址 `127.0.0.1` 发布端口。
 
-| 服务 / Compose 文件 | 宿主机端口映射默认值 | 显式覆盖变量 |
+| 服务 | 宿主机端口映射默认值 | 显式覆盖变量 |
 |---|---|---|
-| `server`（`docker-compose.server.yml`） | `127.0.0.1:${DSH_CONNECT_HTTP_PORT:-8787}` | `DSH_CONNECT_HTTP_BIND`（绑定 IP）、`DSH_CONNECT_HTTP_PORT` |
-| `server-rs`（`docker-compose.server-rs.yml`） | `127.0.0.1:${DSH_CONNECT_HTTP_PORT:-8787}` | 同上 |
-| `admin`（`docker-compose.server-rs.yml`） | `127.0.0.1:${DSH_CONNECT_ADMIN_HTTP_PORT:-8080}` | `DSH_CONNECT_ADMIN_HTTP_BIND`、`DSH_CONNECT_ADMIN_HTTP_PORT` |
+| `postgres` | `127.0.0.1:5432` | `DSH_CONNECT_POSTGRES_PORT` |
+| `server-rs` | `127.0.0.1:8787` | `DSH_CONNECT_HTTP_BIND`、`DSH_CONNECT_HTTP_PORT` |
+| `admin` | `127.0.0.1:8080` | `DSH_CONNECT_ADMIN_HTTP_BIND`、`DSH_CONNECT_ADMIN_HTTP_PORT` |
 
 - 只有明确需要直接对内网网卡开放明文端口时，才显式设置 `DSH_CONNECT_HTTP_BIND=<指定内网IP>` 或 `0.0.0.0`；**不要把无 TLS 的 8787 直接暴露到公网**。
 - **区分容器内监听地址与宿主机绑定地址**：
   - `server-rs/config.toml` 里的 `listen_addr` 在容器部署时必须设为 `"0.0.0.0:8787"`，否则容器外的 Docker 网络流量和宿主端口转发都无法到达进程。
   - 防公网暴露由 Compose `ports` 的 `127.0.0.1:...` 绑定负责，而不是靠把容器 `listen_addr` 改成 `127.0.0.1`。
 - **既有 health / dependency / 网络隔离保持不变**：
-  - Server 与 Admin 镜像的 `HEALTHCHECK` 在容器内部请求 `127.0.0.1`（8787 / 8080 的 `/healthz`），与宿主机端口绑定在 `127.0.0.1` 互不冲突；`docker-compose.server-rs.yml` 中 `admin` 对 `server-rs` 的 `depends_on: condition: service_healthy` 照常工作。
+  - Server 与 Admin 镜像的 `HEALTHCHECK` 在容器内部请求 `127.0.0.1`（8787 / 8080 的 `/healthz`），与宿主机端口绑定在 `127.0.0.1` 互不冲突；`docker-compose.yml` 中 `admin` 对 `server-rs` 的 `depends_on: condition: service_healthy` 照常工作。
   - `preview-internal` 仍为 `internal: true`，`preview-worker` 仍只接入 `preview-internal`，边缘 `tls-nginx` **不会**接入 `preview-internal`。
 
 ## 3. 后端 `server-rs/config.toml` 必配项（安全关键）
@@ -60,12 +60,12 @@ attachments_mode = "readwrite"
 attachment_dir = "/data/attachments"
 ```
 
-> 为什么片段默认写 `trusted_proxy_cidrs = []`：这是为了不伪造一个碰巧撞上真实网段的假 CIDR。留空 `[]` 时后端忽略 `X-Forwarded-For`，限流和审计看到的来源 IP 会全是代理 IP，不会伪造成功。正式开放多用户访问前必须按 3.2 节填入真实代理 CIDR。改完 `config.toml` 后需重启后端容器使其重读（如 `docker compose -p dsh-connect -f docker-compose.server.yml restart server`，以你的启动命令为准）。
+> 为什么片段默认写 `trusted_proxy_cidrs = []`：这是为了不伪造一个碰巧撞上真实网段的假 CIDR。留空 `[]` 时后端忽略 `X-Forwarded-For`，限流和审计看到的来源 IP 会全是代理 IP，不会伪造成功。正式开放多用户访问前必须按 3.2 节填入真实代理 CIDR。改完 `config.toml` 后需重启后端容器使其重读（如 `docker compose -p dsh-connect -f docker-compose.yml restart server-rs`，以你的启动命令为准）。
 
 ### 3.1 `server_url` 必须是外部 `https://` 源站地址
 
 - **必须写 `https://<公网域名>`**，例如 `server_url = "https://connect.example.com"`。非 443 外部端口必须带上端口，例如 `https://connect.example.com:8443`。
-- **禁止**写 `http://127.0.0.1:8787`、`http://localhost:8787`、`http://server:8787`、`http://192.168.x.x:8787` 等明文或内网地址。
+- **禁止**写 `http://127.0.0.1:8787`、`http://localhost:8787`、`http://server-rs:8787`、`http://192.168.x.x:8787` 等明文或内网地址。
   - 原因：`server_url` 会通过配对响应和管理设置返回给桌面 Connector 与手机 App，客户端由它派生 REST 地址和 WSS 地址（Connector 会把 `https:` 转为 `wss:` 并连接 `/v1/connector/ws`，移动端同样基于它构造 `/v1/mobile/events/ws`）。若填成 `http://`，跨不可信网络的配对码、Bearer Token 和会话内容都会以明文传输，直接违反生产安全边界。
 - **只写 origin（协议 + 域名 + 可选端口），不要带子路径前缀**（如不要写 `https://example.com/dsh`），反代也必须挂在域名根的 `/v1/`、`/healthz` 上，因为客户端会直接拼接 `/v1/...` 路径。
 
@@ -85,14 +85,14 @@ Rust Server 的 `SourceIpResolver`（见 `server-rs/crates/domain/src/source_ip.
     docker network inspect dsh-connect_default --format '{{range .IPAM.Config}}{{.Subnet}} gw={{.Gateway}}{{end}}'
     ```
     可将网关精确写成 `/32`，例如 `"172.20.0.1/32"`。若实际环境开启了不同的 userland-proxy 源地址策略导致来源不同，以实际观察到的对端 IP 为准。
-  - **拓扑 A（`tls-nginx` 容器 → `http://server:8787`）**：后端看到的直接对端是 `tls-nginx` 容器在共享 Docker 网络上的 IP。查子网与该容器 IP：
+  - **拓扑 A（`tls-nginx` 容器 → `http://server-rs:8787`）**：后端看到的直接对端是 `tls-nginx` 容器在共享 Docker 网络上的 IP。查子网与该容器 IP：
     ```sh
     docker network inspect dsh-connect_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
     docker inspect dsh-connect-tls-nginx --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'
     ```
     `tls-nginx` 重建后 IP 可能变化，若直接写单个容器 IP `/32` 会因换 IP 失效。填该 bridge 的实际子网 CIDR（如 `172.20.0.0/16`，以命令输出为准）可以容纳 IP 漂移，但要注意：**同一 bridge 子网内的其他容器也会被允许伪造 XFF**。因此不要在该后端 `default` 网络上运行任何不可信容器；想精确到固定 `/32`，可先查出子网后在边缘 Compose 中为 `tls-nginx` 配置固定 `ipv4_address`（并相应加进 `trusted_proxy_cidrs`）。
   - **多层代理（CDN / 云负载均衡在 Nginx 前面）**：`trusted_proxy_cidrs` 需同时包含直接连后端的代理所在 CIDR 以及真实 CDN/LB 回源 CIDR，保持示例中的 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`。右到左跳过受信 CDN 的逻辑会自动停在真实客户端 IP 上。不要只凭客户端自己传来的 `CF-Connecting-IP` 等头判断来源。
-- **Web Admin 走两跳代理的情况**：若用独立 Admin 域名 `https://admin.example.com` 反代到 Admin 容器 8080，让浏览器请求 Admin 容器内 Nginx 的 `location /v1/`，那么链路是 `客户端 → 外层 TLS → Admin 容器 Nginx → server`。此时后端看到的直接 peer 是 Admin 容器 IP，XFF 链里还包含外层代理 IP，`trusted_proxy_cidrs` 必须同时覆盖这两层代理的真实地址段。Admin 容器 Nginx 已配置 `25m` body limit、`130s` 超时和完整 Upgrade/XFF 头，支持这种链式转发（但仍需把外层和 Admin 的代理地址都纳入受信范围）。
+- **Web Admin 走两跳代理的情况**：若用独立 Admin 域名 `https://admin.example.com` 反代到 Admin 容器 8080，让浏览器请求 Admin 容器内 Nginx 的 `location /v1/`，那么链路是 `客户端 → 外层 TLS → Admin 容器 Nginx → server-rs`。此时后端看到的直接 peer 是 Admin 容器 IP，XFF 链里还包含外层代理 IP，`trusted_proxy_cidrs` 必须同时覆盖这两层代理的真实地址段。Admin 容器 Nginx 已配置 `25m` body limit、`130s` 超时和完整 Upgrade/XFF 头，支持这种链式转发（但仍需把外层和 Admin 的代理地址都纳入受信范围）。
 
 ## 4. 反向代理行为说明
 
@@ -158,16 +158,16 @@ Rust Server 的 `SourceIpResolver`（见 `server-rs/crates/domain/src/source_ip.
 2. 确认后端 TOML 已按第 3 节合并并填好真实代理 CIDR，然后启动后端 Compose 项目（固定项目名为 `dsh-connect`，使默认网络名固定为 `dsh-connect_default`）：
 
    ```sh
-   docker compose -p dsh-connect -f docker-compose.server.yml up -d
+   docker compose -p dsh-connect up -d server-rs
    ```
 
-   > 若你实际使用的是 `docker-compose.server-rs.yml` 源码构建部署：服务名是 `server-rs` 而非 `server`，默认网络名通常是 `<目录名>_default`。请相应修改 `deploy/tls-nginx/default.conf.example` 的 `upstream` 中 `server:8787` 为 `server-rs:8787`，并在启动边缘代理时设置 `DSH_CONNECT_BACKEND_NETWORK=<实际网络名>`。`deploy/docker-compose.tls-nginx.yml` 是独立 Compose 文件，因此**没有**跨文件 `depends_on`；`server` 容器重建换 IP 后如遇到 502，重启一次 `tls-nginx` 让它重新解析 upstream 主机名即可。
+   > 若后端项目名不同，请设置 `DSH_CONNECT_BACKEND_NETWORK=<实际网络名>`。`deploy/docker-compose.tls-nginx.yml` 是独立 Compose 文件，没有跨文件 `depends_on`。`server-rs` 容器重建换 IP 后如遇到 502，重启一次 `tls-nginx` 让它重新解析 upstream 主机名即可。
 
 3. 设置证书目录环境变量并先做配置测试，再启动：
 
    ```sh
    export DSH_CONNECT_TLS_CERT_DIR=/srv/dsh-connect/tls
-   # nginx -t 会真实加载证书文件并解析 upstream，因此需证书已就位、后端 server 已启动：
+   # nginx -t 会真实加载证书文件并解析 upstream，因此需证书已就位、后端 server-rs 已启动：
    docker compose -f deploy/docker-compose.tls-nginx.yml run --rm --no-deps tls-nginx nginx -t
    docker compose -f deploy/docker-compose.tls-nginx.yml up -d
    ```
@@ -175,7 +175,7 @@ Rust Server 的 `SourceIpResolver`（见 `server-rs/crates/domain/src/source_ip.
 ### 方式 B：宿主机 Nginx
 
 1. 将 `deploy/host-nginx/dsh-connect.conf.example` 复制为 `/etc/nginx/conf.d/dsh-connect.conf`，替换域名与证书路径。
-   - 若未运行 `docker-compose.server-rs.yml` 里的 Admin 容器（或任何监听 `127.0.0.1:8080` 的 Admin），把文件末尾 `location /` 内的反代内容改为 `return 404;`。
+   - 若未运行 `docker-compose.yml` 里的 Admin 容器（或任何监听 `127.0.0.1:8080` 的 Admin），把文件末尾 `location /` 内的反代内容改为 `return 404;`。
 2. 校验并重载（宿主机需已安装 Nginx）：
 
    ```sh

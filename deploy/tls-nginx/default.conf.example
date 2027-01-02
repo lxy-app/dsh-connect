@@ -8,14 +8,14 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
-# `server` is the service name in root docker-compose.server.yml, reachable over
+# `server-rs` is the service name in root docker-compose.yml, reachable over
 # the shared backend compose default network. This is plain HTTP only inside the
 # Docker bridge on the same host, never exposed on public interfaces.
 # Note: upstream hostnames resolve at Nginx startup. Start the backend compose
-# project before tls-nginx, and restart tls-nginx after recreating `server` if
+# project before tls-nginx, and restart tls-nginx after recreating `server-rs` if
 # its container IP changed.
 upstream dsh_connect_backend {
-    server server:8787;
+    server server-rs:8787;
     keepalive 32;
 }
 

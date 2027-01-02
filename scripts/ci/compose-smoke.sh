@@ -2,7 +2,7 @@
 # Real Docker Compose smoke test for server-rs + office-preview profile + admin.
 #
 # Isolation & secret hygiene:
-# - Copies docker-compose.server-rs.yml and server-rs/config.example.toml into a
+# - Copies docker-compose.yml and server-rs/config.example.toml into a
 #   fresh mktemp project directory and never reads the repository's .env or
 #   server-rs/config.toml.
 # - Generates random test-only secrets, writes an isolated .env (0600) and
@@ -60,7 +60,7 @@ compose() {
     --project-directory "$WORK" \
     --project-name "$PROJECT_NAME" \
     --env-file "$WORK/.env" \
-    -f "$WORK/docker-compose.server-rs.yml" \
+    -f "$WORK/docker-compose.yml" \
     -f "$WORK/docker-compose.ci-override.yml" \
     --profile office-preview \
     "$@"
@@ -326,9 +326,9 @@ chmod 0711 "$WORK"
 mkdir -p "$WORK/server-rs"
 chmod 0711 "$WORK/server-rs"
 
-cp "$ROOT/docker-compose.server-rs.yml" "$WORK/docker-compose.server-rs.yml"
+cp "$ROOT/docker-compose.yml" "$WORK/docker-compose.yml"
 cp "$ROOT/server-rs/config.example.toml" "$WORK/server-rs/config.example.toml"
-chmod 0600 "$WORK/docker-compose.server-rs.yml" "$WORK/server-rs/config.example.toml"
+chmod 0600 "$WORK/docker-compose.yml" "$WORK/server-rs/config.example.toml"
 
 BOOTSTRAP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 PREVIEW_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
@@ -337,7 +337,7 @@ OWNER_PASSWORD="$(python3 -c 'import secrets; print("CiSmoke" + secrets.token_he
 
 cat > "$WORK/.env" <<EOF
 DSH_CONNECT_PREVIEW_WORKER_TOKEN=${PREVIEW_TOKEN}
-COMPOSE_SMOKE_PG_PASSWORD=${PG_PASSWORD}
+DSH_CONNECT_POSTGRES_PASSWORD=${PG_PASSWORD}
 DSH_CONNECT_HTTP_BIND=127.0.0.1
 DSH_CONNECT_HTTP_PORT=0
 DSH_CONNECT_ADMIN_HTTP_BIND=127.0.0.1
@@ -365,7 +365,7 @@ import tomllib
 template_path, out_path, bootstrap_token, pg_password, owner_email, owner_password, preview_token = sys.argv[1:]
 updates = {
     "bootstrap_token": bootstrap_token,
-    "database_url": f"postgres://dsh:{pg_password}@postgres:5432/dsh_connect_ci?sslmode=disable",
+    "database_url": f"postgres://dsh:{pg_password}@postgres:5432/dsh_connect?sslmode=disable",
     "listen_addr": "0.0.0.0:8787",
     "server_url": "http://127.0.0.1:8787",
     "api_enabled": True,
@@ -425,9 +425,8 @@ PY
 chmod 0444 "$WORK/server-rs/config.toml"
 
 # CI override: unique project-scoped container/image names, build context pointed
-# back at the checkout (source is never copied or mutated), and a PostgreSQL 18
-# service on the default network with healthcheck. Port numbers come from .env
-# (0 = Docker-assigned ephemeral loopback ports) in the base compose file.
+# back at the checkout. Use the base PostgreSQL config and dependency chain
+# without publishing the database port on the CI host.
 python3 - \
   "$WORK/docker-compose.ci-override.yml" \
   "$ROOT" \
@@ -448,17 +447,7 @@ yaml_text = f"""services:
   postgres:
     image: {q(pg_image)}
     container_name: {q(project + "-postgres")}
-    environment:
-      POSTGRES_USER: "dsh"
-      POSTGRES_PASSWORD: ${{COMPOSE_SMOKE_PG_PASSWORD}}
-      POSTGRES_DB: "dsh_connect_ci"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U dsh -d dsh_connect_ci"]
-      interval: 3s
-      timeout: 3s
-      retries: 40
-      start_period: 5s
-    networks: [default]
+    ports: !reset []
   server-rs:
     image: {q(server_image)}
     container_name: {q(project + "-server-rs")}
@@ -467,9 +456,6 @@ yaml_text = f"""services:
       dockerfile: "server-rs/Dockerfile"
       args:
         CARGO_REGISTRY_MIRROR: {q(cargo_mirror)}
-    depends_on:
-      postgres:
-        condition: service_healthy
   preview-worker:
     image: {q(preview_image)}
     container_name: {q(project + "-preview-worker")}

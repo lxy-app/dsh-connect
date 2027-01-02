@@ -109,7 +109,7 @@ make build-server   # 默认 SERVER_IMAGE=lxyapp/dsh-connect-rs:<Cargo workspace
 
 `server-rs/Dockerfile` 与根 `Dockerfile` 默认使用阿里云 crates 稀疏镜像加速本地构建；可通过 `--build-arg CARGO_REGISTRY_MIRROR=` 传空值直连官方 crates.io（或传其他稀疏镜像 URL）。CI 的镜像与 Compose 冒烟构建默认传空值使用官方 crates.io，避免公共镜像 IP 黑名单拦截云端 Runner（本地跑 `compose-smoke.sh` 如需自定义稀疏镜像可设 `COMPOSE_SMOKE_CARGO_REGISTRY_MIRROR`）。
 
-仓库根 `Dockerfile` 是发布与 Compose 使用的构建入口：默认 server 目标与 `preview-worker` 目标均使用 Rust 多阶段构建，运行镜像不含语言编译工具链。`release-server.yml` 发布 `lxyapp/dsh-connect` 与 `lxyapp/dsh-connect-preview-worker` 两个镜像（CI/CD 流水线说明见 [CI/CD 文档](../docs/11-ci-cd.md)）。
+仓库根 `Dockerfile` 用于发布镜像和 Compose 的 Worker 构建，Compose 的 Server 构建使用 `server-rs/Dockerfile`：默认 server 目标与 `preview-worker` 目标均使用 Rust 多阶段构建，运行镜像不含语言编译工具链。`release-server.yml` 发布 `lxyapp/dsh-connect` 与 `lxyapp/dsh-connect-preview-worker` 两个镜像（CI/CD 流水线说明见 [CI/CD 文档](../docs/11-ci-cd.md)）。
 
 镜像使用多阶段 Alpine 构建，运行用户为 UID/GID `10001`。最终运行阶段的 `WORKDIR` 是已归属 `app:app` 的 `/data/attachments`（由下方命令和 Compose 挂载为持久卷），而配置文件仍通过绝对路径挂载到 `/app/config.toml` 并由 `CMD` 的绝对 `--config /app/config.toml` 读取。因此 TOML 里保持相对路径 `attachment_dir = "./dsh-connect-attachments"` 时，容器内会解析到持久卷内的 `/data/attachments/dsh-connect-attachments`，而不是 root 所有的 `/app`；也可以显式写绝对路径 `attachment_dir = "/data/attachments"`。`attachment_dir` 始终相对于进程工作目录解析，裸机运行的相对路径语义不变。
 
@@ -123,22 +123,22 @@ docker run --rm \
   lxyapp/dsh-connect-rs:0.4.2-dev.1
 ```
 
-也可以使用 Compose；先复制 `server-rs/config.example.toml` 为 `server-rs/config.toml`，并填写 PostgreSQL 18、Token、外部 URL 与 Owner 配置：
+根目录 `docker-compose.yml` 默认启动 PostgreSQL 18、Rust Server 和 Admin。先复制 `server-rs/config.example.toml` 为 `server-rs/config.toml`，填写 Token、外部 URL 与 Owner 配置，设置 `listen_addr = "0.0.0.0:8787"`。部署前在根目录 `.env` 设置 `DSH_CONNECT_POSTGRES_PASSWORD`，将同一密码填入 `database_url = "postgres://dsh:PASSWORD@postgres:5432/dsh_connect"`。新库首次启用 API 时还需显式开启迁移。只运行数据库供宿主机开发时用 `make db-up`，TOML 保留宿主机回环地址。
 
 ```sh
-docker compose -f docker-compose.server-rs.yml build
-docker compose -f docker-compose.server-rs.yml up -d
-docker compose -f docker-compose.server-rs.yml ps
+docker compose build
+docker compose up -d
+docker compose ps
 ```
 
-Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-connect-rs-attachments` 挂载到 `WORKDIR` `/data/attachments`，所以示例中的相对 `attachment_dir` 会落在该可写持久卷内。若 Linux 宿主上的 `config.toml` 权限为 `0600` 且属主不是 UID `10001`，容器内 `app` 会读不到配置，可用 `chown 10001:10001 server-rs/config.toml` 调整属主（无需放宽为全局可读）。Server 不读取 `.env`（Compose 的 `env_file` / 变量插值只作用于 Compose 自身与 Nginx/Worker 容器环境）。Compose 默认将宿主端口绑定到 loopback `127.0.0.1`（Server 与 Admin Nginx 均如此）：`DSH_CONNECT_HTTP_PORT` / `DSH_CONNECT_ADMIN_HTTP_PORT` 控制宿主端口，`DSH_CONNECT_HTTP_BIND` / `DSH_CONNECT_ADMIN_HTTP_BIND` 可显式覆盖绑定地址；8787 端口已被占用时可在根目录 `.env` 把 `DSH_CONNECT_HTTP_PORT` 设为 8788。同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
+Compose 将 TOML 只读挂载到 `/app/config.toml`，并将命名卷 `dsh-connect-rs-attachments` 挂载到 `WORKDIR` `/data/attachments`，所以示例中的相对 `attachment_dir` 会落在该可写持久卷内。若 Linux 宿主上的 `config.toml` 权限为 `0600` 且属主不是 UID `10001`，容器内 `app` 会读不到配置，可用 `chown 10001:10001 server-rs/config.toml` 调整属主（无需放宽为全局可读）。Server 不读取 `.env`（Compose 只向 PostgreSQL、Nginx 与 Worker 传入各自需要的变量）。Compose 默认将宿主端口绑定到 loopback `127.0.0.1`（Server 与 Admin Nginx 均如此）：`DSH_CONNECT_HTTP_PORT` / `DSH_CONNECT_ADMIN_HTTP_PORT` 控制宿主端口，`DSH_CONNECT_HTTP_BIND` / `DSH_CONNECT_ADMIN_HTTP_BIND` 可显式覆盖绑定地址；8787 端口已被占用时可在根目录 `.env` 把 `DSH_CONNECT_HTTP_PORT` 设为 8788。同时应让 TOML 的 `server_url` 反映实际外部地址和端口。
 
 可选 Office Worker 使用根目录 `Dockerfile` 的 `preview-worker` target，产物为 Rust 二进制：
 
 ```sh
 docker build --target preview-worker \
   --tag lxyapp/dsh-connect-preview-worker:0.4.2-dev.1 .
-docker compose -f docker-compose.server-rs.yml --profile office-preview up -d
+docker compose --profile office-preview up -d
 ```
 
 启用 Compose profile 前，在根目录 `.env` 设置独立 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，并在挂载的 TOML 中设置相同的 `preview_worker_token` 与 `preview_worker_url = "http://preview-worker:8788"`。Worker 不发布宿主机端口，只与 Server 加入无外网的 `preview-internal` 网络。
@@ -646,7 +646,7 @@ invitation_smtp_timeout_ms = 15000        # 默认 15000（15s），必须 > 0
 上线与生产运行前剩余边界（详见 [TODO.md](TODO.md)「生产运行加固与验收」）：
 
 - Nginx 反代已完成本地 `nginx -t`、自签 CA 的 HTTPS health 与 WSS echo；真实公网域名、受信 CA、ACME 续期和长稳仍需验收。原生 Rust TLS listener 不是当前选择的终止路径。
-- 现存冒烟脚本：`scripts/ci/compose-smoke.sh`（在隔离临时目录中用 `docker-compose.server-rs.yml` 构建 Server/Admin/Worker 镜像并验证健康、Admin 代理、Worker 内部网络/token 与优雅停机）与 `scripts/ci/docker-smoke.sh`（容器镜像运行冒烟）。历史本机运行结果不代表后续每次提交结果；GitHub Actions 云端运行状态以实际 workflow run 为准。`durable_recovery` 与 `cli_server` 真实进程测试的 `DSH_CONNECT_REQUIRE_SERVER_E2E=1` 强制门尚未接入 `ci.yml`。
+- 现存冒烟脚本：`scripts/ci/compose-smoke.sh`（在隔离临时目录中用 `docker-compose.yml` 构建 Server/Admin/Worker 镜像并验证健康、Admin 代理、Worker 内部网络/token 与优雅停机）与 `scripts/ci/docker-smoke.sh`（容器镜像运行冒烟）。历史本机运行结果不代表后续每次提交结果；GitHub Actions 云端运行状态以实际 workflow run 为准。`durable_recovery` 与 `cli_server` 真实进程测试的 `DSH_CONNECT_REQUIRE_SERVER_E2E=1` 强制门尚未接入 `ci.yml`。
 - 真实 DSH Host/Agent（含所需挂载服务与模型凭据）、真实 Mobile/鸿蒙、公网 HTTPS/WSS、长稳与故障演练尚未完成；完成这些验收前，不宣称生产长稳可用或端到端 exactly-once。
 
 根 `Dockerfile` 默认主镜像与 `preview-worker` 目标以及 `release-server.yml` 发布的 `lxyapp/dsh-connect`、`lxyapp/dsh-connect-preview-worker` 镜像均为 Rust 产物（`server-rs/Dockerfile` 另提供 `0.4.2-dev.1` 开发镜像构建方式）。业务配置统一通过挂载的 TOML（`/app/config.toml`）提供，Admin 静态站点由 `apps/admin/Dockerfile` 或 Compose 的 `admin` 服务部署。

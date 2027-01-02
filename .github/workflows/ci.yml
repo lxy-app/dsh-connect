@@ -88,8 +88,7 @@ jobs:
             docker:
               - 'Dockerfile'
               - '.dockerignore'
-              - 'docker-compose.server.yml'
-              - 'docker-compose.server-rs.yml'
+              - 'docker-compose.yml'
               - 'server-rs/**'
               - 'apps/admin/**'
               - 'protocol/**'
@@ -376,17 +375,17 @@ jobs:
       - name: Validate Compose configurations
         run: |
           set -euo pipefail
-          if [[ -e .env || -L .env ]]; then
-            echo 'Unexpected .env in CI workspace; refusing to overwrite it.' >&2
-            exit 1
-          fi
-          empty_env="$(mktemp)"
-          trap 'rm -f "$empty_env" .env' EXIT
-          : > .env
-          for compose_file in docker-compose.server.yml docker-compose.server-rs.yml; do
-            docker compose --env-file "$empty_env" -f "$compose_file" config -q
-            docker compose --env-file "$empty_env" -f "$compose_file" --profile office-preview config -q
-          done
+          docker compose --env-file /dev/null config -q
+          docker compose --env-file /dev/null --profile office-preview config -q
+          docker compose --env-file /dev/null config -q postgres
+          docker compose --env-file /dev/null --profile office-preview config --format json | python3 -c '
+          import json, sys
+          services = json.load(sys.stdin)["services"]
+          for service, dependency in [("server-rs", "postgres"), ("admin", "server-rs")]:
+              assert services[service]["depends_on"][dependency]["condition"] == "service_healthy"
+          assert "DSH_CONNECT_POSTGRES_PASSWORD" not in services["preview-worker"]["environment"]
+          assert services["postgres"]["ports"][0]["host_ip"] == "127.0.0.1"
+          '
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

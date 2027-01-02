@@ -1,6 +1,6 @@
 # Host-level Nginx HTTPS/WSS termination example (place in /etc/nginx/conf.d/dsh-connect.conf).
 # Here Nginx runs directly on the Linux host (not inside Docker).
-# Backend is published ONLY on 127.0.0.1:8787 by docker-compose.server.yml.
+# Backend is published ONLY on 127.0.0.1:8787 by docker-compose.yml.
 # Replace connect.example.com with your real public DNS name and adjust TLS paths.
 
 map $http_upgrade $connection_upgrade {
@@ -115,7 +115,7 @@ server {
 
     # Optional same-origin Web Admin on the same domain: forward non-/v1 paths to
     # the Admin container's Nginx (published on 127.0.0.1:8080 by
-    # docker-compose.server-rs.yml). /v1 and /healthz above are handled directly
+    # docker-compose.yml). /v1 and /healthz above are handled directly
     # by this host Nginx, so API requests traverse only ONE proxy hop.
     # If you do not run the Admin container, replace the proxy_pass lines below
     # with `return 404;` (or delete `location /`).

@@ -1,14 +1,14 @@
 # Production HTTPS/WSS termination example with a dedicated Nginx container.
 #
-# This is a STANDALONE Compose file, not an override of docker-compose.server.yml:
+# This is a STANDALONE Compose file, not an override of docker-compose.yml:
 # it never changes the backend service's ports, health/dependency semantics, or
 # networks. Backend port 8787 remains published only on 127.0.0.1 by the root
-# docker-compose.server.yml.
+# docker-compose.yml.
 #
 # Example startup order on the target Linux host (not run in CI / not Docker-tested
 # in this repository change):
 #   # 1. Start backend on a known Compose project name (network: dsh-connect_default).
-#   docker compose -p dsh-connect -f docker-compose.server.yml up -d
+#   docker compose -p dsh-connect up -d server-rs
 #   # 2. Put fullchain.pem and privkey.pem in deploy/tls-certs/ (or set
 #   #    DSH_CONNECT_TLS_CERT_DIR to your external certificate directory), edit the
 #   #    server_name / SSL paths in tls-nginx/default.conf.example, then start edge TLS.
@@ -48,6 +48,6 @@ services:
 networks:
   dsh-backend:
     external: true
-    # Default network created by `docker compose -p dsh-connect -f docker-compose.server.yml`.
+    # Default network created by `docker compose -p dsh-connect -f docker-compose.yml`.
     # Check with `docker network ls` and override via DSH_CONNECT_BACKEND_NETWORK.
     name: ${DSH_CONNECT_BACKEND_NETWORK:-dsh-connect_default}

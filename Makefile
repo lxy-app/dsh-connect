@@ -67,16 +67,17 @@ help:
 # ---------- 数据库 ----------
 
 db-up:
-	docker-compose up -d
-	@echo "等待 PostgreSQL 就绪…"
-	@until docker exec dsh-connect-postgres pg_isready -U dsh -d dsh_connect >/dev/null 2>&1; do sleep 1; done
-	@echo "PostgreSQL 18 已就绪：postgres://dsh:dsh@127.0.0.1:5432/dsh_connect"
+	docker-compose up -d --wait postgres
+	docker-compose port postgres 5432
 
 db-down:
-	docker-compose down
+	docker-compose stop postgres
 
 db-reset:
-	docker-compose down -v
+	@# Never use project-wide down -v here: the Server also owns an attachment volume.
+	@volume="$$(docker-compose config --format json postgres | python3 -c 'import json, sys; print(json.load(sys.stdin)["volumes"]["dsh-connect-pgdata"]["name"])')" && \
+		docker-compose rm --stop --force postgres && \
+		docker volume rm "$$volume"
 
 # ---------- 测试 ----------
 

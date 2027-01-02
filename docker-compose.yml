@@ -1,11 +1,7 @@
-# Local development infrastructure for DSH Connect.
-#
-#   docker compose up -d
-#
-# PostgreSQL 18 is the only supported server version: the schema relies on
-# features (generated identity, `WITH (FORCE)` drops in tests) that are not
-# available on older majors.
-
+# PostgreSQL only: docker compose up -d postgres
+# Full stack: configure server-rs/config.toml, then docker compose up -d --build.
+# Use postgres:5432 in database_url and 0.0.0.0:8787 in listen_addr.
+# The default database password is for local development only.
 services:
   postgres:
     image: docker.m.daocloud.io/library/postgres:18
@@ -13,23 +9,109 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: dsh
-      POSTGRES_PASSWORD: dsh
+      POSTGRES_PASSWORD: ${DSH_CONNECT_POSTGRES_PASSWORD:-dsh}
       POSTGRES_DB: dsh_connect
       # Deterministic collation keeps ORDER BY stable across machines.
       LANG: C.UTF-8
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DSH_CONNECT_POSTGRES_PORT:-5432}:5432"
     volumes:
       # PostgreSQL 18+ expects a single mount at /var/lib/postgresql and puts the
       # cluster in a major-version subdirectory (PGDATA=/var/lib/postgresql/18/docker).
       # Mounting /var/lib/postgresql/data directly makes the image refuse to start.
       - dsh-connect-pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dsh -d dsh_connect"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U dsh -d dsh_connect"]
       interval: 5s
       timeout: 5s
       retries: 20
       start_period: 10s
 
+  server-rs:
+    image: ${DSH_CONNECT_SERVER_IMAGE:-lxyapp/dsh-connect-rs:0.4.2-dev.1}
+    build:
+      context: .
+      dockerfile: server-rs/Dockerfile
+      args:
+        IMAGE_VERSION: 0.4.2-dev.1
+    container_name: dsh-connect-rs
+    restart: unless-stopped
+    ports:
+      # Loopback-only plaintext host bind by default. Set DSH_CONNECT_HTTP_PORT=8788
+      # when another service uses 8787, and terminate public traffic with HTTPS/WSS.
+      # Override DSH_CONNECT_HTTP_BIND only for an explicit trusted-network bind.
+      - "${DSH_CONNECT_HTTP_BIND:-127.0.0.1}:${DSH_CONNECT_HTTP_PORT:-8787}:8787"
+    volumes:
+      - type: bind
+        source: ./server-rs/config.toml
+        target: /app/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+      - dsh-connect-rs-attachments:/data/attachments
+    extra_hosts:
+      # Supports database_url using host.docker.internal in the mounted TOML.
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stop_grace_period: 60s
+    networks: [default, preview-internal]
+
+  # Optional Rust Office converter. Set preview_worker_url =
+  # "http://preview-worker:8788" and the same preview_worker_token in config.toml.
+  preview-worker:
+    image: ${DSH_CONNECT_PREVIEW_WORKER_IMAGE:-lxyapp/dsh-connect-preview-worker:0.4.2-dev.1}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: preview-worker
+    container_name: dsh-connect-preview-worker-rs
+    restart: unless-stopped
+    profiles: [office-preview]
+    init: true
+    # Pass only Worker settings, never database or deployment credentials.
+    environment:
+      DSH_CONNECT_PREVIEW_WORKER_TOKEN:
+      DSH_CONNECT_PREVIEW_TIMEOUT:
+      DSH_CONNECT_PREVIEW_CONCURRENCY:
+      DSH_CONNECT_MAX_PREVIEW_BYTES:
+      DSH_CONNECT_PREVIEW_LISTEN_ADDR: 0.0.0.0:8788
+      DSH_CONNECT_PREVIEW_SOFFICE: soffice
+      HOME: /tmp
+    stop_grace_period: 15s
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [preview-internal]
+
+  admin:
+    image: lxyapp/dsh-connect-admin:0.4.1-dev
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+      args:
+        IMAGE_VERSION: 0.4.1-dev
+    container_name: dsh-connect-admin
+    restart: unless-stopped
+    environment:
+      # The browser uses same-origin /v1 requests; Nginx forwards them to Rust.
+      DSH_CONNECT_RUST_UPSTREAM: ${DSH_CONNECT_RUST_UPSTREAM:-http://server-rs:8787}
+    ports:
+      # Admin's own Nginx is also plaintext HTTP; keep it loopback-only unless
+      # explicitly overridden, and put a TLS reverse proxy in front for public use.
+      - "${DSH_CONNECT_ADMIN_HTTP_BIND:-127.0.0.1}:${DSH_CONNECT_ADMIN_HTTP_PORT:-8080}:8080"
+    depends_on:
+      server-rs:
+        condition: service_healthy
+
+networks:
+  preview-internal:
+    internal: true
+
 volumes:
   dsh-connect-pgdata:
+  dsh-connect-rs-attachments:

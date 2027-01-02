@@ -29,9 +29,9 @@
 | **预览 Worker** | `server-rs/crates/preview-worker` | 仅做 Office → PDF 转换（LibreOffice Headless），无状态、无 DB、不持久化 | Rust 二进制 `dsh-connect-preview-worker`；可选 Compose profile `office-preview` |
 | **移动端** | `apps/mobile/`（iOS/Android，Expo SDK 58）、`apps/mobile-harmony/`（鸿蒙，SDK 55 + RNOH） | 渲染附件卡、按需下载原件或 `/preview` PDF、有界轮询 202、本地缓存 + ETag 重验、本地阅读器渲染、显式保存导出 | 两个独立壳；通用类型/部分纯逻辑在 `apps/mobile-shared/` |
 
-部署隔离要点（`docker-compose.server.yml`、`docker-compose.server-rs.yml`）：
+部署隔离要点（`docker-compose.yml`）：
 
-- 主 Server 挂载持久命名卷 `/data/attachments`（`dsh-connect-attachments` 或 `dsh-connect-rs-attachments`），同时接入 `default` 网络和 `preview-internal` 网络。
+- 主 Server 挂载持久命名卷 `/data/attachments`（`dsh-connect-rs-attachments`），同时接入 `default` 网络和 `preview-internal` 网络。
 - `preview-worker` 只属于 `office-preview` profile，**只接入 `internal: true` 的 `preview-internal` 网络**（无外网、边缘 Nginx 不接入、不发布宿主机端口）。
 - `preview-worker` 容器配置：`init: true`、`read_only: true`（只读根文件系统）、`tmpfs: /tmp:size=512m,mode=1777`、`cap_drop: [ALL]`、`security_opt: [no-new-privileges:true]`、`HOME=/tmp`。
 
@@ -395,7 +395,7 @@ soffice --headless --nologo --nodefault --nofirststartwizard --nolockcheck \
 |---|---|---|---|
 | **桌面工作区 / DSH 附件库**（事实源） | 工作区文件系统路径；Host `ctx.attachments` 存储 | 原始文件 | **是**。dsh-connect 从不删除桌面文件 |
 | **Connector 附件索引** | 进程内存 `AttachmentIndex`（JS `Map`） | `att_id → 路径/ref + baseline`（无文件字节） | **否**。不落盘；重启清空；每会话 500 条上限 |
-| **主 Server 原件 blob** | `<attachment_dir>/<sha256前2位>/<sha256>`<br>· Docker：`/data/attachments`（镜像 `WORKDIR`），挂命名卷 `dsh-connect-attachments` / `dsh-connect-rs-attachments`<br>· 裸机：代码默认相对路径 `dsh-connect-attachments`，示例 TOML `./dsh-connect-attachments` | 桌面拉取原件 + 手机上行原件（内容寻址、跨附件跨会话去重） | **是（文件系统）**，容器重启/重建不丢（卷不被删的前提下）。文件字节**不进数据库** |
+| **主 Server 原件 blob** | `<attachment_dir>/<sha256前2位>/<sha256>`<br>· Docker：`/data/attachments`（镜像 `WORKDIR`），挂命名卷 `dsh-connect-rs-attachments`<br>· 裸机：代码默认相对路径 `dsh-connect-attachments`，示例 TOML `./dsh-connect-attachments` | 桌面拉取原件 + 手机上行原件（内容寻址、跨附件跨会话去重） | **是（文件系统）**，容器重启/重建不丢（卷不被删的前提下）。文件字节**不进数据库** |
 | **主 Server 派生 PDF 缓存** | `<attachment_dir>/previews/<key前2位>/<key>.pdf` | Office 转出的 PDF | **是（文件系统）**，与原件在同一个附件卷里，重启仍在；**无 DB 记录** |
 | **PostgreSQL 18** | `session_attachments`、`attachment_blobs` | 元数据：id、device/session/workspace/mobile_device 归属、kind/name/mime/bytes、`sha256`、`state`、`error_code`、`created_at/updated_at/expires_at`；blob 的 `storage_path`、`last_used_at` | **是（数据库）**，但**不存文件字节** |
 | **preview-worker** | 系统临时目录 `/tmp/dsh-connect-preview-<rand>/`（容器内为 tmpfs）下的 `source.<ext>`、`profile/`、`source.pdf` | 单次转换的输入、LibreOffice 配置和输出 | **否（纯临时）**。任务结束/失败/取消即删目录；容器重启 tmpfs 全清；无 DB、无附件卷 |
@@ -499,7 +499,7 @@ soffice --headless --nologo --nodefault --nofirststartwizard --nolockcheck \
 | Rust Worker 转换服务 | `server-rs/crates/preview-worker/src/worker.rs`（`execute` :117、`convert` handler :216、`authorized` :264、`write_input` :287、`read_converted_pdf` :323）、`converter.rs`（`convert` :32、`command_spec` :227）、`config.rs` |
 | 主线 App 预览策略与下载缓存 | `apps/mobile/src/lib/attachment-preview.ts`、`apps/mobile/src/lib/attachment-document.ts`、`apps/mobile/src/lib/attachment-original.ts`、`apps/mobile/src/lib/attachment-loading.ts`、`apps/mobile/src/components/attachment-document-preview.native.tsx`、`apps/mobile/src/providers/mobile-session-provider.tsx`（缓存清理 :432） |
 | 鸿蒙壳文档预览 | `apps/mobile-harmony/src/lib/attachment-documents.ts`、`apps/mobile-harmony/src/lib/attachment-document-loader.ts`、`apps/mobile-harmony/src/lib/attachment-original.ts` |
-| 部署与配置 | `Dockerfile`（Worker target :27-47、`server-runtime` :54-73）、`docker-compose.server.yml`、`docker-compose.server-rs.yml`、`server-rs/config.example.toml` |
+| 部署与配置 | `Dockerfile`（Worker target :27-47、`server-runtime` :54-73）、`docker-compose.yml`、`server-rs/config.example.toml` |
 
 ---
 
