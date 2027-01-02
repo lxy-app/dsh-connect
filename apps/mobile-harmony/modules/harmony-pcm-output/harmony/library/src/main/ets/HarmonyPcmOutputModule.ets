@@ -6,7 +6,11 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 
 const SAMPLE_RATE: number = 24_000;
-const MAX_QUEUE_BYTES: number = 512 * 1024;
+const MAX_QUEUE_BYTES: number = 1024 * 1024;
+// 24 kHz * 2 bytes = 48,000 B/s: 96,000 bytes is about 2 seconds of PCM.
+const PREBUFFER_BYTES: number = 96_000;
+// Never hold audio indefinitely in rebuffering when the link is slow; resume once a full frame exists after 3 s.
+const PREBUFFER_MAX_WAIT_MS: number = 3_000;
 const MAX_WRITE_BYTES: number = 64 * 1024 * 1024;
 const BACKGROUND_PLAYBACK_MODE: string = 'audioPlayback';
 const MEDIA_SESSION_TAG: string = 'DshConnectPcmTts';
@@ -47,6 +51,10 @@ export class HarmonyPcmOutputModule extends ExpoModule {
   private playing: boolean = false;
   private paused: boolean = false;
   private finishing: boolean = false;
+  private startedOnce: boolean = false;
+  private rebuffering: boolean = false;
+  private rebufferSince: number = 0;
+  private firstAudioAt: number = 0;
   private epoch: number = 0;
   private playbackRate: number = 1;
   private mediaSession?: avSession.AVSession;
@@ -145,12 +153,35 @@ export class HarmonyPcmOutputModule extends ExpoModule {
       this.queue.push(new PcmChunk(copy, 0));
       this.queuedBytes += count;
       position += count;
-      if (!this.playing && !this.paused) await this.startPlayback(renderer, epoch);
+      if (this.firstAudioAt === 0) this.firstAudioAt = Date.now();
+      // Trigger prebuffer checks without blocking write() on renderer.start/IPC; new bytes keep arriving through write().
+      this.scheduleOutputSync();
     }
+  }
+
+  private scheduleOutputSync(): void {
+    // startPlayback already emits onError on failure.
+    this.enqueue(() => this.syncOutput()).catch((): void => {});
+  }
+
+  /** Runs on operationTail; serializes renderer start decisions against pause/stop. */
+  private async syncOutput(): Promise<void> {
+    const renderer = this.renderer;
+    if (!renderer || this.paused || this.playing) return;
+    if (!this.canReleaseBuffer()) return;
+    await this.startPlayback(renderer, this.epoch);
+  }
+
+  private canReleaseBuffer(): boolean {
+    if (this.queuedBytes === 0) return false;
+    if (this.finishing || this.queuedBytes >= PREBUFFER_BYTES) return true;
+    const since = this.rebuffering ? this.rebufferSince : this.firstAudioAt;
+    return since > 0 && Date.now() - since >= PREBUFFER_MAX_WAIT_MS;
   }
 
   private async startPlayback(renderer: audio.AudioRenderer, epoch: number): Promise<void> {
     if (!this.playbackStart) {
+      this.startedOnce = true;
       this.playbackStart = renderer.start().then(async (): Promise<void> => {
         if (epoch !== this.epoch || this.renderer !== renderer) return;
         this.playing = true;
@@ -169,15 +200,32 @@ export class HarmonyPcmOutputModule extends ExpoModule {
 
   private fill(buffer: ArrayBuffer, renderer: audio.AudioRenderer, epoch: number): audio.AudioDataCallbackResult {
     if (epoch !== this.epoch || this.renderer !== renderer) return audio.AudioDataCallbackResult.INVALID;
+    if (this.paused) return audio.AudioDataCallbackResult.INVALID;
+
+    if (!this.finishing) {
+      if (this.rebuffering) {
+        const timedOut = Date.now() - this.rebufferSince >= PREBUFFER_MAX_WAIT_MS;
+        // Rebuffering is a closed gate: hold data until the 2 s pool refills (or times out with at least one full frame).
+        if (this.queuedBytes >= PREBUFFER_BYTES || (timedOut && this.queuedBytes >= buffer.byteLength)) {
+          this.rebuffering = false;
+          this.rebufferSince = 0;
+        } else {
+          return audio.AudioDataCallbackResult.INVALID;
+        }
+      }
+      if (this.queuedBytes < buffer.byteLength) {
+        // Underrun starts here: close the gate immediately instead of dripping one small chunk at a time.
+        this.rebuffering = true;
+        this.rebufferSince = Date.now();
+        return audio.AudioDataCallbackResult.INVALID;
+      }
+    }
+
     if (this.queuedBytes === 0) {
-      // INVALID buffers are not played; never enqueue silence frames while waiting or draining.
-      if (this.finishing && !this.paused) this.beginDrain(renderer, epoch);
+      if (this.finishing) this.beginDrain(renderer, epoch);
       return audio.AudioDataCallbackResult.INVALID;
     }
-    if (!this.finishing && this.queuedBytes < buffer.byteLength) {
-      // Keep partial frames in our queue until they fill a whole callback buffer; Audio Kit flags partial VALID buffers as glitches.
-      return audio.AudioDataCallbackResult.INVALID;
-    }
+
     const output = new Uint8Array(buffer);
     let offset = 0;
     while (offset < output.byteLength && this.queue.length > 0) {
@@ -231,6 +279,11 @@ export class HarmonyPcmOutputModule extends ExpoModule {
     this.finishing = true;
     // A paused renderer must stay paused. Completion is reported after resume drains it.
     if (this.paused) return;
+    this.rebuffering = false;
+    if (!this.playing) {
+      // Short inputs shorter than PREBUFFER_BYTES still start immediately once finish() arrives.
+      if (this.queuedBytes > 0) await this.startPlayback(renderer, this.epoch);
+    }
     if (!this.playing && this.queue.length === 0) {
       await this.enqueue(() => this.stopInternal(true));
       this.sendEvent('onFinished', { epoch });
@@ -254,11 +307,17 @@ export class HarmonyPcmOutputModule extends ExpoModule {
     const renderer = this.renderer;
     if (!renderer || !this.paused) return;
     this.paused = false;
-    if (this.playing) await renderer.start();
-    else if (this.queue.length > 0) await this.startPlayback(renderer, this.epoch);
+    if (this.playing) {
+      await renderer.start();
+    } else if (this.finishing && this.queuedBytes > 0) {
+      await this.startPlayback(renderer, this.epoch);
+    } else {
+      // Still in the prebuffer phase: resume refilling and start only when the water level is ready.
+      this.scheduleOutputSync();
+    }
     await this.updateMediaPlaybackState();
     await this.queueBackgroundTaskSync();
-    this.sendEvent('onStateChange', { epoch: this.epoch, state: this.playing ? 'playing' : 'idle' });
+    if (this.playing) this.sendEvent('onStateChange', { epoch: this.epoch, state: 'playing' });
     if (this.finishing && this.queuedBytes === 0) this.beginDrain(renderer, this.epoch);
   }
 
@@ -348,6 +407,10 @@ export class HarmonyPcmOutputModule extends ExpoModule {
     this.playing = false;
     this.paused = false;
     this.finishing = false;
+    this.startedOnce = false;
+    this.rebuffering = false;
+    this.rebufferSince = 0;
+    this.firstAudioAt = 0;
     this.wakeWriters();
     try {
       if (renderer) {

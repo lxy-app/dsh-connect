@@ -152,7 +152,7 @@ apps/mobile-harmony/
 
 ## 会话朗读：连续 PCM 与回退
 
-- 火山 Agent Plan TTS 优先使用 `harmony-pcm-output` 的单个 ArkTS `AudioRenderer`：WebSocket 一次发送完整回复文本，持续接收 24 kHz/单声道/Int16 PCM；网络包只做 16-bit 采样对齐即即时写入原生有界队列（不攒满 1 秒大块才投递），原生队列满时由 `write` 背压限流；原生 `writeData` 回调在不足一帧时返回 `INVALID` 等待重试而非塞入静音帧，避免断供接缝的杂音与卡顿。首个音频帧写入后开播，不等整篇 MP3 合成完成。仅在首声之前失败、原生模块缺失或倍速超出原生支持范围时，回退现有整篇 HTTP MP3；已出声后失败不从头重播。暂停与取消由现有会话状态机控制。
+- 火山 Agent Plan TTS 优先使用 `harmony-pcm-output` 的单个 ArkTS `AudioRenderer`：WebSocket 一次发送完整回复文本，持续接收 24 kHz/单声道/Int16 PCM；网络包只做 16-bit 采样对齐即即时写入原生 1 MiB 有界队列（不攒满 1 秒大块才投递），原生队列满时由 `write` 背压限流；原生先蓄满约 2 秒起播预缓冲（或 `finish` 短句直接起播，弱网最多等 3 秒）才启动 `AudioRenderer`，欠载后关闸重新蓄水再连续播放而非滴一口播一口，避免断供接缝的卡顿与顿挫，内部重缓冲不改变界面播放状态。不等整篇 MP3 合成完成。仅在首声之前失败、原生模块缺失或倍速超出原生支持范围时，回退现有整篇 HTTP MP3；已出声后失败不从头重播。暂停与取消由现有会话状态机控制。
 - 可选 DSH 原生语音复用同一 16 kHz 录音模块与 `harmony-pcm-output`：ASR 边录边分片上传，松手后由桌面完整转写；TTS 仅对持久 assistant 回复逐帧拉取 24 kHz PCM，轻点暂停时保留本地播放位置和缓冲并暂停拉取，续播沿用同一播放会话。未拉取完的流长时间暂停后可能因桌面空闲超时失效。DSH 朗读不使用火山缓存、倍速或任意文本试听。需要桌面和账号策略同时授予 `speech`，撤销或停止会通知 Connector 取消 Host 工作；静态检查不等同该路径的真机验收。
 - 流式连接中的首包、帧间超时与完整完成标记仍由 `volc-tts-stream` 检查；PCM 只在整篇音频成功接收后发布为完整缓存。HTTP 同 key 缓存发布等待可由当前播放取消，但不会取消其他等待者的发布任务。TTS Endpoint 只允许 HTTPS/WSS，以免明文发送 API Key；开发构建仅记录时长与文本长度，不记录正文或 API Key。
 - 2026-11-28 SGT-AL00 真机反馈：PCM 流式首声快、播报连续；退后台朗读停止、回前台继续。原因是新建的 AudioRenderer 不被 Expo Audio 的后台任务统计，已有 `audioPlayback` 声明并不替自研播放器保活。PCM 模块现自行激活 AVSession，并只在后台且仍播放时申请 `audioPlayback` 长时任务；暂停、回前台、结束时释放任务。此修复需重新构建签名 HAP 并真机复测，尤其注意 PCM 与 HTTP MP3 回退在同一 Ability 上的后台任务切换。
