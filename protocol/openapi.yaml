@@ -1880,6 +1880,10 @@ paths:
         Session metadata is aggregated per desktop with an effective user-policy `read`
         scope and filtered to authorized workspace ids. Offline desktops are
         reported in `warnings` instead of failing the whole request.
+
+        Paging is opt-in: without `limit` the response is the full aggregate
+        (backward compatible). With `limit`, at most `limit` sessions sorted by
+        `updatedAt` descending are returned and `nextCursor` names the next page.
       security:
         - mobileBearer: []
       parameters:
@@ -1891,6 +1895,16 @@ paths:
           in: query
           required: false
           schema: {type: string}
+        - name: limit
+          in: query
+          required: false
+          description: Page size (1..200; larger values are clamped). Omit to receive the full aggregate.
+          schema: {type: integer, minimum: 1, maximum: 200}
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque keyset cursor returned as `nextCursor`.
+          schema: {type: string, maxLength: 4096}
       responses:
         "200":
           description: Filtered session metadata and per-device warnings.

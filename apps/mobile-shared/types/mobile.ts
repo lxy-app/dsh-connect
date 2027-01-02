@@ -125,6 +125,8 @@ export type MobileAccessWarning = {
 export type MobileSessionList = {
   sessions: MobileSession[];
   warnings: MobileAccessWarning[];
+  /** Opaque keyset cursor for the next page; present only when paging was requested and more sessions remain. */
+  nextCursor?: string;
 };
 
 /** Omitted means follow the selected desktop's default; never normalize it to standard. */

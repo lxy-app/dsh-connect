@@ -516,6 +516,10 @@
             "$ref": "#/$defs/MobileSessionView"
           }
         },
+        "nextCursor": {
+          "type": "string",
+          "description": "Opaque keyset cursor for the next page. Present only when the request opted into paging with \`limit\` and more sessions remain."
+        },
         "warnings": {
           "type": "array",
           "items": {

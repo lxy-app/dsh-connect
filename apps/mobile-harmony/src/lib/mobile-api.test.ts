@@ -7,6 +7,7 @@ import {
   getMobileAccessOverview,
   getMobileOwnedDevices,
   getMobileSessionModel,
+  getMobileSessions,
   getSessionPreset,
   getMobileTranscript,
   getMobileMessageContent,
@@ -83,6 +84,38 @@ test('an externally aborted request reports cancelled, not timeout', async (t) =
     assert.equal(error.retryable, false);
     return true;
   });
+});
+
+test('session list forwards paging parameters and surfaces nextCursor', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({
+      sessions: [], warnings: [], nextCursor: 'cursor-abc',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const page = await getMobileSessions('https://connect.example.com', 'mobile-token', {
+    deviceId: 'dev-1', limit: 50, cursor: 'cursor-prev',
+  });
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/sessions?deviceId=dev-1&limit=50&cursor=cursor-prev');
+  assert.equal(page.nextCursor, 'cursor-abc');
+});
+
+test('session list without limit keeps the unpaged contract', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({ sessions: [], warnings: [] }), { status: 200 });
+  };
+
+  const page = await getMobileSessions('https://connect.example.com', 'mobile-token');
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/sessions');
+  assert.equal('nextCursor' in page, false);
 });
 
 test('getMobileMessageContent requests UTF-8 slices and validates byte spans', async (t) => {
