@@ -367,11 +367,14 @@ export async function getMobileWorkspaces(
 export async function getMobileSessions(
   serverUrl: string,
   accessToken: string,
-  filter: { deviceId?: string; workspaceId?: string } = {},
+  filter: { deviceId?: string; workspaceId?: string; limit?: number; cursor?: string } = {},
 ): Promise<MobileSessionList> {
   const query = new URLSearchParams();
   if (filter.deviceId) query.set('deviceId', filter.deviceId);
   if (filter.workspaceId) query.set('workspaceId', filter.workspaceId);
+  // Paging is opt-in: without `limit` the Server returns the full aggregate.
+  if (filter.limit !== undefined) query.set('limit', String(filter.limit));
+  if (filter.cursor) query.set('cursor', filter.cursor);
   const encoded = query.toString();
   const suffix = encoded ? `?${encoded}` : '';
   const payload = await requestJSON(serverUrl, `/v1/mobile/sessions${suffix}`, {
@@ -1164,6 +1167,7 @@ function parseSessionList(value: unknown): MobileSessionList {
   return {
     sessions: value.sessions.map(parseSession),
     warnings: Array.isArray(value.warnings) ? value.warnings.map(parseWarning) : [],
+    ...(typeof value.nextCursor === 'string' && value.nextCursor ? { nextCursor: value.nextCursor } : {}),
   };
 }
 

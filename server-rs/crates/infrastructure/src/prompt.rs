@@ -1,4 +1,4 @@
-use std::error::Error;
+use std::{collections::HashSet, error::Error};
 
 use async_trait::async_trait;
 use dsh_connect_app::{
@@ -76,6 +76,170 @@ impl EventAuthorizer for PgPromptAuthorizer {
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<Scope>, PromptAccessError> {
         self.scopes_for(actor, device_id, workspace_id).await
+    }
+
+    /// Resolves every requested workspace of one desktop with a fixed number of
+    /// queries instead of one round trip per workspace. Semantics match
+    /// `effective_scopes` for each workspace exactly.
+    async fn effective_scopes_for(
+        &self,
+        actor: &CommandActor,
+        device_id: &DeviceId,
+        workspace_ids: &[WorkspaceId],
+    ) -> Result<Vec<(WorkspaceId, Vec<Scope>)>, PromptAccessError> {
+        if workspace_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let record = sqlx::query_as::<_, (String, Option<String>, String, String)>(
+            "SELECT status, owner_user_id, scopes::text, workspaces::text
+             FROM devices WHERE id = $1",
+        )
+        .bind(device_id.as_str())
+        .fetch_optional(self.database.pool())
+        .await
+        .map_err(PromptAccessError::storage)?;
+        let Some((status, owner, device_scopes_json, workspaces_json)) = record else {
+            return Ok(workspace_ids
+                .iter()
+                .cloned()
+                .map(|id| (id, Vec::new()))
+                .collect());
+        };
+        if status == "revoked" || status == "waiting_desktop_authorization" {
+            return Ok(workspace_ids
+                .iter()
+                .cloned()
+                .map(|id| (id, Vec::new()))
+                .collect());
+        }
+        let device_scopes: Vec<Scope> = serde_json::from_str::<Vec<String>>(&device_scopes_json)
+            .map_err(|error| PromptAccessError::invalid_data(error.to_string()))?
+            .into_iter()
+            .map(|scope| {
+                scope
+                    .parse::<Scope>()
+                    .map_err(|error| PromptAccessError::invalid_data(error.to_string()))
+            })
+            .collect::<Result<_, _>>()?;
+        let granted: Vec<WorkspaceGrant> = serde_json::from_str(&workspaces_json)
+            .map_err(|error| PromptAccessError::invalid_data(error.to_string()))?;
+        let granted_ids: HashSet<&str> = granted
+            .iter()
+            .map(|workspace| workspace.id.as_str())
+            .collect();
+
+        // Resolve the actor once; every workspace below reuses these results.
+        let CommandActor::Mobile(user_id) = actor else {
+            return Ok(workspace_ids
+                .iter()
+                .cloned()
+                .map(|id| {
+                    let scopes = if granted_ids.contains(id.as_str()) {
+                        order_scopes(device_scopes.clone())
+                    } else {
+                        Vec::new()
+                    };
+                    (id, scopes)
+                })
+                .collect());
+        };
+        let user_status = sqlx::query_scalar::<_, String>("SELECT status FROM users WHERE id = $1")
+            .bind(user_id.as_str())
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(PromptAccessError::storage)?;
+        if user_status.as_deref() != Some("active") {
+            return Ok(workspace_ids
+                .iter()
+                .cloned()
+                .map(|id| (id, Vec::new()))
+                .collect());
+        }
+        let visibility = sqlx::query_as::<_, (String, bool)>(
+            "SELECT workspace_id, visible FROM mobile_workspace_preferences
+             WHERE user_id = $1 AND device_id = $2 AND workspace_id = ANY($3)",
+        )
+        .bind(user_id.as_str())
+        .bind(device_id.as_str())
+        .bind(
+            workspace_ids
+                .iter()
+                .map(|id| id.as_str().to_owned())
+                .collect::<Vec<String>>(),
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(PromptAccessError::storage)?;
+        let hidden: HashSet<String> = visibility
+            .into_iter()
+            .filter(|(_, visible)| !visible)
+            .map(|(workspace_id, _)| workspace_id)
+            .collect();
+        let is_owner = owner.as_deref() == Some(user_id.as_str());
+        // Non-owners intersect with enabled access policies, parsed once.
+        let policies: Option<Vec<(Vec<String>, Vec<PolicyRule>)>> = if is_owner {
+            None
+        } else {
+            let rows = sqlx::query_as::<_, (String, String)>(
+                "SELECT member_ids::text, rules::text FROM access_policies WHERE enabled = true",
+            )
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(PromptAccessError::storage)?;
+            let mut parsed = Vec::with_capacity(rows.len());
+            for (members, rules) in rows {
+                let members: Vec<String> = serde_json::from_str(&members)
+                    .map_err(|error| PromptAccessError::invalid_data(error.to_string()))?;
+                let rules: Vec<PolicyRule> = serde_json::from_str(&rules)
+                    .map_err(|error| PromptAccessError::invalid_data(error.to_string()))?;
+                parsed.push((members, rules));
+            }
+            Some(parsed)
+        };
+
+        let mut resolved = Vec::with_capacity(workspace_ids.len());
+        for workspace_id in workspace_ids {
+            let id = workspace_id.as_str();
+            if !granted_ids.contains(id) || hidden.contains(id) {
+                resolved.push((workspace_id.clone(), Vec::new()));
+                continue;
+            }
+            if is_owner {
+                resolved.push((workspace_id.clone(), order_scopes(device_scopes.clone())));
+                continue;
+            }
+            let policies = policies
+                .as_ref()
+                .expect("non-owner always has parsed policies");
+            let mut effective = Vec::new();
+            for scope in [
+                Scope::Read,
+                Scope::Prompt,
+                Scope::Approve,
+                Scope::Cancel,
+                Scope::Speech,
+            ] {
+                if !device_scopes.contains(&scope) {
+                    continue;
+                }
+                let allowed = policies.iter().any(|(members, rules)| {
+                    members.iter().any(|member| member == user_id.as_str())
+                        && rules.iter().any(|rule| {
+                            rule.device_id == device_id.as_str()
+                                && rule.workspace_ids.iter().any(|candidate| candidate == id)
+                                && rule
+                                    .scopes
+                                    .iter()
+                                    .any(|candidate| candidate == scope.as_str())
+                        })
+                });
+                if allowed {
+                    effective.push(scope);
+                }
+            }
+            resolved.push((workspace_id.clone(), effective));
+        }
+        Ok(resolved)
     }
 
     async fn allow_approve(

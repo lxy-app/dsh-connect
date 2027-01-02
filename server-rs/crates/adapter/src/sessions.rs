@@ -186,10 +186,23 @@ impl MobileSessionService {
     }
 
     async fn accessible_desktops(&self, actor: &CommandActor) -> Result<Vec<DesktopAccess>, ()> {
+        self.accessible_desktops_filtered(actor, None).await
+    }
+
+    /// `device_filter` narrows the candidate set before any authorization
+    /// query runs, so a request for one desktop never pays for every desktop.
+    async fn accessible_desktops_filtered(
+        &self,
+        actor: &CommandActor,
+        device_filter: Option<&DeviceId>,
+    ) -> Result<Vec<DesktopAccess>, ()> {
         let devices = self.catalog.list().await.map_err(|_| ())?;
         let mut accessible = Vec::new();
         for device in devices.into_iter().filter(|device| {
-            device.status != "revoked" && device.status != "waiting_desktop_authorization"
+            device.status != "revoked"
+                && device.status != "waiting_desktop_authorization"
+                && device_filter
+                    .is_none_or(|device_id| device_id.as_str() == device.device_id.as_str())
         }) {
             let mut seen = HashSet::new();
             let mut workspaces = Vec::new();
@@ -197,18 +210,38 @@ impl MobileSessionService {
                 if !seen.insert(workspace.id.as_str().to_owned()) {
                     continue;
                 }
-                let scopes = self
-                    .authorizer
-                    .effective_scopes(actor, &device.device_id, &workspace.id)
-                    .await
-                    .map_err(|_| ())?;
+            }
+            // Resolve all of this desktop's granted workspaces in one batched
+            // authorization instead of one query per workspace.
+            let candidate_ids: Vec<WorkspaceId> = device
+                .workspaces
+                .iter()
+                .filter(|workspace| seen.contains(workspace.id.as_str()))
+                .map(|workspace| workspace.id.clone())
+                .collect();
+            let resolved = self
+                .authorizer
+                .effective_scopes_for(actor, &device.device_id, &candidate_ids)
+                .await
+                .map_err(|_| ())?;
+            for workspace in &device.workspaces {
+                if !seen.contains(workspace.id.as_str()) {
+                    continue;
+                }
+                let Some(scopes) = resolved
+                    .iter()
+                    .find(|(workspace_id, _)| workspace_id == &workspace.id)
+                    .map(|(_, scopes)| scopes)
+                else {
+                    continue;
+                };
                 if scopes.is_empty() {
                     continue;
                 }
                 workspaces.push(WorkspaceAccess {
                     id: workspace.id.clone(),
                     name: workspace_name(workspace),
-                    scopes,
+                    scopes: scopes.clone(),
                 });
             }
             if !workspaces.is_empty() {
@@ -384,19 +417,32 @@ impl MobileSessionService {
         actor: &CommandActor,
         desktop: &DesktopAccess,
     ) -> Result<(), StoredCommandError> {
+        let workspace_ids: Vec<WorkspaceId> = desktop
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.id.clone())
+            .collect();
+        // One fresh batched query per recheck: every page boundary still
+        // re-validates access, but a desktop with many workspaces no longer
+        // costs one round trip per workspace.
+        let resolved = self
+            .authorizer
+            .effective_scopes_for(actor, &desktop.device.device_id, &workspace_ids)
+            .await
+            .map_err(|_| {
+                session_list_error(
+                    "internal_error",
+                    "could not refresh user desktop access",
+                    true,
+                )
+            })?;
         for original in &desktop.workspaces {
-            let current = self
-                .authorizer
-                .effective_scopes(actor, &desktop.device.device_id, &original.id)
-                .await
-                .map_err(|_| {
-                    session_list_error(
-                        "internal_error",
-                        "could not refresh user desktop access",
-                        true,
-                    )
-                })?;
-            if current != original.scopes || !current.contains(&Scope::Read) {
+            let current = resolved
+                .iter()
+                .find(|(workspace_id, _)| workspace_id == &original.id)
+                .map(|(_, scopes)| scopes);
+            let Some(current) = current else { continue };
+            if current != &original.scopes || !current.contains(&Scope::Read) {
                 return Err(session_list_error(
                     "forbidden",
                     "desktop access changed during Session list",
@@ -1073,6 +1119,10 @@ struct SessionQuery {
     device_id: String,
     #[serde(rename = "workspaceId")]
     workspace_id: String,
+    #[serde(rename = "limit")]
+    limit: Option<String>,
+    #[serde(rename = "cursor")]
+    cursor: Option<String>,
 }
 
 impl SessionQuery {
@@ -1080,8 +1130,64 @@ impl SessionQuery {
         Self {
             device_id: query_value(raw, "deviceId").unwrap_or_default(),
             workspace_id: query_value(raw, "workspaceId").unwrap_or_default(),
+            limit: query_value(raw, "limit"),
+            cursor: query_value(raw, "cursor").filter(|cursor| !cursor.is_empty()),
         }
     }
+}
+
+const SESSION_LIST_PAGE_MAX: usize = 200;
+
+/// Parses the optional page size. Absent means "no server-side paging" so the
+/// existing contract (one full aggregated response) is preserved for clients
+/// that do not opt in; newer clients page explicitly with `limit`/`nextCursor`.
+fn session_list_limit(raw: Option<&String>) -> Result<Option<usize>, Response> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let Ok(value) = raw.parse::<usize>() else {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "limit must be a positive integer",
+            false,
+        ));
+    };
+    if value == 0 {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "limit must be a positive integer",
+            false,
+        ));
+    }
+    Ok(Some(value.min(SESSION_LIST_PAGE_MAX)))
+}
+
+/// Opaque keyset cursor: base64url(JSON([updatedAtMillis, deviceId, sessionId])).
+/// It names the last row of the current page; the next page starts strictly after it.
+fn encode_session_cursor(session: &MobileSessionView) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let payload = serde_json::to_vec(&[
+        // Integer milliseconds keep the cursor independent of timestamp formatting.
+        serde_json::json!(session.updated_at.unix_timestamp_nanos() / 1_000_000),
+        serde_json::json!(session.device_id),
+        serde_json::json!(session.session_id),
+    ])
+    .unwrap_or_default();
+    URL_SAFE_NO_PAD.encode(payload)
+}
+
+fn decode_session_cursor(raw: &str) -> Option<(OffsetDateTime, String, String)> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let updated_at = value.get(0)?.as_i64()?;
+    let device_id = value.get(1)?.as_str()?.to_owned();
+    let session_id = value.get(2)?.as_str()?.to_owned();
+    let updated_at =
+        OffsetDateTime::from_unix_timestamp_nanos(i128::from(updated_at) * 1_000_000).ok()?;
+    Some((updated_at, device_id, session_id))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1516,6 +1622,32 @@ async fn list_sessions(
         Ok(actor) => actor,
         Err(response) => return response,
     };
+    let page_limit = match session_list_limit(query.limit.as_ref()) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
+    let page_cursor = match query.cursor.as_deref() {
+        Some(raw) if raw.len() > 4096 => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "cursor is too long",
+                false,
+            );
+        }
+        Some(raw) => match decode_session_cursor(raw) {
+            Some(cursor) => Some(cursor),
+            None => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "cursor is invalid",
+                    false,
+                );
+            }
+        },
+        None => None,
+    };
     let device_filter = if query.device_id.is_empty() {
         None
     } else {
@@ -1546,7 +1678,11 @@ async fn list_sessions(
             }
         }
     };
-    let accessible = match service.accessible_desktops(&actor).await {
+    // Narrow the candidate desktops before any authorization query runs.
+    let accessible = match service
+        .accessible_desktops_filtered(&actor, device_filter.as_ref())
+        .await
+    {
         Ok(accessible) => accessible,
         Err(_) => {
             return error_response(
@@ -1597,13 +1733,38 @@ async fn list_sessions(
         .flat_map(|result| result.sessions.iter().cloned())
         .collect::<Vec<_>>();
     sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-    json_response(
-        StatusCode::OK,
-        json!({
-            "sessions": sessions,
-            "warnings": results.into_iter().filter_map(|result| result.warning).collect::<Vec<_>>(),
-        }),
-    )
+    // Keyset paging over the merged, sorted list. Callers that do not send a
+    // limit still receive the whole aggregate (backward compatible).
+    let mut next_cursor: Option<String> = None;
+    if let Some(limit) = page_limit {
+        if let Some((after, device_id, session_id)) = &page_cursor {
+            sessions.retain(|session| {
+                std::cmp::Reverse(session.updated_at) < std::cmp::Reverse(*after)
+                    || (session.updated_at == *after
+                        && (session.device_id.as_str(), session.session_id.as_str())
+                            > (device_id.as_str(), session_id.as_str()))
+            });
+        }
+        if sessions.len() > limit {
+            sessions.truncate(limit);
+            next_cursor = sessions.last().map(encode_session_cursor);
+        }
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("sessions".to_owned(), json!(sessions));
+    body.insert(
+        "warnings".to_owned(),
+        json!(
+            results
+                .into_iter()
+                .filter_map(|result| result.warning)
+                .collect::<Vec<_>>()
+        ),
+    );
+    if let Some(cursor) = next_cursor {
+        body.insert("nextCursor".to_owned(), json!(cursor));
+    }
+    json_response(StatusCode::OK, Value::Object(body))
 }
 
 async fn read_transcript(
@@ -3162,4 +3323,64 @@ fn raw_response(status: StatusCode, body: Vec<u8>) -> Response {
         "application/json; charset=utf-8".parse().expect("header"),
     );
     response
+}
+#[cfg(test)]
+#[cfg(test)]
+mod session_list_paging_tests {
+    use time::OffsetDateTime;
+
+    use super::{
+        MobileSessionView, decode_session_cursor, encode_session_cursor, session_list_limit,
+    };
+
+    fn view(updated_at: OffsetDateTime, device_id: &str, session_id: &str) -> MobileSessionView {
+        MobileSessionView {
+            session_id: session_id.to_owned(),
+            title: "t".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            workspace_name: "w".to_owned(),
+            device_id: device_id.to_owned(),
+            device_name: "d".to_owned(),
+            status: "idle".to_owned(),
+            scopes: vec!["read"],
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn cursor_round_trips_the_exact_keyset_position() {
+        let updated_at = OffsetDateTime::from_unix_timestamp_nanos(1_700_000_000_123_000_000)
+            .expect("timestamp");
+        let session = view(updated_at, "dev-1", "ses-1");
+        let cursor = encode_session_cursor(&session);
+        let (decoded_at, device_id, session_id) = decode_session_cursor(&cursor).expect("decodes");
+        assert_eq!(device_id, "dev-1");
+        assert_eq!(session_id, "ses-1");
+        // Millisecond precision is preserved exactly.
+        assert_eq!(decoded_at.unix_timestamp_nanos(), 1_700_000_000_123_000_000);
+    }
+
+    #[test]
+    fn cursor_rejects_garbage_instead_of_panicking() {
+        assert!(decode_session_cursor("").is_none());
+        assert!(decode_session_cursor("not-base64!!").is_none());
+        assert!(decode_session_cursor("eyJub3QiOjF9").is_none());
+    }
+
+    #[test]
+    fn limit_is_optional_positive_and_capped() {
+        assert_eq!(session_list_limit(None).ok().flatten(), None);
+        assert_eq!(
+            session_list_limit(Some(&"50".to_owned())).ok().flatten(),
+            Some(50)
+        );
+        // Values above the maximum are clamped rather than rejected.
+        assert_eq!(
+            session_list_limit(Some(&"9999".to_owned())).ok().flatten(),
+            Some(200)
+        );
+        assert!(session_list_limit(Some(&"0".to_owned())).is_err());
+        assert!(session_list_limit(Some(&"-5".to_owned())).is_err());
+        assert!(session_list_limit(Some(&"abc".to_owned())).is_err());
+    }
 }

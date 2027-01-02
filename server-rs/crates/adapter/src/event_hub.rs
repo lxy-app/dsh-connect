@@ -10,6 +10,9 @@ use tokio::sync::{mpsc, watch};
 
 const EVENT_BUFFER: usize = 64;
 
+/// Bucket key: one live session stream per (desktop, session) group.
+type BucketKey = (String, String);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventCloseReason {
     FollowSuperseded,
@@ -57,18 +60,22 @@ impl EventHub {
         let id = state.next_id;
         state.next_id += 1;
         let previous: Vec<u64> = state
-            .subscriptions
-            .iter()
-            .filter(|(_, entry)| entry.device_id == device_id && entry.session_id == session_id)
-            .map(|(id, _)| *id)
-            .collect();
+            .buckets
+            .get(&bucket_key(device_id.as_str(), session_id.as_str()))
+            .cloned()
+            .unwrap_or_default();
         for previous in previous {
-            if let Some(entry) = state.subscriptions.remove(&previous) {
+            if let Some(entry) = remove_subscription(&mut state, previous) {
                 entry
                     .close
                     .send_replace(Some(EventCloseReason::FollowSuperseded));
             }
         }
+        state
+            .buckets
+            .entry(bucket_key(device_id.as_str(), session_id.as_str()))
+            .or_default()
+            .push(id);
         state.subscriptions.insert(
             id,
             Entry {
@@ -89,18 +96,22 @@ impl EventHub {
     pub fn broadcast(&self, event: EventFrame) {
         let mut state = lock_state(&self.inner);
         let mut full = Vec::new();
-        for (id, entry) in state.subscriptions.iter_mut() {
-            if entry.device_id.as_str() != event.device_id
-                || entry.session_id.as_str() != event.session_id
-            {
+        let key = bucket_key(event.device_id.as_str(), event.session_id.as_str());
+        // Only the matching session bucket is inspected; other sessions'
+        // subscribers never pay for this event.
+        let Some(ids) = state.buckets.get(&key).cloned() else {
+            return;
+        };
+        for id in ids {
+            let Some(entry) = state.subscriptions.get(&id) else {
                 continue;
-            }
+            };
             if entry.sender.try_send(event.clone()).is_err() {
-                full.push(*id);
+                full.push(id);
             }
         }
         for id in full {
-            if let Some(entry) = state.subscriptions.remove(&id) {
+            if let Some(entry) = remove_subscription(&mut state, id) {
                 entry
                     .close
                     .send_replace(Some(EventCloseReason::SlowConsumer));
@@ -117,7 +128,7 @@ impl EventHub {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            if let Some(entry) = state.subscriptions.remove(&id) {
+            if let Some(entry) = remove_subscription(&mut state, id) {
                 entry
                     .close
                     .send_replace(Some(EventCloseReason::DeviceOffline));
@@ -151,6 +162,7 @@ impl Default for EventHub {
                 closing: false,
                 next_id: 1,
                 subscriptions: HashMap::new(),
+                buckets: HashMap::new(),
             })),
         }
     }
@@ -201,7 +213,7 @@ impl EventSubscription {
 impl Drop for EventSubscription {
     fn drop(&mut self) {
         let mut state = lock_state(&self.inner);
-        state.subscriptions.remove(&self.id);
+        remove_subscription(&mut state, self.id);
     }
 }
 
@@ -209,6 +221,26 @@ struct State {
     closing: bool,
     next_id: u64,
     subscriptions: HashMap<u64, Entry>,
+    /// Index from (device, session) to the subscription ids in that bucket.
+    /// Kept in sync with `subscriptions` by `remove_subscription`.
+    buckets: HashMap<BucketKey, Vec<u64>>,
+}
+
+fn bucket_key(device_id: &str, session_id: &str) -> BucketKey {
+    (device_id.to_owned(), session_id.to_owned())
+}
+
+/// Removes one subscription from both the map and its bucket, returning it.
+fn remove_subscription(state: &mut State, id: u64) -> Option<Entry> {
+    let entry = state.subscriptions.remove(&id)?;
+    let key = bucket_key(entry.device_id.as_str(), entry.session_id.as_str());
+    if let Some(bucket) = state.buckets.get_mut(&key) {
+        bucket.retain(|candidate| *candidate != id);
+        if bucket.is_empty() {
+            state.buckets.remove(&key);
+        }
+    }
+    Some(entry)
 }
 
 struct Entry {
@@ -263,6 +295,37 @@ mod tests {
             subscription.close_reason(),
             Some(EventCloseReason::DeviceOffline)
         );
+    }
+
+    #[tokio::test]
+    async fn buckets_route_events_only_to_the_matching_session() {
+        let hub = EventHub::new();
+        let device = DeviceId::new("dev-1").expect("device");
+        let first_session = SessionId::new("ses-1").expect("session");
+        let second_session = SessionId::new("ses-2").expect("session");
+        let mut first = hub
+            .subscribe(device.clone(), first_session.clone())
+            .expect("first");
+        let mut second = hub
+            .subscribe(device.clone(), second_session.clone())
+            .expect("second");
+        assert_eq!(hub.len(), 2);
+
+        // An event for ses-1 must never reach the ses-2 subscription.
+        hub.broadcast(event(1));
+        assert!(matches!(first.next().await, super::EventSignal::Event(_)));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), second.next())
+                .await
+                .is_err()
+        );
+
+        // Dropping a subscription removes its bucket entry; the remaining
+        // subscription keeps receiving and the hub only tracks one.
+        drop(second);
+        assert_eq!(hub.len(), 1);
+        hub.broadcast(event(2));
+        assert!(matches!(first.next().await, super::EventSignal::Event(_)));
     }
 
     fn event(seq: u64) -> EventFrame {

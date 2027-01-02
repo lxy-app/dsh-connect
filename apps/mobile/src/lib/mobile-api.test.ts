@@ -223,6 +223,38 @@ test('session list allows Server command timeout before aborting without extendi
   assert.deepEqual(timeouts, [15_000, 25_000]);
 });
 
+test('session list forwards paging parameters and surfaces nextCursor', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({
+      sessions: [], warnings: [], nextCursor: 'cursor-abc',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  const page = await getMobileSessions('https://connect.example.com', 'mobile-token', {
+    deviceId: 'dev-1', limit: 50, cursor: 'cursor-prev',
+  });
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/sessions?deviceId=dev-1&limit=50&cursor=cursor-prev');
+  assert.equal(page.nextCursor, 'cursor-abc');
+});
+
+test('session list without limit keeps the unpaged contract', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requestedUrl = '';
+  globalThis.fetch = async (input) => {
+    requestedUrl = String(input);
+    return new Response(JSON.stringify({ sessions: [], warnings: [] }), { status: 200 });
+  };
+
+  const page = await getMobileSessions('https://connect.example.com', 'mobile-token');
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/sessions');
+  assert.equal('nextCursor' in page, false);
+});
+
 test('session list forwards the selected device filter', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = originalFetch; });
