@@ -121,6 +121,15 @@ Debug / Release 使用不同的 autolinking 快照；构建脚本检测变体切
 hdc install -r harmony/entry/build/default/outputs/default/entry-default-signed.hap
 ```
 
+也可以在仓库根目录一条命令完成签名 Release 构建与安装（需要先安装本工程 npm 依赖）：
+
+```bash
+export EXPO_HARMONY_SIGNING_CONFIG_FILE=/absolute/path/to/signing.json
+make run-harmony
+```
+
+该命令先检查签名文件和 `hdc` 设备，重新执行 Release `setup:native` 以确保签名配置生效，然后构建并安装。连接多台设备时通过 `HDC_TARGET=<hdc list targets 中的设备标识> make run-harmony` 指定目标；设备未连接、构建失败或未产生签名 HAP 时不会安装。`make run-mobile-harmony` 仍只启动开发 Metro。
+
 ## 代码结构
 
 ```text

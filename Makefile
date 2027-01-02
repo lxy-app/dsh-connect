@@ -55,6 +55,7 @@ help:
 	@echo "run-server-rs  run-server 的兼容别名"
 	@echo "run-admin      启动管理后台开发服务器（Vite）"
 	@echo "run-mobile     启动 Expo Metro（需先安装 Development Build）"
+	@echo "run-harmony    构建签名 Release HAP 并安装到鸿蒙设备（多设备时设置 HDC_TARGET）"
 	@echo "test           Server + Connector 测试"
 	@echo "check          Server/Connector 测试与 E2E + Admin 组件测试 + Mobile 检查"
 	@echo "check-server-rs Rust workspace 格式、Clippy 与单元测试"
@@ -247,6 +248,10 @@ run-mobile:
 
 run-mobile-harmony:
 	npm --prefix apps/mobile-harmony start
+
+.PHONY: run-harmony
+run-harmony:
+	bash apps/mobile-harmony/scripts/run-device.sh
 
 mobile-build:
 	npm --prefix apps/mobile run build:bundles
