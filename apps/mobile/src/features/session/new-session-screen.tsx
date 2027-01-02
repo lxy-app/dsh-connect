@@ -16,7 +16,10 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ActionButton } from '@/components/action-button';
+import { TabBar, type HomeTab } from '@/components/tab-bar';
+import { SessionDrawer } from '@/features/navigation/session-drawer';
+import { initialDraftTarget } from '@shared/lib/mobile-home';
+import { sessionRouteParams } from '@shared/lib/session-restore';
 import { AttachmentDraftBar } from '@/components/attachment-draft-bar';
 import { GeneratedExpertChip, GeneratedExpertSheet } from '@shared/components/generated-expert-picker';
 import { ChatIcon } from '@/components/chat-icon';
@@ -41,12 +44,10 @@ import {
   selectMobileSessionModel,
   uploadMobileAttachment,
 } from '@/lib/mobile-api';
-import { AgentPresetPicker } from '@shared/components/agent-preset-picker';
+import { FirstPromptButton, NewSessionHeader, NewSessionIntro, NewSessionTarget } from '@shared/components/new-session-controls';
 import { KeyedPublishQueue } from '@shared/lib/keyed-publish-queue';
-import { useWorkspaceOrder } from '@shared/hooks/use-workspace-order';
 import { useGeneratedExperts } from '@shared/hooks/use-generated-experts';
 import { appendNewSessionTranscript, newSessionTitle, submitNewSessionDraft } from '@shared/lib/new-session-submit';
-import { orderWorkspaces } from '@shared/lib/workspace-order';
 import { modelLabel, sameModelSelection } from '@shared/lib/session-model';
 import {
   generatedExpertBodyError,
@@ -59,11 +60,11 @@ import {
   MAX_PROMPT_ATTACHMENTS,
   type PromptAttachmentDraft,
 } from '@shared/lib/prompt-attachments';
+import { useInteractions } from '@/providers/interactions-provider';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import type {
   MobileAccessOverview,
   MobileAgentPreset,
-  MobileDesktopAccess,
   MobileGeneratedExpert,
   MobileModelSelection,
   MobileSession,
@@ -89,11 +90,20 @@ export function NewSessionScreen() {
   const theme = useAppTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ deviceId?: string; workspaceId?: string }>();
-  const { authorized, lastSession, rememberSession } = useMobileSession();
+  const { pendingCount } = useInteractions();
+  const params = useLocalSearchParams<{ deviceId?: string; workspaceId?: string; tab?: HomeTab }>();
+  const { authorized, rememberSession } = useMobileSession();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  useFocusEffect(useCallback(() => {
+    // An explicit new conversation clears the saved chat, including on cold restart.
+    if (params.deviceId) rememberSession(null);
+  }, [params.deviceId, rememberSession]));
+  const tabActive = !params.tab || params.tab === 'sessions';
   const [overview, setOverview] = useState<MobileAccessOverview | null>(null);
-  const [selectedDeviceId, setSelectedDeviceId] = useState('');
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('');
+  const [target, setTarget] = useState<{ deviceId: string; workspaceId: string } | null>(
+    params.deviceId && params.workspaceId ? { deviceId: params.deviceId, workspaceId: params.workspaceId } : null,
+  );
+  const loadGeneration = useRef(0);
   const [prompt, setPrompt] = useState('');
   const [promptFocused, setPromptFocused] = useState(false);
   const [agentPreset, setAgentPreset] = useState<MobileAgentPreset | undefined>(undefined);
@@ -138,7 +148,7 @@ export function NewSessionScreen() {
       offsetY,
       preferBottom,
     });
-    // KeyboardAvoidingView keeps the footer above the keyboard. Reveal the prompt
+    // KeyboardAvoidingView keeps the composer above the keyboard. Reveal the prompt
     // inside the remaining ScrollView viewport without adding a second keyboard inset.
     if (targetOffset === null || Math.abs(targetOffset - offsetY) < 1) return;
     scrollRef.current?.scrollTo({ y: targetOffset, animated: true });
@@ -151,22 +161,27 @@ export function NewSessionScreen() {
   }, [revealPrompt]);
 
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
     try {
       const next = await authorized((serverUrl, token) => getMobileAccessOverview(serverUrl, token));
+      if (generation !== loadGeneration.current) return;
       setOverview(next);
-      setError(null);
+      setTarget((current) => current ?? initialDraftTarget(next.desktops, params.deviceId));
+      if (!attemptRef.current) setError(null);
     } catch (cause) {
-      setError(describeMobileApiError(cause));
+      if (generation === loadGeneration.current && !attemptRef.current) setError(describeMobileApiError(cause));
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
-  }, [authorized]);
+  }, [authorized, params.deviceId]);
 
   useFocusEffect(
     useCallback(() => {
+      if (!tabActive) return;
       void load();
-    }, [load]),
+      return () => { loadGeneration.current++; };
+    }, [load, tabActive]),
   );
 
   const desktops = useMemo(
@@ -179,19 +194,11 @@ export function NewSessionScreen() {
     [overview],
   );
 
-  const requestedDeviceId = selectedDeviceId || params.deviceId || lastSession?.deviceId;
-  const desktop = desktops.find((item) => item.deviceId === requestedDeviceId) ?? desktops[0];
-  const { order: workspaceOrder } = useWorkspaceOrder(desktop?.deviceId);
+  const desktop = desktops.find((item) => item.deviceId === target?.deviceId);
   const authorizedWorkspaces = (desktop?.grant?.workspaces ?? []).filter(
     (workspace) => workspace.scopes?.includes('read') && workspace.scopes.includes('prompt'),
   );
-  const workspaces = orderWorkspaces(authorizedWorkspaces, workspaceOrder);
-  const requestedWorkspaceId = selectedWorkspaceId || (desktop?.deviceId === params.deviceId
-    ? params.workspaceId
-    : desktop?.deviceId === lastSession?.deviceId
-      ? lastSession.workspaceId
-      : undefined);
-  const workspace = workspaces.find((item) => item.id === requestedWorkspaceId) ?? authorizedWorkspaces[0];
+  const workspace = authorizedWorkspaces.find((item) => item.id === target?.workspaceId);
   const voice = useVoiceTranscription(onVoiceTranscript, desktop?.deviceId && workspace?.id ? { deviceId: desktop.deviceId, workspaceId: workspace.id } : undefined);
   const { voiceTouchStartY: voiceTouchStartYRef, voiceCancelArmedRef } = voice;
   const locked = attemptStarted || creating || voice.voiceActive;
@@ -258,13 +265,12 @@ export function NewSessionScreen() {
     }
   };
 
-  const selectDevice = (next: MobileDesktopAccess) => {
+  const selectTarget = (deviceId: string, workspaceId: string) => {
     if (locked) return;
-    setSelectedDeviceId(next.deviceId);
-    setSelectedWorkspaceId(next.grant?.workspaces.find(
-      (workspace) => workspace.scopes?.includes('read') && workspace.scopes.includes('prompt'),
-    )?.id ?? '');
+    setTarget({ deviceId, workspaceId });
     setError(null);
+    setDrawerOpen(false);
+    void load();
   };
 
   const readAttachmentBytes = useCallback(async (uri: string): Promise<Uint8Array> => {
@@ -338,7 +344,7 @@ export function NewSessionScreen() {
   }, [created, uploadAttachment]);
 
   const submit = async () => {
-    if (creatingRef.current || uploadingAttachments || voice.voiceActive) return;
+    if (loading || creatingRef.current || uploadingAttachments || voice.voiceActive) return;
     const text = prompt.trim();
     if (!canSubmitPrompt(text, attachments)) {
       setPromptError('请输入首条指令、添加附件，或使用语音输入。');
@@ -456,22 +462,12 @@ export function NewSessionScreen() {
         workspaceId: attempt.workspaceId,
         workspaceName: workspace.name,
         status: 'running',
-        scopes: desktop.grant?.scopes ?? ['read', 'prompt'],
+        scopes: workspace.scopes ?? [],
         updatedAt: new Date().toISOString(),
       };
-      rememberSession(nextSession);
       router.replace({
         pathname: '/session/[sessionId]',
-        params: {
-          sessionId: nextSession.sessionId,
-          deviceId: nextSession.deviceId,
-          workspaceId: nextSession.workspaceId,
-          title: nextSession.title,
-          deviceName: nextSession.deviceName,
-          workspaceName: nextSession.workspaceName,
-          scopes: JSON.stringify(nextSession.scopes),
-          awaitingReply: '1',
-        },
+        params: { ...sessionRouteParams(nextSession), awaitingReply: '1' },
       });
     } catch (cause) {
       const failedPrompt = attemptRef.current;
@@ -494,26 +490,37 @@ export function NewSessionScreen() {
     }
   };
 
+  const changeTab = (tab: HomeTab) => {
+    if (tab !== 'sessions' && !creatingRef.current && !voice.voiceActive) router.setParams({ tab });
+  };
+  const openDrawer = () => {
+    if (creatingRef.current || voice.voiceActive) return;
+    Keyboard.dismiss();
+    setDrawerOpen(true);
+  };
+  const openSession = (item: MobileSession) => {
+    if (creatingRef.current || voice.voiceActive) return;
+    setDrawerOpen(false);
+    router.replace({ pathname: '/session/[sessionId]', params: sessionRouteParams(item) });
+  };
+  const send = (
+    <FirstPromptButton colors={theme} busy={creating || uploadingAttachments} retry={attemptStarted}
+      disabled={loading || !desktop?.online || !workspace || creating || uploadingAttachments || voice.voiceActive || !canSubmitPrompt(prompt, attachments)}
+      onPress={() => void submit()} />
+  );
+  const sheet = { colors: theme, bottomInset: insets.bottom };
+
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       style={[styles.page, { backgroundColor: theme.background }]}
     >
-      <View style={[styles.header, { paddingTop: insets.top, backgroundColor: theme.surface, borderColor: theme.border }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="返回会话"
-          disabled={creating}
-          hitSlop={10}
-          onPress={() => router.back()}
-          style={({ pressed }) => [styles.backButton, { borderColor: theme.border }, pressed && styles.pressed]}
-        >
-          <Text style={[styles.backIcon, { color: theme.text }]}>‹</Text>
-        </Pressable>
-        <View>
-          <Text style={[styles.headerTitle, { color: theme.text }]}>新建会话</Text>
-          <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>在已授权的桌面工作区发起任务</Text>
-        </View>
+      <View style={{ paddingTop: insets.top }}>
+        <NewSessionHeader {...sheet} value={agentPreset} disabled={locked}
+          onOpenDrawer={openDrawer}
+          onChange={(next) => {
+            if (!attemptRef.current && !creatingRef.current) setAgentPreset(next);
+          }} />
       </View>
 
       {loading && !overview ? (
@@ -529,13 +536,12 @@ export function NewSessionScreen() {
             <EmptyState
               title="没有可创建会话的工作区"
               description="需要桌面已授权，且这台手机同时具备查看和发送权限。"
-              actionLabel="返回"
-              onAction={() => router.back()}
+              actionLabel="查看设备"
+              onAction={() => changeTab('devices')}
             />
           )}
         </View>
       ) : (
-        <>
           <ScrollView
             ref={scrollRef}
             contentContainerStyle={styles.content}
@@ -577,84 +583,24 @@ export function NewSessionScreen() {
               </View>
             ) : null}
 
-            <View style={[styles.hero, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              <View style={[styles.heroIcon, { backgroundColor: theme.accentSoft }]}>
-                <Text style={[styles.heroIconText, { color: theme.accent }]}>＋</Text>
-              </View>
-              <View style={styles.heroText}>
-                <Text style={[styles.heroTitle, { color: theme.text }]}>发起一个桌面任务</Text>
-                <Text style={[styles.heroCopy, { color: theme.textSecondary }]}>创建后立即发送首条指令，并进入会话查看执行进度。</Text>
-              </View>
-            </View>
-
-            <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>桌面设备</Text>
-            <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              {desktops.map((item, index) => {
-                const selected = item.deviceId === desktop?.deviceId;
-                return (
-                  <Pressable
-                    key={item.deviceId}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected, disabled: locked }}
-                    disabled={locked}
-                    onPress={() => selectDevice(item)}
-                    style={({ pressed }) => [
-                      styles.optionRow,
-                      index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.border },
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <View style={[styles.radio, { borderColor: selected ? theme.accent : theme.border }]}>
-                      {selected ? <View style={[styles.radioFill, { backgroundColor: theme.accent }]} /> : null}
-                    </View>
-                    <View style={styles.optionText}>
-                      <Text style={[styles.optionTitle, { color: theme.text }]}>{item.deviceName}</Text>
-                      <Text style={[styles.optionMeta, { color: item.online ? theme.success : theme.textSecondary }]}>
-                        {item.online ? '在线 · Connector 已连接' : '离线 · 恢复在线后可创建'}
-                      </Text>
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>工作区</Text>
-            <View style={styles.workspaceGrid}>
-              {workspaces.map((item) => {
-                const selected = item.id === workspace?.id;
-                return (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected, disabled: locked }}
-                    disabled={locked}
-                    onPress={() => setSelectedWorkspaceId(item.id)}
-                    style={({ pressed }) => [
-                      styles.workspaceOption,
-                      { backgroundColor: selected ? theme.accentSoft : theme.surface, borderColor: selected ? theme.accent : theme.border },
-                      pressed && styles.pressed,
-                    ]}
-                  >
-                    <Text numberOfLines={1} style={[styles.workspaceName, { color: selected ? theme.accent : theme.text }]}>{item.name}</Text>
-                    {selected ? <Text style={[styles.workspaceCheck, { color: theme.accent }]}>✓</Text> : null}
-                  </Pressable>
-                );
-              })}
-            </View>
-            {!desktop?.online ? (
-              <View style={[styles.offline, { backgroundColor: theme.warningSoft }]}>
-                <Text style={[styles.offlineText, { color: theme.warning }]}>这台桌面当前离线。你仍可填写指令，恢复在线后才能创建并发送。</Text>
-              </View>
+            {!promptFocused && !attemptStarted && !voice.voiceActive ? (
+              <NewSessionIntro colors={theme} onContinue={openDrawer}
+                icon={<ChatIcon name="sessions" color={theme.textSecondary} size={16} />} />
+            ) : <View style={styles.composerActionSpacer} />}
+            <NewSessionTarget {...sheet} desktops={desktops} desktop={desktop} workspace={workspace}
+              disabled={locked} onSelect={selectTarget}
+              icon={<ChatIcon name="folder" color={theme.text} size={19} />} />
+            {!workspace ? (
+              <Text style={[styles.promptHint, { color: theme.warning }]}>当前工作区不可用，请重新选择桌面和工作区。</Text>
+            ) : !desktop?.online ? (
+              <Pressable accessibilityRole="button" disabled={loading} onPress={() => void load()}
+                style={[styles.offline, { backgroundColor: theme.warningSoft }]}>
+                <Text style={[styles.offlineText, { color: theme.warning }]}>
+                  {loading ? '正在刷新设备状态…' : '桌面离线，可继续编辑。点此刷新设备状态。'}
+                </Text>
+              </Pressable>
             ) : null}
 
-            <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>会话模式</Text>
-            <AgentPresetPicker value={agentPreset} disabled={locked} onChange={(next) => {
-              if (!attemptRef.current && !creatingRef.current) setAgentPreset(next);
-            }} colors={theme} />
-            <View style={styles.promptLabel}>
-              <Text style={[styles.sectionTitle, { color: theme.textSecondary }]}>首条指令</Text>
-              <Text style={[styles.characterCount, { color: theme.textSecondary }]}>{prompt.length} / 500</Text>
-            </View>
             <View
               onLayout={(event) => {
                 promptLayoutRef.current = {
@@ -663,7 +609,7 @@ export function NewSessionScreen() {
                 };
                 revealPrompt();
               }}
-              style={[styles.promptCard, { backgroundColor: theme.surface, borderColor: promptError ? theme.danger : theme.border }]}
+              style={[styles.promptCard, voice.voiceActive && styles.recording, { backgroundColor: theme.surfaceMuted, borderColor: promptError ? theme.danger : theme.surfaceMuted }]}
             >
               {voice.voiceActive ? (
                 <View pointerEvents="none" style={styles.voiceActivePanel}>
@@ -771,7 +717,7 @@ export function NewSessionScreen() {
                       setPrompt(value);
                       setPromptError(null);
                     }}
-                    placeholder="描述任务，或添加图片、使用语音输入…"
+                    placeholder="描述你的任务…"
                     placeholderTextColor={theme.textSecondary}
                     style={[styles.promptInput, { color: theme.text }]}
                     textAlignVertical="top"
@@ -789,6 +735,7 @@ export function NewSessionScreen() {
                     <Text style={[styles.moreOptionsText, { color: theme.textSecondary }]}>＋</Text>
                   </Pressable>
                 ) : null}
+                {!promptFocused && !voice.voiceMode ? send : null}
               </View>
               {promptFocused ? (
                 <View style={[styles.focusedComposerActions, { borderTopColor: theme.border }]}>
@@ -810,43 +757,33 @@ export function NewSessionScreen() {
                   <Pressable accessibilityRole="button" accessibilityLabel="更多输入选项" disabled={locked || voice.voiceActive} onPress={() => { Keyboard.dismiss(); setMoreOptionsOpen(true); }} style={({ pressed }) => [styles.focusedIconButton, { opacity: locked ? 0.45 : 1 }, pressed && styles.pressed]}>
                     <Text style={[styles.focusedPlus, { color: theme.text }]}>＋</Text>
                   </Pressable>
+                  {send}
                 </View>
-              ) : (
-                <Pressable accessibilityRole="button" accessibilityLabel="选择会话模型" disabled={voice.voiceMode} onPress={openModelSheet} style={[styles.promptMeta, { borderTopColor: theme.border }]}>
-                  <Text style={[styles.promptMetaText, { color: theme.textSecondary }]}>
-                    {voice.voiceMode ? '语音转写后仍可编辑 · 创建前请确认内容' : `创建后立即发送 · ${modelCatalog ? `模型：${currentModelName}` : '模型跟随桌面默认'} ›`}
-                  </Text>
-                </Pressable>
-              )}
+              ) : null}
             </View>
-            <Text style={[styles.promptHint, { color: promptError ? theme.danger : theme.textSecondary }]}>
-              {promptError ?? '建议写清任务目标、范围和验收标准。'}
-            </Text>
-            {locked ? (
+            {promptError ? <Text style={[styles.promptHint, { color: theme.danger }]}>{promptError}</Text> : null}
+            {attemptStarted ? (
               <Text style={[styles.lockedHint, { color: theme.textSecondary }]}>
                 {expertReselectionAllowed
                   ? '设备、工作区、模式、模型、首条指令和附件已锁定，专家可在重新选择后重试。'
                   : '为避免重复提交，本次设备、工作区、模式、模型、专家、首条指令和附件已锁定；失败附件仍可单独重试。'}
               </Text>
             ) : null}
-            <Text style={[styles.security, { color: theme.textSecondary }]}>仅使用已授权工作区，桌面审批策略保持不变。</Text>
           </ScrollView>
-
-          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16), backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <Text numberOfLines={1} style={[styles.footerSummary, { color: theme.textSecondary }]}>
-              {desktop?.deviceName} · {workspace?.name ?? '请选择工作区'}
-            </Text>
-            <ActionButton
-              accessibilityHint="创建会话并发送首条指令"
-              disabled={!desktop?.online || !workspace || !desktop.grant || voice.voiceActive || uploadingAttachments}
-              label={creating ? (created ? (uploadingAttachments ? '正在上传附件…' : '正在发送首条指令…') : '正在创建会话…') : attemptStarted ? '重试创建并发送' : '创建并发送'}
-              loading={creating}
-              onPress={() => void submit()}
-            />
-          </View>
-        </>
       )}
 
+      {!promptFocused && !voice.voiceActive ? (
+        <TabBar active="sessions" onChange={changeTab} badge={pendingCount} />
+      ) : null}
+      <SessionDrawer
+        key={JSON.stringify([desktop?.deviceId, workspace?.id])}
+        visible={drawerOpen}
+        currentDeviceId={target?.deviceId ?? params.deviceId ?? ''}
+        currentWorkspaceId={target?.workspaceId ?? ''}
+        onClose={() => setDrawerOpen(false)}
+        onCreateSession={selectTarget}
+        onOpenSession={openSession}
+      />
       <MoreOptionsSheet
         visible={moreOptionsOpen}
         catalog={modelCatalog}
@@ -893,43 +830,19 @@ export function NewSessionScreen() {
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth },
-  backButton: { width: 36, height: 36, borderRadius: 11, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  backIcon: { fontSize: 30, lineHeight: 32, marginTop: -2 },
-  headerTitle: { fontSize: 18, lineHeight: 24, fontWeight: '700' },
-  headerSubtitle: { fontSize: Typography.caption, lineHeight: 18, marginTop: 2 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   loadingText: { fontSize: Typography.body, lineHeight: 20 },
   empty: { flex: 1, justifyContent: 'center', padding: 20 },
-  content: { padding: 16, paddingBottom: 24 },
+  content: { flexGrow: 1, paddingHorizontal: 12, paddingVertical: 10 },
   banner: { borderWidth: 1, borderRadius: 12, padding: 11, marginBottom: 14, gap: 5 },
   bannerText: { fontSize: Typography.body, lineHeight: 20, fontWeight: '600' },
   bannerHint: { fontSize: Typography.secondary, lineHeight: 20 },
   bannerAction: { alignSelf: 'flex-start', borderWidth: 1, borderRadius: 9, paddingHorizontal: 10, paddingVertical: 5, marginTop: 2 },
   bannerActionText: { fontSize: Typography.secondary, lineHeight: 19, fontWeight: '700' },
-  hero: { flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, borderRadius: 16, padding: 14 },
-  heroIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  heroIconText: { fontSize: 23, lineHeight: 26 },
-  heroText: { flex: 1, gap: 4 },
-  heroTitle: { fontSize: Typography.reading, lineHeight: 22, fontWeight: '700' },
-  heroCopy: { fontSize: Typography.body, lineHeight: 21 },
-  sectionTitle: { fontSize: Typography.secondary, lineHeight: 19, fontWeight: '700', marginTop: 19, marginBottom: 8 },
-  card: { borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
-  optionRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 13, paddingVertical: 10 },
-  radio: { width: 18, height: 18, borderRadius: 9, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
-  radioFill: { width: 9, height: 9, borderRadius: 5 },
-  optionText: { flex: 1, gap: 3 },
-  optionTitle: { fontSize: Typography.control, lineHeight: 21, fontWeight: '600' },
-  optionMeta: { fontSize: Typography.caption, lineHeight: 18 },
-  workspaceGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  workspaceOption: { minHeight: 42, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 11, paddingHorizontal: 12, paddingVertical: 9 },
-  workspaceName: { flexShrink: 1, fontSize: Typography.body, lineHeight: 20, fontWeight: '600' },
-  workspaceCheck: { fontSize: Typography.body, lineHeight: 20, fontWeight: '700' },
-  offline: { borderRadius: 11, padding: 10, marginTop: 10 },
+  offline: { borderRadius: 11, padding: 10, marginBottom: 8 },
   offlineText: { fontSize: Typography.secondary, lineHeight: 20 },
-  promptLabel: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
-  characterCount: { fontSize: Typography.caption, lineHeight: 18, marginBottom: 8 },
-  promptCard: { position: 'relative', borderWidth: 1, borderRadius: 14, overflow: 'hidden' },
+  recording: { minHeight: 185 },
+  promptCard: { position: 'relative', borderWidth: 1, borderRadius: 24, overflow: 'hidden' },
   promptChipRow: { paddingHorizontal: 10, paddingTop: 8 },
   promptComposerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 7, paddingVertical: 6 },
   focusedComposerActions: { minHeight: 48, borderTopWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8 },
@@ -939,14 +852,14 @@ const styles = StyleSheet.create({
   modelPickerText: { flexShrink: 1, fontSize: Typography.control, lineHeight: 21, fontWeight: '500' },
   modelPickerChevron: { fontSize: 18, lineHeight: 20, marginTop: -5 },
   composerActionSpacer: { flex: 1, minWidth: 2 },
-  promptInput: { flex: 1, minHeight: 112, maxHeight: 220, paddingHorizontal: 4, paddingVertical: 8, fontSize: Typography.reading, lineHeight: 24 },
+  promptInput: { flex: 1, minHeight: 38, maxHeight: 160, paddingHorizontal: 4, paddingVertical: 8, fontSize: Typography.reading, lineHeight: 24 },
   voiceSwitch: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   moreOptionsText: { fontSize: 24, lineHeight: 28, fontWeight: '500' },
-  holdTalk: { flex: 1, minHeight: 112, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+  holdTalk: { flex: 1, minHeight: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   holdTalkText: { fontSize: Typography.control, lineHeight: 22, fontWeight: '600' },
   composeBoxHidden: { opacity: 0 },
   attachmentFailure: { fontSize: Typography.caption, lineHeight: 18, paddingHorizontal: 10, paddingBottom: 6 },
-  voiceActivePanel: { position: 'absolute', zIndex: 2, left: 0, right: 0, bottom: 33, height: 174, alignItems: 'center', paddingTop: 42 },
+  voiceActivePanel: { position: 'absolute', zIndex: 2, left: 0, right: 0, bottom: 0, height: 174, alignItems: 'center', paddingTop: 42 },
   voiceGlow: { position: 'absolute', bottom: -120, width: 260, height: 210, borderRadius: 130, transform: [{ scaleX: 1.45 }] },
   voiceGlowOuter: { bottom: -100, width: 300, height: 230, opacity: 0.06 },
   voiceGlowMiddle: { bottom: -110, width: 270, height: 210, opacity: 0.1 },
@@ -954,12 +867,7 @@ const styles = StyleSheet.create({
   voiceActiveText: { fontSize: Typography.control, lineHeight: 22, fontWeight: '600', textAlign: 'center' },
   voiceWave: { height: 34, flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 20 },
   voiceWaveBar: { width: 4, borderRadius: 2 },
-  promptMeta: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 9 },
-  promptMetaText: { fontSize: Typography.caption, lineHeight: 18 },
   promptHint: { fontSize: Typography.secondary, lineHeight: 20, marginTop: 7 },
   lockedHint: { fontSize: Typography.secondary, lineHeight: 20, marginTop: 6 },
-  security: { fontSize: Typography.caption, lineHeight: 18, textAlign: 'center', marginTop: 18 },
-  footer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10 },
-  footerSummary: { fontSize: Typography.caption, lineHeight: 18, textAlign: 'center', marginBottom: 8 },
   pressed: { opacity: 0.65 },
 });

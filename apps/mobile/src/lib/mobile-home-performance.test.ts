@@ -11,17 +11,26 @@ function readHome(shell: (file: string) => URL, file: string): string {
   return readFileSync(shell(file), 'utf8');
 }
 
-test('both shells restore once per account and render only the intended tab destination', () => {
+test('tab switches keep the live chat or new-session tree and pause hidden synchronization', () => {
   for (const [name, shell] of shells) {
     const home = readHome(shell, 'home-screen.tsx');
-    assert.ok(home.includes('const initialRestoreScopes = new Set<string>();'), name);
-    const start = home.indexOf('const changeTab');
-    const end = home.indexOf('const load =', start);
-    const changeTab = home.slice(start, end);
-    assert.match(changeTab, /setManualSessionBrowsing\(true\)/, name);
-    assert.doesNotMatch(changeTab, /setManualSessionBrowsing\(false\)/, name);
-    assert.match(home, /restorePending/, name);
-    assert.match(home, /hasExplicitTab: params.tab !== undefined/, name);
+    assert.match(home, /other \? \{ display: 'none' \} : styles.page\}>\{children\}/, name);
+    assert.match(home, /router\.setParams\(\{ tab: next \}\)/, name);
+    assert.doesNotMatch(home, /sessions\[0\]|restorePending|initialRestoreScopes/, name);
+    const entry = readHome(shell, '../../app/index.tsx');
+    assert.match(entry, /restoreSessionSelection/, name);
+    assert.match(entry, /else router\.replace\(\{ pathname: '\/new-session'/, name);
+    const chat = readHome(shell, '../session/chat-screen.tsx');
+    assert.match(chat, /setScreenFocused\(tabActive\)/, name);
+    assert.match(chat, /presetState=\{presetState\}/, name);
+    assert.doesNotMatch(chat, /AgentPresetBadge/, name);
+    const options = readHome(shell, '../session/more-options-sheet.tsx');
+    assert.match(options, /会话模式<\/Text>[\s\S]*<AgentPresetBadge/, name);
+    const create = readHome(shell, '../session/new-session-screen.tsx');
+    for (const feature of ['NewSessionHeader', 'NewSessionIntro', 'NewSessionTarget', 'SessionDrawer', 'FirstPromptButton', 'TabBar']) {
+      assert.ok(create.includes('<' + feature), name + ' ' + feature);
+    }
+    assert.doesNotMatch(create, /router\.back\(\)/, name);
   }
 });
 
@@ -36,7 +45,7 @@ test('both shells use paged requests and virtualized cards instead of eager full
     assert.match(home, /const requireAllSessions = useCallback/, name);
     assert.match(home, /sessionQuery|sessionStatusFilter/, name);
     if (name === 'mobile') assert.match(home, /!workspaceFilter && cacheScope && shouldPersistMobileHomeSnapshot/, name);
-    if (name === 'mobile') assert.match(home, /!freshSessionLoad/, name);
+    assert.match(home, /browsing \? authorized.*getMobileSessions/, name);
     if (name === 'mobile') assert.match(home, /loadCompleteHomeSnapshot/, name);
     const sessions = readHome(shell, 'sessions-tab.tsx');
     assert.match(sessions, /FlatList/, name);

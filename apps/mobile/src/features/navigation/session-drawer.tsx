@@ -476,7 +476,7 @@ export function SessionDrawer({
                           key={session.sessionId}
                           accessibilityRole="button"
                           onPress={() => onOpenSession(session)}
-                          style={[styles.sessionButton, session.sessionId === currentSessionId && { backgroundColor: theme.accentSoft }]}
+                          style={[styles.sessionButton, session.deviceId === currentDeviceId && session.workspaceId === currentWorkspaceId && session.sessionId === currentSessionId && { backgroundColor: theme.accentSoft }]}
                         >
                           <View style={[styles.sessionDot, { backgroundColor: session.status === 'running' ? theme.accent : theme.success }]} />
                           <View style={styles.sessionText}>

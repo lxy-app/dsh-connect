@@ -1,5 +1,5 @@
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -24,7 +24,7 @@ import { mobileCache } from '@/lib/mobile-cache';
 import { shouldPersistMobileHomeSnapshot } from '@/lib/mobile-home-cache-policy';
 import { mobileAccountScope } from '@shared/lib/mobile-cache';
 import { settleMobileOverviewAndSessions } from '@shared/lib/mobile-overview-and-sessions';
-import { mergeMobileSessionPage, shouldAttemptInitialSessionRestore } from '@shared/lib/session-restore';
+import { mergeMobileSessionPage, sessionRouteParams } from '@shared/lib/session-restore';
 import { mergeMobileHomeDevices, resolveMobileNewSessionAction } from '@shared/lib/mobile-home';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import type {
@@ -39,26 +39,36 @@ import { ProfileTab } from './profile-tab';
 import { SessionsTab, type SessionStatusFilter, type WorkspaceFilter } from './sessions-tab';
 import type { WorkspaceEntry } from './workspaces-tab';
 
-const initialRestoreScopes = new Set<string>();
+// Keep the session tree mounted while visiting another tab. The chat pauses
+// synchronization independently, preserving its draft, scroll and pending request IDs.
+export function HomeScreen({ children }: { children: ReactNode }) {
+  const { status } = useMobileSession();
+  const { tab } = useLocalSearchParams<{ tab?: HomeTab }>();
+  if (status === 'unpaired') return <Redirect href="/" />;
+  if (status !== 'paired') return null;
+  const other = tab === 'devices' || tab === 'profile' || tab === 'interactions' ? tab : null;
+  return (
+    <>
+      <View style={other ? { display: 'none' } : styles.page}>{children}</View>
+      {other ? <OtherTabs tab={other} /> : null}
+    </>
+  );
+}
 
-export function HomeScreen() {
+function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
   const theme = useAppTheme();
   const router = useRouter();
-  const params = useLocalSearchParams<{ tab?: HomeTab }>();
   const insets = useSafeAreaInsets();
-  const { session, authorized, disconnect, lastSession, rememberSession, cacheGeneration } = useMobileSession();
+  const { session, authorized, disconnect, lastSession, cacheGeneration } = useMobileSession();
   const { pendingCount } = useInteractions();
   const openInteractions = () => router.push('/interactions');
-  const requestedTab = params.tab === 'interactions' || params.tab === 'devices' || params.tab === 'profile' ? params.tab : 'sessions';
-  const tab = requestedTab;
-  const setTab = (next: HomeTab) => router.setParams({ tab: next });
   const [overview, setOverview] = useState<MobileAccessOverview | null>(null);
   const [ownedDevices, setOwnedDevices] = useState<MobileOwnedDeviceList | null>(null);
   const [sessionList, setSessionList] = useState<MobileSessionList | null>(null);
   const [workspaceFilter, setWorkspaceFilter] = useState<WorkspaceFilter | null>(null);
   const [sessionQuery, setSessionQuery] = useState('');
   const [sessionStatusFilter, setSessionStatusFilter] = useState<SessionStatusFilter>('all');
-  const [manualSessionBrowsing, setManualSessionBrowsing] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,13 +79,12 @@ export function HomeScreen() {
   const fullLoadGenerationRef = useRef(0);
   const loadingMoreRef = useRef(false);
   const lastFullRefreshRef = useRef(0);
-  const [freshSessionLoad, setFreshSessionLoad] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const sessionPageGenerationRef = useRef(0);
   const changeTab = (next: HomeTab) => {
-    if (cacheScope) initialRestoreScopes.add(cacheScope);
-    setManualSessionBrowsing(true);
-    setTab(next);
+    setBrowsing(false);
+    setWorkspaceFilter(null);
+    router.setParams({ tab: next });
   };
 
   const loadCompleteHomeSnapshot = useCallback(async (generation: number, overview: MobileAccessOverview, ownedDevices: MobileOwnedDeviceList) => {
@@ -109,11 +118,11 @@ export function HomeScreen() {
       try {
         const result = await settleMobileOverviewAndSessions(
           authorized((serverUrl, token) => getMobileAccessOverview(serverUrl, token)),
-          authorized((serverUrl, token) => getMobileSessions(serverUrl, token, {
+          browsing ? authorized((serverUrl, token) => getMobileSessions(serverUrl, token, {
             deviceId: workspaceFilter?.deviceId,
             workspaceId: workspaceFilter?.workspaceId,
             limit: 50,
-          })),
+          })) : Promise.resolve({ sessions: [], warnings: [] }),
           {
             ownedDevices: (value) => { if (generation === fullLoadGenerationRef.current) setOwnedDevices(value); },
             overview: (value) => { if (generation === fullLoadGenerationRef.current) setOverview(value); },
@@ -138,16 +147,15 @@ export function HomeScreen() {
         }
         if (result.sessions.status === 'fulfilled' && generation === fullLoadGenerationRef.current) {
           lastFullRefreshRef.current = Date.now();
-          setFreshSessionLoad(true);
         }
-        if (generation === fullLoadGenerationRef.current && !workspaceFilter && cacheScope && shouldPersistMobileHomeSnapshot(result)) {
+        if (browsing && generation === fullLoadGenerationRef.current && !workspaceFilter && cacheScope && shouldPersistMobileHomeSnapshot(result)) {
           void mobileCache.writeHome(cacheScope, {
             overview: result.overview.value,
             ownedDevices: result.ownedDevices.value,
             sessions: result.sessions.value.sessions,
           }, cacheGeneration).catch(() => undefined);
         }
-        if (generation === fullLoadGenerationRef.current && !workspaceFilter && result.overview.status === 'fulfilled'
+        if (browsing && generation === fullLoadGenerationRef.current && !workspaceFilter && result.overview.status === 'fulfilled'
           && result.ownedDevices.status === 'fulfilled' && result.sessions.status === 'fulfilled'
           && result.sessions.value.nextCursor !== undefined) {
           void loadCompleteHomeSnapshot(generation, result.overview.value, result.ownedDevices.value);
@@ -162,7 +170,7 @@ export function HomeScreen() {
         }
       }
     },
-    [authorized, cacheGeneration, cacheScope, loadCompleteHomeSnapshot, workspaceFilter],
+    [authorized, browsing, cacheGeneration, cacheScope, loadCompleteHomeSnapshot, workspaceFilter],
   );
 
   const loadAdditionalSessions = useCallback(async (requireAll: boolean) => {
@@ -214,10 +222,9 @@ export function HomeScreen() {
     sessionPageGenerationRef.current += 1;
     const timer = setTimeout(() => {
       setLoadingMore(false);
-      setFreshSessionLoad(false);
     }, 0);
     return () => clearTimeout(timer);
-  }, [cacheScope, workspaceFilter]);
+  }, [browsing, cacheScope, workspaceFilter]);
 
   useEffect(() => {
     let active = true;
@@ -244,7 +251,7 @@ export function HomeScreen() {
     if (!cacheReady) return;
     const timer = setTimeout(() => void loadRef.current('initial'), 0);
     return () => clearTimeout(timer);
-  }, [cacheReady, workspaceFilter]);
+  }, [browsing, cacheReady, workspaceFilter]);
 
   const workspaces = useMemo<WorkspaceEntry[]>(() => {
     const result: WorkspaceEntry[] = [];
@@ -277,42 +284,12 @@ export function HomeScreen() {
   const openNewSession = useCallback(() => {
     const target = newSessionAction.target;
     if (!target) return;
-    router.push({ pathname: '/new-session', params: target });
+    router.replace({ pathname: '/new-session', params: target });
   }, [newSessionAction.target, router]);
 
-
-  const openSession = useCallback((sessionItem: MobileSession, replace = false) => {
-    rememberSession(sessionItem);
-    const route = {
-      pathname: '/session/[sessionId]' as const,
-      params: {
-        sessionId: sessionItem.sessionId,
-        deviceId: sessionItem.deviceId,
-        workspaceId: sessionItem.workspaceId,
-        title: sessionItem.title,
-        deviceName: sessionItem.deviceName,
-        workspaceName: sessionItem.workspaceName,
-        scopes: JSON.stringify(sessionItem.scopes),
-      },
-    };
-    if (replace) router.replace(route);
-    else router.push(route);
-  }, [rememberSession, router]);
-  const restoreRequired = cacheScope !== null && shouldAttemptInitialSessionRestore({
-    tab,
-    hasExplicitTab: params.tab !== undefined,
-    manualSessionBrowsing,
-    hasWorkspaceFilter: workspaceFilter !== null,
-    alreadyRestored: cacheScope !== null && initialRestoreScopes.has(cacheScope),
-  });
-  useEffect(() => {
-    if (!restoreRequired || loading || !freshSessionLoad) return;
-    if (cacheScope) initialRestoreScopes.add(cacheScope);
-    if (!sessionList?.sessions.length) return;
-    const target = lastSession && sessionList.sessions.find((item) => item.sessionId === lastSession.sessionId && item.deviceId === lastSession.deviceId);
-    openSession(target ?? sessionList.sessions[0], true);
-  }, [cacheScope, freshSessionLoad, lastSession, loading, openSession, restoreRequired, sessionList]);
-  const restorePending = restoreRequired && (loading || (freshSessionLoad && (sessionList?.sessions.length ?? 0) > 0));
+  const openSession = useCallback((item: MobileSession) => {
+    router.replace({ pathname: '/session/[sessionId]', params: sessionRouteParams(item) });
+  }, [router]);
 
   if (!session) return null;
 
@@ -344,12 +321,12 @@ export function HomeScreen() {
           </Pressable>
         ) : null}
 
-        {restorePending || (loading && !overview && !ownedDevices) ? (
+        {loading && !overview && !ownedDevices ? (
           <View style={styles.loading}>
             <ActivityIndicator color={theme.accent} />
-            <Text style={[styles.loadingText, { color: theme.textSecondary }]}>正在同步权限与会话…</Text>
+            <Text style={[styles.loadingText, { color: theme.textSecondary }]}>正在同步设备与权限…</Text>
           </View>
-        ) : tab === 'sessions' ? (
+        ) : browsing && tab === 'devices' ? (
           <SessionsTab
             sessions={sessionList?.sessions ?? []}
             warnings={sessionList?.warnings ?? []}
@@ -357,7 +334,6 @@ export function HomeScreen() {
             workspaceFilter={workspaceFilter}
             onClearFilter={() => {
               setWorkspaceFilter(null);
-              setManualSessionBrowsing(true);
             }}
             onOpenSession={openSession}
             newSessionAction={newSessionAction}
@@ -380,12 +356,11 @@ export function HomeScreen() {
           <DevicesTab
             desktops={devices}
             onOpenSessions={(deviceId) => {
-              setManualSessionBrowsing(true);
               setWorkspaceFilter({
                 deviceId,
                 label: devices.find((device) => device.deviceId === deviceId)?.deviceName ?? '设备',
               });
-              setTab('sessions');
+              setBrowsing(true);
             }}
             refreshing={refreshing}
             onRefresh={() => void load('refresh')}

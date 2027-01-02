@@ -94,3 +94,14 @@ export function resolveMobileNewSessionAction(
       : '需要至少一台在线桌面，以及一个同时具备查看和发送权限的可见空间。请在 Web 端恢复空间或调整权限后刷新。',
   };
 }
+
+/** Pin the first target once. Later access refreshes must never silently move a draft. */
+export function initialDraftTarget(desktops: MobileDesktopAccess[], requestedDeviceId?: string) {
+  const available = desktops.filter((item) => item.grant?.status === 'active'
+    && item.grant.workspaces.some((space) => space.scopes?.includes('read') && space.scopes.includes('prompt')));
+  const desktop = requestedDeviceId
+    ? available.find((item) => item.deviceId === requestedDeviceId)
+    : available.find((item) => item.online) ?? available[0];
+  const workspace = desktop?.grant?.workspaces.find((space) => space.scopes?.includes('read') && space.scopes.includes('prompt'));
+  return desktop && workspace ? { deviceId: desktop.deviceId, workspaceId: workspace.id } : null;
+}

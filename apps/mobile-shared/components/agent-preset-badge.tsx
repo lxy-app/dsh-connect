@@ -14,7 +14,7 @@ export type AgentPresetBadgeProps = {
 };
 
 /**
- * Displays the current session's agent preset mode in the header.
+ * Displays the current session's agent preset mode in the input options sheet.
  *
  * - ready + ptc      → "智能体模式"
  * - ready + standard → "传统模式"
@@ -22,14 +22,17 @@ export type AgentPresetBadgeProps = {
  * - unknown / error  → "模式未获取"
  * - loading          → "模式未获取" (same neutral style)
  */
-export function AgentPresetBadge({ preset, loaded, colors }: AgentPresetBadgeProps) {
-  const label = loaded && preset === 'ptc'
+export function agentPresetLabel({ preset, loaded }: Pick<AgentPresetBadgeProps, 'preset' | 'loaded'>) {
+  return loaded && preset === 'ptc'
     ? '智能体模式'
     : loaded && (preset === 'standard' || preset === 'cordis')
       ? '传统模式'
       : '模式未获取';
+}
 
-  const isKnown = loaded && (preset === 'standard' || preset === 'cordis' || preset === 'ptc');
+export function AgentPresetBadge({ preset, loaded, colors }: AgentPresetBadgeProps) {
+  const label = agentPresetLabel({ preset, loaded });
+  const isKnown = label !== '模式未获取';
   const backgroundColor = isKnown ? colors.accentSoft : colors.surfaceMuted;
   const textColor = isKnown ? colors.accent : colors.textSecondary;
 

@@ -59,6 +59,7 @@ function RootContent() {
                 }}
               >
                 <Stack.Screen name="index" options={{ animation: 'none' }} />
+                <Stack.Screen name="new-session" options={{ animation: 'none' }} />
                 <Stack.Screen name="session/[sessionId]" options={{ animation: 'none' }} />
               </Stack>
             </NavigationThemeProvider>
