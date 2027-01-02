@@ -14,5 +14,6 @@ export function shouldPersistMobileHomeSnapshot(
   return result.overview.status === 'fulfilled'
     && result.ownedDevices.status === 'fulfilled'
     && result.sessions.status === 'fulfilled'
-    && result.sessions.value.warnings.length === 0;
+    && result.sessions.value.warnings.length === 0
+    && result.sessions.value.nextCursor === undefined;
 }

@@ -32,4 +32,10 @@ test('home cache accepts only a complete warning-free settlement', () => {
     sessions: { status: 'rejected', reason: new Error('timeout') },
   };
   assert.equal(shouldPersistMobileHomeSnapshot(failed), false);
+
+  const firstPage: MobileOverviewAndSessionsSettlement = {
+    ...settlement(),
+    sessions: { status: 'fulfilled', value: { sessions: [], warnings: [], nextCursor: 'next-page' } },
+  };
+  assert.equal(shouldPersistMobileHomeSnapshot(firstPage), false, 'a partial page must never replace the full home cache');
 });

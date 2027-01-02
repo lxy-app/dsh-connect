@@ -9,7 +9,8 @@ function source(path: string): string {
 test('home hydrates before revalidation and persists only complete snapshots', () => {
   const home = source('../features/home/home-screen.tsx');
   assert.match(home, /mobileCache\.readHome\(cacheScope\)/);
-  assert.match(home, /if \(cacheReady\) void load\('silent'\)/);
+  assert.match(home, /setTimeout\(\(\) => void loadRef\.current\('initial'\), 0\)/);
+  assert.match(home, /lastFullRefreshRef\.current >= 30_000/);
   assert.match(home, /shouldPersistMobileHomeSnapshot\(result\)/);
   assert.match(home, /mobileCache\.writeHome\(cacheScope/);
 });
