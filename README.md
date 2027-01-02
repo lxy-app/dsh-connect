@@ -95,7 +95,7 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 
 ### 使用 Docker Compose 部署
 
-发布镜像 `lxyapp/dsh-connect` 包含 **Rust Server**，仅支持 PostgreSQL 18，并通过 TOML 配置启动。Admin 使用独立 Nginx 容器，完整开发部署示例见 [Rust Server 说明](server-rs/README.md#docker-镜像)。回滚到先前版本时，应使用对应版本的 Rust 镜像与兼容的数据库备份，不能用镜像回滚代替数据库迁移回滚。
+发布镜像 `lxyapp/dsh-connect` 包含 **Rust Server**，仅支持 PostgreSQL 18，并通过 TOML 配置启动。根目录 `docker-compose.yml` 默认启动 PostgreSQL 18、Rust Server 和独立 Admin Nginx，Office 预览按需启用。只需本地数据库时运行 `make db-up`。完整开发部署示例见 [Rust Server 说明](server-rs/README.md#docker-镜像)。回滚到先前版本时，应使用对应版本的 Rust 镜像与兼容的数据库备份，不能用镜像回滚代替数据库迁移回滚。
 
 #### 方式一 · 从 Docker Hub 拉取镜像部署
 
@@ -104,23 +104,23 @@ DSH Connect 让你在手机上继续桌面的 DeepSeek Harness（DSH）会话。
 ```sh
 mkdir -p dsh-connect-deploy/server-rs
 cd dsh-connect-deploy
-curl -fLO https://raw.githubusercontent.com/lxy-app/dsh-connect/main/docker-compose.server.yml
+curl -fLO https://raw.githubusercontent.com/lxy-app/dsh-connect/main/docker-compose.yml
 curl -fL https://raw.githubusercontent.com/lxy-app/dsh-connect/main/server-rs/config.example.toml -o server-rs/config.toml
 curl -fL https://raw.githubusercontent.com/lxy-app/dsh-connect/main/.env.example -o .env
 ```
 
-按下文填写 TOML，然后拉取并启动：
+按下文配置数据库和 TOML。在 `.env` 中取消 `DSH_CONNECT_SERVER_IMAGE=lxyapp/dsh-connect:latest` 和 `DSH_CONNECT_PREVIEW_WORKER_IMAGE=lxyapp/dsh-connect-preview-worker:latest` 的注释。发布镜像不含 Admin，以下命令只启动数据库和 Server。
 
 ```sh
-docker compose -f docker-compose.server.yml pull server
-docker compose -f docker-compose.server.yml up -d --pull never
+docker compose pull postgres server-rs
+docker compose up -d --no-build --pull never server-rs
 ```
 
 如需 Office 预览，在 TOML 设置 `preview_worker_url = "http://preview-worker:8788"` 和独立 `preview_worker_token`，并在 `.env` 为 Worker 设置相同的 `DSH_CONNECT_PREVIEW_WORKER_TOKEN`，再启用可选 Worker：
 
 ```sh
-docker compose -f docker-compose.server.yml --profile office-preview pull
-docker compose -f docker-compose.server.yml --profile office-preview up -d --pull never
+docker compose --profile office-preview pull preview-worker
+docker compose --profile office-preview up -d --no-build --pull never preview-worker
 ```
 
 Worker 不发布宿主机端口；MD/TXT 和 PDF 预览不依赖该 Worker。
@@ -136,18 +136,17 @@ cp .env.example .env
 cp server-rs/config.example.toml server-rs/config.toml
 ```
 
-填写 TOML 后构建 Rust Server 与可选 Worker：
+按下文配置数据库和 TOML，保留默认开发镜像名。启动 PostgreSQL、Rust Server 和 Admin（`http://127.0.0.1:8080`）：
 
 ```sh
-docker buildx build --load -t lxyapp/dsh-connect:latest .
-docker compose -f docker-compose.server.yml up -d --pull never
+docker compose up -d --build
 ```
 
-需要 Office 预览时，额外执行 `make build-preview-worker`。
-
-`make build-preview-worker` 默认生成 `lxyapp/dsh-connect-preview-worker:latest`，可通过 `PREVIEW_WORKER_IMAGE` 覆盖镜像名。
+需要 Office 预览时，按方式一配置 Worker 的 URL 和 Token，再运行 `docker compose --profile office-preview up -d --build`。
 
 #### 部署公共配置
+
+首次部署前，在 `.env` 中设置 `DSH_CONNECT_POSTGRES_PASSWORD`（可用 `openssl rand -hex 32` 生成）。默认密码 `dsh` 仅用于本地开发。PostgreSQL 只在空数据卷初始化时设置密码，已有卷需使用原密码或先在数据库内修改。宿主机默认通过 `127.0.0.1:5432` 访问数据库，可用 `DSH_CONNECT_POSTGRES_PORT` 调整端口。
 
 编辑 `server-rs/config.toml`，至少完成以下设置：
 
@@ -155,7 +154,7 @@ docker compose -f docker-compose.server.yml up -d --pull never
 |---|---|
 | `bootstrap_token` | 使用 `openssl rand -hex 32` 生成随机值，仅管理员保管 |
 | `owner_email`、`owner_password`、`owner_name` | 首次 Owner 登录邮箱、强密码和显示名称；已有用户时不会覆盖凭据 |
-| `database_url` | 预先准备的 PostgreSQL 18 连接串；容器访问宿主机数据库可使用 `host.docker.internal` |
+| `database_url` | `postgres://dsh:PASSWORD@postgres:5432/dsh_connect`，将 `PASSWORD` 换成上面的密码（特殊字符需 URL 编码）。容器之间始终使用 `postgres:5432` |
 | `listen_addr` | 容器内设为 `0.0.0.0:8787`，不要使用手机访问地址 |
 | `server_url` | 填写桌面和手机都能访问的外部 HTTPS 地址，用于配对信息 |
 | `api_enabled`、`run_migrations` | 业务部署设置 `api_enabled = true`；仅专用实例在初始化/升级时设置 `run_migrations = true`，完成后改回 `false` |
@@ -164,21 +163,21 @@ docker compose -f docker-compose.server.yml up -d --pull never
 | `invitation_email_mode`、`invitation_smtp_*`、`invitation_*_ttl_seconds` | 邀请邮件验证：默认 `disabled`；启用发码设为 `smtp` 并配置 `invitation_smtp_address`、`invitation_smtp_from` 及 TLS/认证参数 |
 | `trusted_proxy_cidrs` | 反向代理后信任 `X-Forwarded-For` 的代理 CIDR 列表；默认 `[]` 为直连模式，不信任转发头 |
 
-`.env` 在此部署形态中只提供 Compose 端口变量和 Worker 环境变量，例如 `DSH_CONNECT_HTTP_PORT`、`DSH_CONNECT_PREVIEW_WORKER_TOKEN`；Rust Server 的业务配置只读取 TOML。默认 `invitation_email_mode = "disabled"` 时邀请码创建/校验/列表/吊销可用，但邮件发码接口返回 `503 invitation_email_unavailable`，无法完成邮箱验证激活；需在 `server-rs/config.toml` 设置 `invitation_email_mode = "smtp"` 并填写 `invitation_smtp_address`、`invitation_smtp_from`、成对的 `invitation_smtp_username`/`invitation_smtp_password`（未认证本地 SMTP 可两者都省略）及 `invitation_smtp_tls`（默认 `starttls`，可选 `implicit`/`off`）。完整字段与默认值见 [Rust 邀请邮件 TOML 说明](server-rs/README.md#邀请邮件验证与确认) 与 [server-rs/config.example.toml](server-rs/config.example.toml)。
+`.env` 提供 Compose 镜像、端口、PostgreSQL 和 Worker 配置；Rust Server 的业务配置只读取 TOML。默认 `invitation_email_mode = "disabled"` 时邀请码创建/校验/列表/吊销可用，但邮件发码接口返回 `503 invitation_email_unavailable`，无法完成邮箱验证激活；需在 `server-rs/config.toml` 设置 `invitation_email_mode = "smtp"` 并填写 `invitation_smtp_address`、`invitation_smtp_from`、成对的 `invitation_smtp_username`/`invitation_smtp_password`（未认证本地 SMTP 可两者都省略）及 `invitation_smtp_tls`（默认 `starttls`，可选 `implicit`/`off`）。完整字段与默认值见 [Rust 邀请邮件 TOML 说明](server-rs/README.md#邀请邮件验证与确认) 与 [server-rs/config.example.toml](server-rs/config.example.toml)。
 
 #### 部署验证
 
 完成所选方式的启动步骤后，在对应部署目录检查容器状态和日志：
 
 ```sh
-docker compose -f docker-compose.server.yml ps
-docker compose -f docker-compose.server.yml logs --tail=50 server
+docker compose ps
+docker compose logs --tail=50 server-rs
 curl --fail http://127.0.0.1:8787/healthz
 ```
 
-Compose 默认将宿主机端口绑定在 loopback `127.0.0.1`（`127.0.0.1:8787`），端口可用 `DSH_CONNECT_HTTP_PORT` 修改；确需绑定其他网卡地址时才显式设置 `DSH_CONNECT_HTTP_BIND`（公网仍必须经 HTTPS/WSS 反向代理并支持 WebSocket Upgrade）。Compose 只持久化附件目录 `/data/attachments`；PostgreSQL 数据由数据库所在主机持久化。
+Compose 默认将宿主机端口绑定在 loopback `127.0.0.1`（`127.0.0.1:8787`），端口可用 `DSH_CONNECT_HTTP_PORT` 修改；确需绑定其他网卡地址时才显式设置 `DSH_CONNECT_HTTP_BIND`（公网仍必须经 HTTPS/WSS 反向代理并支持 WebSocket Upgrade）。Compose 使用 `dsh-connect-pgdata` 和 `dsh-connect-rs-attachments` 分别持久化数据库和附件。升级时保持原项目名。旧发布部署若使用 `dsh-connect-attachments` 卷，切换前请将新文件中两处 `dsh-connect-rs-attachments` 改为原卷名，并确认数据库连接仍指向原库。
 
-主 Server 镜像不托管 Admin SPA。需要 Web 管理台时，按 [Rust Server Docker 说明](server-rs/README.md#docker-镜像) 启动独立 Admin Nginx，并使其代理到 Rust Server。当前 Admin SPA 现役页面与激活/个人中心所需 API 已在 Rust 显式 API 模式挂接（退役的旧 Expert 审核写接口与 Admin 代答 interaction 不实现，审批页只读展示待处理项）；但管理 API 挂接不等于完整业务或生产验收通过，不能把健康检查、API 挂接或 Rust 镜像发布视为完整业务验收（最新验收边界见 [server-rs/TODO.md](server-rs/TODO.md)）。
+主 Server 镜像不托管 Admin SPA。源码部署已包含独立 Admin。只拉取发布镜像时，可按 [Rust Server Docker 说明](server-rs/README.md#docker-镜像) 启动独立 Admin Nginx，并使其代理到 Rust Server。当前 Admin SPA 现役页面与激活/个人中心所需 API 已在 Rust 显式 API 模式挂接（退役的旧 Expert 审核写接口与 Admin 代答 interaction 不实现，审批页只读展示待处理项）；但管理 API 挂接不等于完整业务或生产验收通过，不能把健康检查、API 挂接或 Rust 镜像发布视为完整业务验收（最新验收边界见 [server-rs/TODO.md](server-rs/TODO.md)）。
 
 **附件上传排障。** 使用 Nginx 且遇到 HTTP 413 时，检查反向代理请求体上限。Rust Server 当前单文件默认上限为 20 MiB（TOML `max_attachment_bytes`）；仓库自带 Admin Nginx 模板已设置 `client_max_body_size 25m;`，自建外层 Nginx/网关遇到 413 时同样在对应 `server` 块设置 `client_max_body_size 25m;`（或匹配配置上限）后重载。若将附件命名卷改为宿主机目录，确保容器用户（UID/GID 10001）对该目录有写权限。
 
