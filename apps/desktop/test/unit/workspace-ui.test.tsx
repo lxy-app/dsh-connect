@@ -171,8 +171,8 @@ describe('workspace tabs and presentation', () => {
     installApi([snapshot(A, 'Home')])
     render(<App />)
     await screen.findByRole('tab', { name: /Home/ })
-    fireEvent.click(screen.getByRole('button', { name: '收起实例栏' }))
-    await screen.findByRole('button', { name: '展开实例栏' })
+    fireEvent.click(screen.getByRole('button', { name: '收起实例栏', expanded: true }))
+    await screen.findByRole('button', { name: '展开实例栏', expanded: false })
     const saved = JSON.parse(window.localStorage.getItem('dshc.desktop.workspace-ui.v1') ?? '{}') as { sidebarMode?: string }
     expect(saved.sidebarMode).toBe('rail')
   })
