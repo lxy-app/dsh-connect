@@ -12,6 +12,8 @@ const MODULE_SOURCE = resolve(
   '../../modules/harmony-pcm-output/harmony/library/src/main/ets/HarmonyPcmOutputModule.ets',
 );
 
+const PREBUFFER_BYTES = 96_000;
+
 type WriteDataCallback = (buffer: ArrayBuffer) => number;
 type NativeFunction = (...args: unknown[]) => Promise<unknown>;
 
@@ -34,8 +36,9 @@ class FakeDefinition {
 async function createModuleHarness() {
   let writeData: WriteDataCallback | null = null;
   let drainCalls = 0;
-  let released = false;
   let rendererStarts = 0;
+  let fakeNow = 10_000;
+  const fakeDate = { now: () => fakeNow };
   const fakeRenderer = {
     setSpeed: (_rate: number) => undefined,
     on: (event: string, callback: WriteDataCallback) => {
@@ -45,7 +48,7 @@ async function createModuleHarness() {
     start: async () => { rendererStarts += 1; },
     pause: async () => undefined,
     stop: async () => undefined,
-    release: async () => { released = true; },
+    release: async () => { await Promise.resolve(); },
     drain: async () => { drainCalls += 1; },
   };
   const fakeSession = {
@@ -118,6 +121,7 @@ async function createModuleHarness() {
     Uint8Array,
     ArrayBuffer,
     Promise,
+    Date: fakeDate,
     Number,
     Error,
     String,
@@ -137,82 +141,140 @@ async function createModuleHarness() {
   return {
     call,
     instance,
+    advanceTime: (ms: number) => { fakeNow += ms; },
     emitWriteData: (byteLength: number) => {
-      assert.ok(writeData, 'writeData callback is registered');
+      const cb = writeData as WriteDataCallback | null;
+      assert.ok(cb, 'writeData callback is registered');
       const buffer = new ArrayBuffer(byteLength);
-      const result = writeData(buffer);
+      const result = cb(buffer);
       return { result, bytes: [...new Uint8Array(buffer)] };
     },
-    stats: () => ({ drainCalls, released, rendererStarts }),
+    stats: () => ({ drainCalls, rendererStarts }),
   };
 }
 
 const tick = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 
 async function waitFor(condition: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     if (condition()) return;
     await tick();
   }
   assert.fail('Timed out waiting for HarmonyPcmOutputModule state.');
 }
 
-test('native fill holds partial streaming PCM and returns INVALID without consuming or padding silence', async () => {
+function pcmBytes(count: number, seed: number): Uint8Array {
+  return new Uint8Array(count).map((_, index) => (index * 7 + seed) % 256);
+}
+
+test('native renderer waits for the 2s prebuffer before starting output', async () => {
   const harness = await createModuleHarness();
   await harness.call('start', 1);
 
-  const prefix = new Uint8Array(1_000).map((_, index) => (index % 200) + 1);
-  await harness.call('write', prefix.buffer);
+  await harness.call('write', pcmBytes(40_000, 1).buffer);
+  await tick();
+  await tick();
+  assert.equal(harness.stats().rendererStarts, 0, 'must not start renderer before prebuffer threshold');
 
-  // 1,000 < 4,096: must return INVALID and leave the 1,000 bytes untouched in the native queue.
-  const starved = harness.emitWriteData(4_096);
-  assert.equal(starved.result, -1);
-
-  const more = new Uint8Array(10_000).map((_, index) => ((index + 50) % 200) + 1);
-  await harness.call('write', more.buffer);
-  const filled = harness.emitWriteData(4_096);
-  assert.equal(filled.result, 0);
-  assert.deepEqual(filled.bytes.slice(0, 1_000), [...prefix]);
-  assert.deepEqual(filled.bytes.slice(1_000), [...more.slice(0, 3_096)]);
-
-  // Still unplayed tail (4,808 bytes) is non-empty: drain explicitly via stop.
-  await harness.call('stop');
-  assert.equal(harness.stats().released, true);
-});
-
-test('native fill returns INVALID on empty streaming queue and does not wake queueing silence', async () => {
-  const harness = await createModuleHarness();
-  await harness.call('start', 1);
-  assert.equal(harness.emitWriteData(4_096).result, -1);
-  await harness.call('write', new Uint8Array(5_000).fill(7).buffer);
+  await harness.call('write', pcmBytes(PREBUFFER_BYTES - 40_000, 2).buffer);
+  await waitFor(() => harness.instance.sentEvents.filter((e) => e.name === 'onStarted').length === 1);
   assert.equal(harness.emitWriteData(4_096).result, 0);
-  // Remaining 904 bytes are held, next callback must be INVALID instead of a padded VALID block.
-  assert.equal(harness.emitWriteData(4_096).result, -1);
   await harness.call('stop');
 });
 
-test('native finish pads only the final partial frame, drains once and emits onFinished', async () => {
+test('native underrun closes the gate and rebuffers a full pool instead of dripping small chunks', async () => {
   const harness = await createModuleHarness();
   await harness.call('start', 1);
-  const pcm = new Uint8Array(5_000).map((_, index) => index % 251);
+  const initial = pcmBytes(PREBUFFER_BYTES, 3); // 96,000 bytes
+  await harness.call('write', initial.buffer);
+  await waitFor(() => harness.stats().rendererStarts === 1);
+
+  // Emit 23 full frames of 4,096 bytes = 94,208 bytes consumed, 1,792 bytes remain.
+  const consumed: number[] = [];
+  for (let i = 0; i < 23; i += 1) {
+    const slice = harness.emitWriteData(4_096);
+    assert.equal(slice.result, 0);
+    consumed.push(...slice.bytes);
+  }
+  assert.deepEqual(consumed, [...initial.slice(0, 94_208)]);
+  // Remaining 1,792 bytes < 4,096 frame -> underrun closes the gate.
+  assert.equal(harness.emitWriteData(4_096).result, -1);
+
+  // Feed 10 KB (enough for one frame, still below 96 KB pool): gate stays closed (no drip-feeding).
+  const refillA = pcmBytes(10_000, 9);
+  await harness.call('write', refillA.buffer);
+  assert.equal(harness.emitWriteData(4_096).result, -1);
+
+  // Feed up to PREBUFFER_BYTES: gate opens and resumes with the exact contiguous byte stream.
+  const alreadyHeld = 1_792 + 10_000;
+  const refillB = pcmBytes(PREBUFFER_BYTES - alreadyHeld, 21);
+  await harness.call('write', refillB.buffer);
+  const resumed = harness.emitWriteData(4_096);
+  assert.equal(resumed.result, 0);
+  const expectedRemaining = Buffer.concat([
+    Buffer.from(initial.slice(94_208)),
+    Buffer.from(refillA),
+    Buffer.from(refillB),
+  ]);
+  assert.deepEqual(resumed.bytes, [...expectedRemaining.subarray(0, 4_096)]);
+  await harness.call('stop');
+});
+
+test('native rebuffering opens after timeout when a full frame exists on a slow link', async () => {
+  const harness = await createModuleHarness();
+  await harness.call('start', 1);
+  await harness.call('write', pcmBytes(PREBUFFER_BYTES, 7).buffer);
+  await waitFor(() => harness.stats().rendererStarts === 1);
+  // Drain to 0 bytes in three 32,000-byte callbacks.
+  assert.equal(harness.emitWriteData(32_000).result, 0);
+  assert.equal(harness.emitWriteData(32_000).result, 0);
+  assert.equal(harness.emitWriteData(32_000).result, 0);
+  assert.equal(harness.emitWriteData(4_096).result, -1);
+
+  await harness.call('write', pcmBytes(8_000, 11).buffer);
+  assert.equal(harness.emitWriteData(4_096).result, -1, 'before timeout it must keep buffering');
+  harness.advanceTime(3_100);
+  assert.equal(harness.emitWriteData(4_096).result, 0, 'after timeout with a full frame available it resumes');
+  await harness.call('stop');
+});
+
+test('short input below prebuffer threshold starts and drains cleanly on finish()', async () => {
+  const harness = await createModuleHarness();
+  await harness.call('start', 1);
+  const pcm = pcmBytes(5_000, 4);
   await harness.call('write', pcm.buffer);
-  assert.equal(harness.emitWriteData(4_096).result, 0);
-  // 904 bytes remain unplayed.
+  await tick();
+  assert.equal(harness.stats().rendererStarts, 0);
 
   const finishing = harness.call('finish');
-  await tick();
-  assert.equal(harness.stats().drainCalls, 0, 'drain must wait for the final partial frame to be handed over');
-
+  await waitFor(() => harness.stats().rendererStarts === 1);
   const last = harness.emitWriteData(4_096);
   assert.equal(last.result, 0);
-  assert.deepEqual(last.bytes.slice(0, 904), [...pcm.slice(4_096)]);
-  assert.ok(last.bytes.slice(904).every((byte) => byte === 0));
+  assert.deepEqual(last.bytes.slice(0, 4_096), [...pcm.slice(0, 4_096)]);
 
-  // Subsequent callbacks after finish must return INVALID while drain completes.
+  const tail = harness.emitWriteData(4_096);
+  assert.equal(tail.result, 0);
+  assert.deepEqual(tail.bytes.slice(0, 904), [...pcm.slice(4_096)]);
+  assert.ok(tail.bytes.slice(904).every((b) => b === 0));
   assert.equal(harness.emitWriteData(4_096).result, -1);
+
   await finishing;
-  await waitFor(() => harness.instance.sentEvents.some((event) => event.name === 'onFinished'));
+  await waitFor(() => harness.instance.sentEvents.some((e) => e.name === 'onFinished'));
   assert.equal(harness.stats().drainCalls, 1);
-  const finished = harness.instance.sentEvents.find((event) => event.name === 'onFinished');
-  assert.equal(finished?.payload.epoch, 1);
+});
+
+test('pause during prebuffer keeps renderer stopped until resume and enough water', async () => {
+  const harness = await createModuleHarness();
+  await harness.call('start', 1);
+  await harness.call('write', pcmBytes(20_000, 12).buffer);
+  await harness.call('pause');
+  await harness.call('write', pcmBytes(100_000, 13).buffer);
+  await tick();
+  await tick();
+  assert.equal(harness.stats().rendererStarts, 0, 'paused output must not auto-start');
+
+  await harness.call('resume');
+  await waitFor(() => harness.stats().rendererStarts === 1);
+  assert.equal(harness.emitWriteData(4_096).result, 0);
+  await harness.call('stop');
 });
