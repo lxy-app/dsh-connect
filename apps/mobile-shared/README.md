@@ -7,6 +7,7 @@
 - `types/mobile.ts`：移动协议与业务类型。
 - `lib/turn-grouping.ts`：会话消息按 turn 分组。
 - `lib/session-model.ts`：模型选择、目录与错误处理。
+- `components/attachment-picker-grid.tsx`：会话和新建会话的“更多输入选项”共用拍照、选择照片、添加文件三个入口。图标随主题着色，`assets/attachment-icons/` 保留 24 × 24、线宽 1.8 的 SVG 原稿，运行时加载同名的 4 倍透明 PNG。
 - `lib/model-brand.ts`、`components/model-icon.tsx`：按模型 ID、显示名、提供方依次识别品牌，用主题文字色显示本地单色图标。品牌图形来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)，见 [许可说明](assets/model-icons/LICENSE)。两端 Metro 为共享 PNG 映射各自的资源注册模块。
 - `lib/generated-expert.ts`：本机生成专家的目录/拒绝元数据解析、搜索、选择键、发送前正文检查与确定失败判定。
 - `hooks/use-generated-experts.ts`：按设备/工作区目标懒加载本机专家目录，隔离跨目标迟到结果。

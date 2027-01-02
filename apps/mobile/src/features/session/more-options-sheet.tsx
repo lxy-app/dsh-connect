@@ -6,6 +6,7 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { SheetAction } from '@/lib/sheet-action';
 import type { AttachmentSource } from '@/lib/attachment-picker';
+import { AttachmentPickerGrid } from '@shared/components/attachment-picker-grid';
 import { modelLabel, sameModelSelection } from '@shared/lib/session-model';
 import type { MobileSessionModelCatalog } from '@shared/types/mobile';
 
@@ -43,11 +44,6 @@ export function MoreOptionsSheet({
   const insets = useSafeAreaInsets();
   const diverged = catalog !== null && !sameModelSelection(catalog.effective, catalog.default);
   const pickersDisabled = attachmentSlots <= 0;
-  const tiles: readonly { source: AttachmentSource; label: string; glyph: string }[] = [
-    { source: 'camera', label: '拍照', glyph: '◎' },
-    { source: 'library', label: '选择照片', glyph: '▣' },
-    { source: 'document', label: '添加文件', glyph: '⎘' },
-  ];
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} onDismiss={() => sheetAction.dismissed()}>
       <View style={styles.overlay}>
@@ -55,26 +51,12 @@ export function MoreOptionsSheet({
         <View style={[styles.sheet, { backgroundColor: theme.surface, paddingBottom: Math.max(insets.bottom, 12) }]}>
           <View style={[styles.handle, { backgroundColor: theme.border }]} />
           <Text style={[styles.title, { color: theme.text }]}>更多输入选项</Text>
-          <View style={styles.attachmentGrid}>
-            {tiles.map((tile) => (
-              <Pressable
-                key={tile.source}
-                accessibilityRole="button"
-                accessibilityLabel={tile.label}
-                accessibilityState={{ disabled: pickersDisabled }}
-                disabled={pickersDisabled}
-                onPress={() => select(() => onPickAttachments(tile.source))}
-                style={({ pressed }) => [
-                  styles.attachmentTile,
-                  { backgroundColor: theme.surfaceMuted, borderColor: theme.border, opacity: pickersDisabled ? 0.45 : 1 },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={[styles.attachmentGlyph, { color: theme.accent }]}>{tile.glyph}</Text>
-                <Text style={[styles.attachmentLabel, { color: theme.text }]}>{tile.label}</Text>
-              </Pressable>
-            ))}
-          </View>
+          <AttachmentPickerGrid
+            colors={theme}
+            captionSize={Typography.caption}
+            disabled={pickersDisabled}
+            onPick={(source) => select(() => onPickAttachments(source))}
+          />
           <Text style={[styles.attachmentHint, { color: theme.textSecondary }]}>
             {pickersDisabled
               ? '已达单条消息附件上限，请先发送或移除部分附件。'
@@ -137,19 +119,6 @@ const styles = StyleSheet.create({
   sheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 16, paddingTop: 10 },
   handle: { alignSelf: 'center', width: 38, height: 4, borderRadius: 2, marginBottom: 14 },
   title: { fontSize: Typography.title, lineHeight: 24, fontWeight: '700', marginBottom: 10 },
-  attachmentGrid: { flexDirection: 'row', gap: 8 },
-  attachmentTile: {
-    flex: 1,
-    minHeight: 74,
-    borderRadius: 16,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-  },
-  attachmentGlyph: { fontSize: 22, lineHeight: 26 },
-  attachmentLabel: { fontSize: Typography.caption, fontWeight: '600' },
   attachmentHint: { fontSize: Typography.caption, lineHeight: 18, paddingHorizontal: 2, paddingTop: 10, paddingBottom: 4 },
   modelAction: { minHeight: 62, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 6 },
   actionCopy: { flex: 1, gap: 4 },
@@ -158,5 +127,4 @@ const styles = StyleSheet.create({
   currentModel: { flexShrink: 1, fontSize: Typography.secondary, lineHeight: 18 },
   dot: { width: 6, height: 6, borderRadius: 3 },
   chevron: { fontSize: 28, lineHeight: 30 },
-  pressed: { opacity: 0.75 },
 });
