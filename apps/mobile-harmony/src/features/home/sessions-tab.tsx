@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import {
+  FlatList,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,9 +16,10 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { formatRelative } from '@shared/lib/format';
 import { matchesMobileSessionFilter, type MobileNewSessionAction, type MobileSessionFilter } from '@shared/lib/mobile-home';
+import { mobileSessionKey, nextAutoRequireAllKey } from '@shared/lib/session-restore';
 import type { MobileAccessWarning, MobileSession } from '@shared/types/mobile';
 
-type StatusFilter = 'all' | 'running' | 'idle';
+export type SessionStatusFilter = 'all' | 'running' | 'idle';
 
 export type WorkspaceFilter = MobileSessionFilter;
 
@@ -34,6 +35,14 @@ export function SessionsTab({
   refreshing,
   onRefresh,
   loading,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+  onRequireAll,
+  query,
+  onQueryChange,
+  filter,
+  onFilterChange,
 }: {
   sessions: MobileSession[];
   warnings: MobileAccessWarning[];
@@ -46,10 +55,16 @@ export function SessionsTab({
   refreshing: boolean;
   onRefresh: () => void;
   loading: boolean;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => void;
+  onRequireAll: () => void;
+  query: string;
+  onQueryChange: (query: string) => void;
+  filter: SessionStatusFilter;
+  onFilterChange: (filter: SessionStatusFilter) => void;
 }) {
   const theme = useAppTheme();
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<StatusFilter>('all');
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -66,23 +81,30 @@ export function SessionsTab({
   }, [filter, query, sessions, workspaceFilter]);
 
   const running = sessions.filter((session) => session.status === 'running').length;
+  const allLoaded = !hasMore;
+  const filtering = query.trim().length > 0 || filter !== 'all';
+  const filterKey = `${filter}\0${query.trim()}`;
+  const autoRequiredKeyRef = useRef<string | null>(null);
 
-  return (
-    <ScrollView
-      contentContainerStyle={styles.content}
-      keyboardShouldPersistTaps="handled"
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />
-      }
-      showsVerticalScrollIndicator={false}
-    >
+  useEffect(() => {
+    const requiredKey = nextAutoRequireAllKey({ filtering, hasMore, filterKey, previousKey: autoRequiredKeyRef.current });
+    if (requiredKey !== null) {
+      autoRequiredKeyRef.current = requiredKey;
+      onRequireAll();
+    } else if (!filtering) {
+      autoRequiredKeyRef.current = null;
+    }
+  }, [filtering, hasMore, filterKey, onRequireAll]);
+
+  const header = (
+    <View style={styles.headerContainer}>
       <View style={styles.header}>
         <View style={styles.headerText}>
           <Text style={[styles.title, { color: theme.text }]}>会话</Text>
           <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
             {workspaceCount === 0
               ? '账号暂无可访问的工作区'
-              : `${sessions.length} 个会话${running > 0 ? ` · ${running} 个运行中` : ''}`}
+              : `${allLoaded ? sessions.length : `已加载 ${sessions.length}`} 个会话${running > 0 ? ` · ${running} 个运行中` : ''}`}
           </Text>
         </View>
         <View style={styles.headerActions}>
@@ -111,17 +133,7 @@ export function SessionsTab({
         <Text style={[styles.disabledReason, { color: theme.textSecondary }]}>{newSessionAction.disabledReason}</Text>
       ) : null}
 
-      {workspaceCount === 0 ? (
-        <EmptyState
-          title="还没有可见空间"
-          description="在 Web 端接入自己的桌面，或恢复空间可见性后下拉刷新。"
-          secondary={newSessionAction.disabledReason ?? '选择空间即可发起第一个桌面任务。'}
-          actionLabel="新建会话"
-          actionDisabled={!newSessionAction.enabled}
-          actionHint={newSessionAction.disabledReason ?? undefined}
-          onAction={onNewSession}
-        />
-      ) : (
+      {workspaceCount === 0 ? null : (
         <>
           <View style={[styles.search, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <Text style={[styles.searchIcon, { color: theme.textSecondary }]}>⌕</Text>
@@ -132,7 +144,7 @@ export function SessionsTab({
               placeholder="搜索标题、工作区或桌面"
               placeholderTextColor={theme.textSecondary}
               value={query}
-              onChangeText={setQuery}
+              onChangeText={onQueryChange}
               style={[styles.searchInput, { color: theme.text }]}
             />
           </View>
@@ -151,7 +163,7 @@ export function SessionsTab({
                   key={key}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
-                  onPress={() => setFilter(key)}
+                  onPress={() => onFilterChange(key)}
                   style={[
                     styles.chip,
                     {
@@ -199,47 +211,83 @@ export function SessionsTab({
               ))}
             </View>
           ) : null}
-
-          {loading && sessions.length === 0 ? (
-            <Text style={[styles.loading, { color: theme.textSecondary }]}>正在读取会话…</Text>
-          ) : visible.length === 0 ? (
-            <View style={[styles.emptyCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              <Text style={[styles.emptyTitle, { color: theme.text }]}>没有匹配的会话</Text>
-              <Text style={[styles.emptyCopy, { color: theme.textSecondary }]}>
-                {query || filter !== 'all' || workspaceFilter
-                  ? '试试清除筛选条件。'
-                  : '还没有会话。选择一个在线且具备查看和发送权限的空间，发起第一个桌面任务。'}
-              </Text>
-              {sessions.length === 0 && !query && filter === 'all' && !workspaceFilter ? (
-                <ActionButton
-                  label="新建会话"
-                  disabled={!newSessionAction.enabled}
-                  accessibilityHint={newSessionAction.disabledReason ?? '在在线且具备查看和发送权限的空间新建会话'}
-                  onPress={onNewSession}
-                  style={styles.emptyAction}
-                />
-              ) : null}
-            </View>
-          ) : (
-            <View style={styles.list}>
-              {visible.map((session) => (
-                <SessionCard key={`${session.deviceId}-${session.sessionId}`} session={session} onPress={() => onOpenSession(session)} />
-              ))}
-            </View>
-          )}
         </>
       )}
-    </ScrollView>
+    </View>
+  );
+
+  const empty = workspaceCount === 0 ? (
+    <EmptyState
+      title="还没有可见空间"
+      description="在 Web 端接入自己的桌面，或恢复空间可见性后下拉刷新。"
+      secondary={newSessionAction.disabledReason ?? '选择空间即可发起第一个桌面任务。'}
+      actionLabel="新建会话"
+      actionDisabled={!newSessionAction.enabled}
+      actionHint={newSessionAction.disabledReason ?? undefined}
+      onAction={onNewSession}
+    />
+  ) : loading && sessions.length === 0 ? (
+    <Text style={[styles.loading, { color: theme.textSecondary }]}>正在读取会话…</Text>
+  ) : filtering && (loadingMore || hasMore) ? (
+    <Text style={[styles.loading, { color: theme.textSecondary }]}>搜索结果尚未加载完全</Text>
+  ) : visible.length === 0 ? (
+    <View style={[styles.emptyCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+      <Text style={[styles.emptyTitle, { color: theme.text }]}>没有匹配的会话</Text>
+      <Text style={[styles.emptyCopy, { color: theme.textSecondary }]}>
+        {query || filter !== 'all' || workspaceFilter
+          ? '试试清除筛选条件。'
+          : '还没有会话。选择一个在线且具备查看和发送权限的空间，发起第一个桌面任务。'}
+      </Text>
+      {sessions.length === 0 && !query && filter === 'all' && !workspaceFilter ? (
+        <ActionButton
+          label="新建会话"
+          disabled={!newSessionAction.enabled}
+          accessibilityHint={newSessionAction.disabledReason ?? '在在线且具备查看和发送权限的空间新建会话'}
+          onPress={onNewSession}
+          style={styles.emptyAction}
+        />
+      ) : null}
+    </View>
+  ) : null;
+
+  return (
+    <FlatList
+      contentContainerStyle={styles.content}
+      keyboardShouldPersistTaps="handled"
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.accent} />
+      }
+      showsVerticalScrollIndicator={false}
+      data={visible}
+      renderItem={({ item }) => <SessionCard session={item} onOpenSession={onOpenSession} />}
+      keyExtractor={mobileSessionKey}
+      ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
+      ListHeaderComponent={header}
+      ListEmptyComponent={empty ?? undefined}
+      ListFooterComponent={hasMore || loadingMore ? (
+        <Pressable accessibilityRole="button" disabled={loadingMore || loading} onPress={onLoadMore}>
+          <Text style={[styles.loading, { color: theme.textSecondary }]}>
+            {loadingMore ? (filtering ? '正在加载全部会话以完成搜索…' : '正在加载更多会话…') : '加载更多'}
+          </Text>
+        </Pressable>
+      ) : undefined}
+      initialNumToRender={12}
+      maxToRenderPerBatch={12}
+      windowSize={7}
+      onEndReached={hasMore && !loadingMore && !loading ? onLoadMore : undefined}
+      onEndReachedThreshold={0.4}
+      extraData={onOpenSession}
+    />
   );
 }
 
-function SessionCard({ session, onPress }: { session: MobileSession; onPress: () => void }) {
+const SessionCard = memo(function SessionCard({ session, onOpenSession }: { session: MobileSession; onOpenSession: (session: MobileSession) => void }) {
   const theme = useAppTheme();
   const running = session.status === 'running';
   return (
     <Pressable
       accessibilityRole="button"
-      onPress={onPress}
+      onPress={() => onOpenSession(session)}
       style={({ pressed }) => [
         styles.card,
         { backgroundColor: theme.surface, borderColor: theme.border },
@@ -268,13 +316,15 @@ function SessionCard({ session, onPress }: { session: MobileSession; onPress: ()
       </View>
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   content: {
     paddingHorizontal: 20,
     paddingTop: 12,
     paddingBottom: 28,
+  },
+  headerContainer: {
     gap: 14,
   },
   header: {
@@ -399,9 +449,6 @@ const styles = StyleSheet.create({
   emptyAction: {
     alignSelf: 'stretch',
     marginTop: 10,
-  },
-  list: {
-    gap: 10,
   },
   card: {
     borderWidth: 1,
