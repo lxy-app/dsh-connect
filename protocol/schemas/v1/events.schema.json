@@ -12,6 +12,7 @@
         "eventId": {"type": "string", "minLength": 1},
         "deviceId": {"type": "string", "minLength": 1},
         "sessionId": {"type": "string", "minLength": 1},
+        "workspaceId": {"type": "string", "minLength": 1, "description": "Connector-validated workspace routing metadata; required for catalog summary delivery."},
         "seq": {"type": "integer", "minimum": 0, "description": "Durable per-session sequence; omitted for ephemeral assistant streams."},
         "kind": {"type": "string", "minLength": 1},
         "occurredAt": {"type": "string", "format": "date-time"},

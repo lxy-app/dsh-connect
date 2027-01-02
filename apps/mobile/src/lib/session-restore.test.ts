@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { mergeMobileSessionPage, mobileSessionKey, nextAutoRequireAllKey, restoreSessionSelection, saveSessionSelection, sessionRouteParams } from '@shared/lib/session-restore';
+import { mergeMobileSessionPage, mobileSessionFilterKey, mobileSessionKey, nextAutoRequireAllKey, restoreSessionSelection, saveSessionSelection, sessionRouteParams } from '@shared/lib/session-restore';
 import type { MobileSession } from '@shared/types/mobile';
 
 const account = {
@@ -89,6 +89,17 @@ test('session page merge tolerates an empty initial cache', () => {
   assert.deepEqual(result.sessions.map((item) => item.sessionId), ['a']);
 });
 
+test('session page merge preserves filtered global counts across appended pages', () => {
+  const first = { sessions: [session('a')], warnings: [], nextCursor: 'page-2', total: 3, running: 2 };
+  const second = { sessions: [session('b')], warnings: [], nextCursor: 'page-3' };
+  const appended = mergeMobileSessionPage(first, second, true);
+  assert.equal(appended.total, 3);
+  assert.equal(appended.running, 2);
+  const refreshedCounts = mergeMobileSessionPage(appended, { ...second, total: 4, running: 1 }, true);
+  assert.equal(refreshedCounts.total, 4);
+  assert.equal(refreshedCounts.running, 1);
+});
+
 test('auto require-all happens once per filter key and never retries on the same failure', () => {
   const first = nextAutoRequireAllKey({ filtering: true, hasMore: true, filterKey: 'running\0dep', previousKey: null });
   assert.equal(first, 'running\0dep');
@@ -99,4 +110,11 @@ test('auto require-all happens once per filter key and never retries on the same
 
 test('session identity remains distinct when IDs contain the key separator', () => {
   assert.notEqual(mobileSessionKey({ deviceId: 'a-b', sessionId: 'c' }), mobileSessionKey({ deviceId: 'a', sessionId: 'b-c' }));
+});
+
+test('session filter identity includes workspace and normalizes only query whitespace', () => {
+  const base = { query: '  need  ', status: 'running', deviceId: 'dev-1', workspaceId: 'ws-1' };
+  assert.equal(mobileSessionFilterKey(base), mobileSessionFilterKey({ ...base, query: 'need' }));
+  assert.notEqual(mobileSessionFilterKey(base), mobileSessionFilterKey({ ...base, workspaceId: 'ws-2' }));
+  assert.notEqual(mobileSessionFilterKey(base), mobileSessionFilterKey({ ...base, status: 'idle' }));
 });

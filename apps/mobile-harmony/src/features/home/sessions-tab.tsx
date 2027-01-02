@@ -16,7 +16,7 @@ import { Typography } from '@/constants/theme';
 import { useAppTheme } from '@/hooks/use-app-theme';
 import { formatRelative } from '@shared/lib/format';
 import { matchesMobileSessionFilter, type MobileNewSessionAction, type MobileSessionFilter } from '@shared/lib/mobile-home';
-import { mobileSessionKey, nextAutoRequireAllKey } from '@shared/lib/session-restore';
+import { mobileSessionFilterKey, mobileSessionKey, nextAutoRequireAllKey } from '@shared/lib/session-restore';
 import type { MobileAccessWarning, MobileSession } from '@shared/types/mobile';
 
 export type SessionStatusFilter = 'all' | 'running' | 'idle';
@@ -43,6 +43,9 @@ export function SessionsTab({
   onQueryChange,
   filter,
   onFilterChange,
+  total,
+  runningCount: serverRunningCount,
+  filtersPending,
 }: {
   sessions: MobileSession[];
   warnings: MobileAccessWarning[];
@@ -58,11 +61,14 @@ export function SessionsTab({
   hasMore: boolean;
   loadingMore: boolean;
   onLoadMore: () => void;
-  onRequireAll: () => void;
+  onRequireAll: () => Promise<'loaded' | 'failed' | 'cancelled'>;
   query: string;
   onQueryChange: (query: string) => void;
   filter: SessionStatusFilter;
   onFilterChange: (filter: SessionStatusFilter) => void;
+  total?: number;
+  runningCount?: number;
+  filtersPending: boolean;
 }) {
   const theme = useAppTheme();
 
@@ -80,21 +86,27 @@ export function SessionsTab({
     });
   }, [filter, query, sessions, workspaceFilter]);
 
-  const running = sessions.filter((session) => session.status === 'running').length;
-  const allLoaded = !hasMore;
+  const allLoaded = total !== undefined || !hasMore;
+  const runningCount = serverRunningCount ?? sessions.filter((session) => session.status === 'running').length;
   const filtering = query.trim().length > 0 || filter !== 'all';
-  const filterKey = `${filter}\0${query.trim()}`;
+  const filterKey = mobileSessionFilterKey({ query, status: filter, deviceId: workspaceFilter?.deviceId, workspaceId: workspaceFilter?.workspaceId });
   const autoRequiredKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const requiredKey = nextAutoRequireAllKey({ filtering, hasMore, filterKey, previousKey: autoRequiredKeyRef.current });
+    if (filtersPending) {
+      autoRequiredKeyRef.current = null;
+      return;
+    }
+    const requiredKey = nextAutoRequireAllKey({ filtering, hasMore: hasMore && total === undefined, filterKey, previousKey: autoRequiredKeyRef.current });
     if (requiredKey !== null) {
       autoRequiredKeyRef.current = requiredKey;
-      onRequireAll();
+      void onRequireAll().then((outcome) => {
+        if (outcome === 'cancelled') autoRequiredKeyRef.current = null;
+      });
     } else if (!filtering) {
       autoRequiredKeyRef.current = null;
     }
-  }, [filtering, hasMore, filterKey, onRequireAll]);
+  }, [filtering, filtersPending, hasMore, filterKey, onRequireAll, total]);
 
   const header = (
     <View style={styles.headerContainer}>
@@ -104,7 +116,7 @@ export function SessionsTab({
           <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
             {workspaceCount === 0
               ? '账号暂无可访问的工作区'
-              : `${allLoaded ? sessions.length : `已加载 ${sessions.length}`} 个会话${running > 0 ? ` · ${running} 个运行中` : ''}`}
+              : `${allLoaded ? (total ?? sessions.length) : `已加载 ${sessions.length}`} 个会话${runningCount > 0 ? ` · ${runningCount} 个运行中` : ''}`}
           </Text>
         </View>
         <View style={styles.headerActions}>

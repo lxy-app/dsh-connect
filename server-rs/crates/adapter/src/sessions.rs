@@ -622,6 +622,43 @@ mod session_list_tests {
         let zero = serde_json::to_value(OnlyTimestamp(zero_timestamp())).expect("serialize zero");
         assert_eq!(zero, json!("0001-01-01T00:00:00Z"));
     }
+
+    #[test]
+    fn session_status_and_query_filters_are_bounded_and_case_insensitive() {
+        use super::{
+            MobileSessionView, session_matches_query, session_query_text, session_status_filter,
+            zero_timestamp,
+        };
+
+        let view = MobileSessionView {
+            session_id: "ses-1".to_owned(),
+            title: "Review Matrix/HongLing-Dep#278".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            workspace_name: "Hongling-Dep".to_owned(),
+            device_id: "dev-1".to_owned(),
+            device_name: "Liwei Work DSH Desktop".to_owned(),
+            status: "running".to_owned(),
+            scopes: vec!["read"],
+            updated_at: zero_timestamp(),
+        };
+        assert_eq!(
+            session_status_filter(Some("running")).expect("running"),
+            Some("running")
+        );
+        assert_eq!(
+            session_status_filter(Some("idle")).expect("idle"),
+            Some("idle")
+        );
+        assert!(session_status_filter(Some("unknown")).is_err());
+        assert_eq!(
+            session_query_text(Some("  HongLing ".to_owned().as_str())).expect("query"),
+            Some("hongling".to_owned())
+        );
+        assert!(session_matches_query(&view, "hongling"));
+        assert!(session_matches_query(&view, "WORK DSH"));
+        assert!(!session_matches_query(&view, "missing"));
+        assert!(session_query_text(Some(&"x".repeat(257))).is_err());
+    }
 }
 
 fn workspace_name(workspace: &Workspace) -> String {
@@ -1123,6 +1160,10 @@ struct SessionQuery {
     limit: Option<String>,
     #[serde(rename = "cursor")]
     cursor: Option<String>,
+    #[serde(rename = "status")]
+    status: Option<String>,
+    #[serde(rename = "query")]
+    query: Option<String>,
 }
 
 impl SessionQuery {
@@ -1132,6 +1173,8 @@ impl SessionQuery {
             workspace_id: query_value(raw, "workspaceId").unwrap_or_default(),
             limit: query_value(raw, "limit"),
             cursor: query_value(raw, "cursor").filter(|cursor| !cursor.is_empty()),
+            status: query_value(raw, "status"),
+            query: query_value(raw, "query"),
         }
     }
 }
@@ -1733,6 +1776,25 @@ async fn list_sessions(
         .flat_map(|result| result.sessions.iter().cloned())
         .collect::<Vec<_>>();
     sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+    let status = match session_status_filter(query.status.as_deref()) {
+        Ok(status) => status,
+        Err(response) => return response,
+    };
+    let query_text = match session_query_text(query.query.as_deref()) {
+        Ok(text) => text,
+        Err(response) => return response,
+    };
+    sessions.retain(|session| {
+        status.is_none_or(|expected| session.status == expected)
+            && query_text
+                .as_deref()
+                .is_none_or(|needle| session_matches_query(session, needle))
+    });
+    let total = sessions.len();
+    let running = sessions
+        .iter()
+        .filter(|session| session.status == "running")
+        .count();
     // Keyset paging over the merged, sorted list. Callers that do not send a
     // limit still receive the whole aggregate (backward compatible).
     let mut next_cursor: Option<String> = None;
@@ -1764,7 +1826,46 @@ async fn list_sessions(
     if let Some(cursor) = next_cursor {
         body.insert("nextCursor".to_owned(), json!(cursor));
     }
+    body.insert("total".to_owned(), json!(total));
+    body.insert("running".to_owned(), json!(running));
     json_response(StatusCode::OK, Value::Object(body))
+}
+
+fn session_status_filter(raw: Option<&str>) -> Result<Option<&str>, Response> {
+    match raw {
+        None => Ok(None),
+        Some("running" | "idle") => Ok(raw),
+        _ => Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "status must be running or idle",
+            false,
+        )),
+    }
+}
+
+fn session_query_text(raw: Option<&str>) -> Result<Option<String>, Response> {
+    let Some(raw) = raw else { return Ok(None) };
+    let text = raw.trim().to_lowercase();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.chars().count() > 256 {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "query must not exceed 256 characters",
+            false,
+        ));
+    }
+    Ok(Some(text))
+}
+
+fn session_matches_query(session: &MobileSessionView, needle: &str) -> bool {
+    let needle = needle.to_lowercase();
+    session.title.to_lowercase().contains(&needle)
+        || session.workspace_name.to_lowercase().contains(&needle)
+        || session.device_name.to_lowercase().contains(&needle)
 }
 
 async fn read_transcript(

@@ -14,6 +14,14 @@ pub struct EventFrame {
     pub device_id: String,
     #[serde(rename = "sessionId")]
     pub session_id: String,
+    /// Connector-validated workspace routing metadata. Older connectors omit it;
+    /// catalog summaries fail closed when it is absent.
+    #[serde(
+        rename = "workspaceId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub workspace_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
     pub kind: String,

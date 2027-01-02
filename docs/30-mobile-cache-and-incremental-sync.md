@@ -67,6 +67,14 @@ iOS/Android 和鸿蒙会话页统一使用共享状态机和轮询策略：
 - 只有无筛选、无 warnings 且无 `nextCursor` 的完整聚合结果才可调用 `writeHome`。单页、部分页和设备/工作区筛选结果只更新内存，绝不替换全量首页缓存；离线、部分失败不删除旧缓存。
 - 本次验证：Mobile 409/409 测试、ESLint、TypeScript、iOS/Android JS bundle 导出与鸿蒙 `npm run check` 通过。真机路由切换、FlatList 滚动帧率、原生 SQLite、弱网与 HAP 验收仍未执行。
 
+### 2027-01-02：会话列表筛选与目录增量同步
+
+- 会话列表新增可选 `status=running|idle` 与 `query` 文本筛选，响应新增 `total/running` 表示筛选后、分页前的全局总数和运行中数量。筛选同时应用于标题、工作区名和桌面名，大小写不敏感且 `query` 上限 256 字符；未传 `limit` 时保持原全量响应兼容。
+- 设备会话查找列表下推状态和文本筛选，使用 `total/running` 显示全局计数。只有旧 Server 未返回这些计数时，才继续使用逐页补全的本地搜索兜底。
+- 新增 `session.summary` 目录事件：带 Connector 校验 `workspaceId` 元数据的 `session.event` 在原 bucket 照常广播，追加到设备与工作区隔离的 `__catalog__:<workspaceId>` 目录桶，数据仅包含允许的消息类型提示，不包含正文、工具参数或真实会话标识；`/v1/mobile/session-catalog/ws` 只转发匹配握手工作区的摘要事件，缺少元数据时 fail closed，不执行 Host `session.follow/unfollow`，不生成伪 DSH Session。设备会话查找列表可见时按当前设备/工作区订阅，事件后 300ms 防抖刷新第一页，离屏立即关闭。
+- 目录订阅同样执行移动 token、workspace read、visibility/RevocationRegistry、慢消费者和服务端关停检查，可恢复断线有界重连，撤权停止重连并刷新授权状态；目录断开不影响其他目录订阅和既有 `assistant.stream`。目录事件只来自已有会话事件流，未 follow 的会话不保证产生摘要，30 秒聚焦刷新和手动刷新仍是必要兜底。
+- 本次验证：主线 Mobile 416/416、Connector 456/456、双端 check、iOS/Android JS bundle 导出、`make check-server-rs` 和 `make test-e2e`（真实 Rust Server/Connector + 受控 Host 仿真）通过；隔离 PostgreSQL 18 下目录工作区隔离、撤权、Mobile follow 和 bootstrap 恢复测试通过。iOS/Android/鸿蒙真机路由与滚动、弱网重连、真实 DSH 和 HAP 验收仍未执行。
+
 ## P2：`session.sync` 增量协议
 
 新增 additive v1 接口，既有 `/messages` 和 `session.transcript` 完全保留：

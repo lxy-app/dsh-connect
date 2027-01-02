@@ -1478,6 +1478,7 @@ fn approval_event(event_id: &str, interaction_id: &str) -> dsh_connect_protocol:
         event_id: event_id.to_owned(),
         device_id: "dev_1".to_owned(),
         session_id: "ses_1".to_owned(),
+        workspace_id: None,
         seq: None,
         kind: "interaction.request".to_owned(),
         occurred_at: now.format(&rfc).expect("time"),

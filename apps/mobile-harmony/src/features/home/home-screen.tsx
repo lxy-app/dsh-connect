@@ -2,6 +2,7 @@ import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -24,7 +25,8 @@ import { InteractionsScreen } from '@/features/interactions/interactions-screen'
 import { useInteractions } from '@/providers/interactions-provider';
 import { settleMobileOverviewAndSessions } from '@shared/lib/mobile-overview-and-sessions';
 import { mobileAccountScope } from '@shared/lib/mobile-cache';
-import { mergeMobileSessionPage, sessionRouteParams } from '@shared/lib/session-restore';
+import { mergeMobileSessionPage, mobileSessionFilterKey, sessionRouteParams } from '@shared/lib/session-restore';
+import { openSessionCatalogStream } from '@shared/lib/session-catalog-stream';
 import { mergeMobileHomeDevices, resolveMobileNewSessionAction } from '@shared/lib/mobile-home';
 import { useMobileSession } from '@/providers/mobile-session-provider';
 import type {
@@ -60,7 +62,7 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
-  const { session, authorized, disconnect, lastSession } = useMobileSession();
+  const { session, authorized, connection, disconnect, lastSession } = useMobileSession();
   const { pendingCount } = useInteractions();
   const openInteractions = () => router.push('/interactions');
   const [overview, setOverview] = useState<MobileAccessOverview | null>(null);
@@ -74,6 +76,14 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const restoreScope = session ? mobileAccountScope(session) : null;
+  const sessionFilterKey = mobileSessionFilterKey({
+    query: sessionQuery,
+    status: sessionStatusFilter,
+    deviceId: workspaceFilter?.deviceId,
+    workspaceId: workspaceFilter?.workspaceId,
+  });
+  const sessionRequestKey = JSON.stringify([restoreScope, sessionFilterKey]);
+  const [sessionListRequestKey, setSessionListRequestKey] = useState<string | null>(null);
   const fullLoadInFlightRef = useRef(false);
   const fullLoadGenerationRef = useRef(0);
   const loadingMoreRef = useRef(false);
@@ -102,6 +112,8 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
           browsing ? authorized((serverUrl, token) => getMobileSessions(serverUrl, token, {
             deviceId: workspaceFilter?.deviceId,
             workspaceId: workspaceFilter?.workspaceId,
+            status: sessionStatusFilter === 'all' ? undefined : sessionStatusFilter,
+            query: sessionQuery.trim() || undefined,
             limit: 50,
           })) : Promise.resolve({ sessions: [], warnings: [] }),
           {
@@ -111,6 +123,7 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
               if (generation !== fullLoadGenerationRef.current) return;
               sessionPageGenerationRef.current += 1;
               setSessionList(value);
+              setSessionListRequestKey(sessionRequestKey);
             },
           },
           authorized((serverUrl, token) => getMobileOwnedDevices(serverUrl, token)),
@@ -139,49 +152,104 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
         }
       }
     },
-    [authorized, browsing, workspaceFilter],
+    [authorized, browsing, sessionQuery, sessionRequestKey, sessionStatusFilter, workspaceFilter],
   );
 
-  const loadAdditionalSessions = useCallback(async (requireAll: boolean) => {
+  const loadAdditionalSessions = useCallback(async (requireAll: boolean): Promise<'loaded' | 'failed' | 'cancelled'> => {
     const initialCursor = sessionList?.nextCursor;
-    if (!initialCursor || loadingMoreRef.current || fullLoadInFlightRef.current) return;
+    if (!initialCursor || loadingMoreRef.current || fullLoadInFlightRef.current) return 'cancelled';
     loadingMoreRef.current = true;
     setLoadingMore(true);
     const generation = ++sessionPageGenerationRef.current;
     let cursor: string | undefined = initialCursor;
+    let outcome: 'loaded' | 'failed' | 'cancelled' = 'loaded';
     try {
       do {
         const page = await authorized((serverUrl, token) => getMobileSessions(serverUrl, token, {
           deviceId: workspaceFilter?.deviceId,
           workspaceId: workspaceFilter?.workspaceId,
+          status: sessionStatusFilter === 'all' ? undefined : sessionStatusFilter,
+          query: sessionQuery.trim() || undefined,
           limit: 50,
           cursor,
         }));
-        if (generation !== sessionPageGenerationRef.current) return;
+        if (generation !== sessionPageGenerationRef.current) return 'cancelled';
         setSessionList((current) => mergeMobileSessionPage(current, page, true));
         cursor = page.nextCursor;
       } while (requireAll && cursor);
     } catch (cause) {
+      outcome = 'failed';
       if (generation === sessionPageGenerationRef.current) setError(describeMobileApiError(cause));
     } finally {
       if (generation === sessionPageGenerationRef.current) {
         loadingMoreRef.current = false;
         setLoadingMore(false);
+        return outcome;
       }
+      return 'cancelled';
     }
-  }, [authorized, sessionList?.nextCursor, workspaceFilter]);
+  }, [authorized, sessionList?.nextCursor, sessionQuery, sessionStatusFilter, workspaceFilter]);
 
   const loadMoreSessions = useCallback(() => {
     void loadAdditionalSessions(false);
   }, [loadAdditionalSessions]);
   const requireAllSessions = useCallback(() => {
-    void loadAdditionalSessions(true);
+    return loadAdditionalSessions(true);
   }, [loadAdditionalSessions]);
 
   useEffect(() => {
     loadRef.current = load;
   }, [load]);
   const loadRef = useRef(load);
+
+  const catalogWorkspace = overview?.desktops
+    .filter((desktop) => desktop.grant?.status === 'active' && (!workspaceFilter || desktop.deviceId === workspaceFilter.deviceId))
+    .flatMap((desktop) => (desktop.grant?.workspaces ?? [])
+      .filter((workspace) => !workspaceFilter?.workspaceId || workspace.id === workspaceFilter.workspaceId)
+      .map((workspace) => ({ deviceId: desktop.deviceId, workspaceId: workspace.id })))[0];
+  const catalogTarget = workspaceFilter?.workspaceId
+    ? { deviceId: workspaceFilter.deviceId, workspaceId: workspaceFilter.workspaceId }
+    : workspaceFilter
+      ? catalogWorkspace
+      : lastSession ?? catalogWorkspace;
+  const catalogDeviceId = catalogTarget?.deviceId;
+  const catalogWorkspaceId = catalogTarget?.workspaceId;
+  const catalogTargetKey = catalogDeviceId && catalogWorkspaceId
+    ? `${catalogDeviceId}:${catalogWorkspaceId}`
+    : undefined;
+  useFocusEffect(useCallback(() => {
+    if (!browsing || tab !== 'devices' || !catalogTargetKey || !catalogDeviceId || !catalogWorkspaceId) return;
+    let cancelled = false;
+    let socket: { close: () => void } | undefined;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshFromCatalog = () => {
+      if (!cancelled && !loadingMoreRef.current && !fullLoadInFlightRef.current) void loadRef.current('silent');
+    };
+    void connection().then((credentials) => {
+      if (cancelled) return;
+      socket = openSessionCatalogStream({
+        ...credentials,
+        deviceId: catalogDeviceId,
+        workspaceId: catalogWorkspaceId,
+      }, {
+        onOpen: () => undefined,
+        onClose: () => undefined,
+        onSummary: () => {
+          if (refreshTimer !== undefined) return;
+          refreshTimer = setTimeout(() => {
+            refreshTimer = undefined;
+            refreshFromCatalog();
+          }, 300);
+        },
+        onError: refreshFromCatalog,
+      }, Platform.OS === 'web');
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== undefined) clearTimeout(refreshTimer);
+      socket?.close();
+    };
+  }, [browsing, catalogTargetKey, catalogDeviceId, catalogWorkspaceId, connection, tab]));
 
   useEffect(() => {
     lastFullRefreshRef.current = 0;
@@ -191,7 +259,7 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
     sessionPageGenerationRef.current += 1;
     const timer = setTimeout(() => setLoadingMore(false), 0);
     return () => clearTimeout(timer);
-  }, [browsing, restoreScope, workspaceFilter]);
+  }, [browsing, restoreScope, sessionQuery, sessionStatusFilter, workspaceFilter]);
 
   useFocusEffect(
     useCallback(() => {
@@ -202,7 +270,7 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
   useEffect(() => {
     const timer = setTimeout(() => void loadRef.current('initial'), 0);
     return () => clearTimeout(timer);
-  }, [browsing, workspaceFilter]);
+  }, [browsing, sessionQuery, sessionStatusFilter, workspaceFilter]);
 
   const workspaces = useMemo<WorkspaceEntry[]>(() => {
     const result: WorkspaceEntry[] = [];
@@ -302,6 +370,9 @@ function OtherTabs({ tab }: { tab: Exclude<HomeTab, 'sessions'> }) {
             loadingMore={loadingMore}
             onLoadMore={loadMoreSessions}
             onRequireAll={requireAllSessions}
+            total={sessionList?.total}
+            runningCount={sessionList?.running}
+            filtersPending={sessionListRequestKey !== sessionRequestKey}
             query={sessionQuery}
             onQueryChange={setSessionQuery}
             filter={sessionStatusFilter}

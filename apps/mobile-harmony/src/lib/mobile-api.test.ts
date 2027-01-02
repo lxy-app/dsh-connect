@@ -93,15 +93,17 @@ test('session list forwards paging parameters and surfaces nextCursor', async (t
   globalThis.fetch = async (input) => {
     requestedUrl = String(input);
     return new Response(JSON.stringify({
-      sessions: [], warnings: [], nextCursor: 'cursor-abc',
+      sessions: [], warnings: [], nextCursor: 'cursor-abc', total: 120, running: 5,
     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
 
   const page = await getMobileSessions('https://connect.example.com', 'mobile-token', {
-    deviceId: 'dev-1', limit: 50, cursor: 'cursor-prev',
+    deviceId: 'dev-1', limit: 50, cursor: 'cursor-prev', status: 'running', query: 'HongLing',
   });
-  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/sessions?deviceId=dev-1&limit=50&cursor=cursor-prev');
+  assert.equal(requestedUrl, 'https://connect.example.com/v1/mobile/sessions?deviceId=dev-1&limit=50&cursor=cursor-prev&status=running&query=HongLing');
   assert.equal(page.nextCursor, 'cursor-abc');
+  assert.equal(page.total, 120);
+  assert.equal(page.running, 5);
 });
 
 test('session list without limit keeps the unpaged contract', async (t) => {

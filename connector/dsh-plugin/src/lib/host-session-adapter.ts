@@ -1444,7 +1444,7 @@ export class HostSessionAdapter {
       for await (const frame of iterable) {
         if (controller.signal.aborted) break;
         // Registry ownership is mutable; every frame reauthorizes the follow.
-        await this.#authorizeSession(sessionId, 'read');
+        const workspaceId = await this.#authorizeSession(sessionId, 'read');
         if (frame.type === 'snapshot') {
           if (frame.header.id !== sessionId) {
             throw protocolError('snapshot_identity_mismatch', 'DSH snapshot does not match the followed session');
@@ -1463,6 +1463,7 @@ export class HostSessionAdapter {
               eventId: event.eventId,
               deviceId: this.#deviceId,
               sessionId,
+              workspaceId,
               seq: event.seq,
               kind: 'session.event',
               occurredAt: event.occurredAt,

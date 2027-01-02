@@ -327,6 +327,8 @@ CLI 的目标是让 DeepSeek Harness 等 AI Agent 能安全地管理 DSH Connect
 
 显式 Rust API 模式现已挂接 `/v1/mobile/events/ws`。Access Token 优先取 Authorization header，浏览器 WS 可回退到 query token；device/workspace/session/cursor 经过校验，读取权限使用与 Mobile prompt 相同的 active user、owner/enabled policy、当前桌面 grants 和 visibility 公式。
 
+会话列表筛选与目录事件现已支持 `status=running|idle`、`query`（大小写不敏感，最多 256 字符）以及 `total/running` 计数。另有 `/v1/mobile/session-catalog/ws` 提供目录级 `session.summary`：由带 Connector 校验 `workspaceId` 元数据的原 `session.event` 派生到设备与工作区隔离的 `__catalog__:<workspaceId>` 目录桶，只保留允许的消息类型提示并过滤为握手工作区，缺少元数据时不生成摘要；不执行 Host `session.follow/unfollow`，仍复用 workspace read、visibility、RevocationRegistry、慢消费者和心跳语义。目录摘要只覆盖已有事件流的 best-effort 更新，未 follow 会话仍需定时/手动刷新。`/v1/mobile/sessions` 的 `limit/cursor` 分页保持兼容，筛选结果不会误写全量缓存。
+
 - 每 device+session 仅一个订阅，新连接以 `follow_superseded` 关闭旧连接。
 - 订阅注册后重新认证手机；pending follow 同时响应撤权和客户端断开，opening 发送前再次确认未撤权。
 - 每订阅 64 条有界队列，慢消费者收到 `slow_consumer`，Connector 断连收到 `device_offline`。

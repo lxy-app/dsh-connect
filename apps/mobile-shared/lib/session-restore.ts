@@ -61,6 +61,15 @@ export function mobileSessionKey(session: { deviceId: string; sessionId: string 
   return JSON.stringify([session.deviceId, session.sessionId]);
 }
 
+export function mobileSessionFilterKey(input: {
+  readonly query: string;
+  readonly status: string;
+  readonly deviceId?: string;
+  readonly workspaceId?: string;
+}): string {
+  return JSON.stringify([input.deviceId ?? null, input.workspaceId ?? null, input.status, input.query.trim()]);
+}
+
 export function nextAutoRequireAllKey(input: {
   readonly filtering: boolean;
   readonly hasMore: boolean;
@@ -72,10 +81,10 @@ export function nextAutoRequireAllKey(input: {
 }
 
 export function mergeMobileSessionPage<T extends { sessionId: string; deviceId: string }, W>(
-  current: { sessions: T[]; warnings: W[]; nextCursor?: string } | null,
-  next: { sessions: T[]; warnings: W[]; nextCursor?: string },
+  current: { sessions: T[]; warnings: W[]; nextCursor?: string; total?: number; running?: number } | null,
+  next: { sessions: T[]; warnings: W[]; nextCursor?: string; total?: number; running?: number },
   append: boolean,
-): { sessions: T[]; warnings: W[]; nextCursor?: string } {
+): { sessions: T[]; warnings: W[]; nextCursor?: string; total?: number; running?: number } {
   const sessions = append && current ? [...current.sessions] : [];
   const positions = new Map(sessions.map((session, index) => [mobileSessionKey(session), index]));
   for (const session of next.sessions) {
@@ -88,5 +97,5 @@ export function mergeMobileSessionPage<T extends { sessionId: string; deviceId: 
       sessions[index] = session;
     }
   }
-  return { sessions, warnings: next.warnings, nextCursor: next.nextCursor };
+  return { sessions, warnings: next.warnings, nextCursor: next.nextCursor, total: next.total ?? current?.total, running: next.running ?? current?.running };
 }

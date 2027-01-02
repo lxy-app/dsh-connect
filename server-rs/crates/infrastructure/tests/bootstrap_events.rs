@@ -872,6 +872,7 @@ fn slow_event(seq: u64) -> EventFrame {
         event_id: format!("slow-{seq}"),
         device_id: DEVICE_ID.to_owned(),
         session_id: "ses-slow".to_owned(),
+        workspace_id: None,
         seq: Some(seq),
         kind: "session.event".to_owned(),
         occurred_at: "2026-01-01T00:00:00Z".to_owned(),
