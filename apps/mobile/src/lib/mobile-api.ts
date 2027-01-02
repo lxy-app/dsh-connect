@@ -800,16 +800,17 @@ export function createRequestId(prefix = 'mreq'): string {
 }
 
 async function requestJSON(baseUrl: string, path: string, options: RequestOptions): Promise<unknown> {
-  const response = await request(baseUrl, path, options);
-  const text = await response.text();
-  if (!text) {
-    throw new MobileApiError('invalid_response', 'Server 返回了空响应。', response.status);
-  }
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new MobileApiError('invalid_response', 'Server 返回了非 JSON 响应。', response.status);
-  }
+  return request(baseUrl, path, options, async (response) => {
+    const text = await response.text();
+    if (!text) {
+      throw new MobileApiError('invalid_response', 'Server 返回了空响应。', response.status);
+    }
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new MobileApiError('invalid_response', 'Server 返回了非 JSON 响应。', response.status);
+    }
+  });
 }
 
 type RequestOptions = {
@@ -833,7 +834,11 @@ type RawRequestOptions = {
  */
 async function requestRaw(baseUrl: string, path: string, options: RawRequestOptions): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ATTACHMENT_UPLOAD_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, ATTACHMENT_UPLOAD_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(`${normalizeServerUrl(baseUrl)}${path}`, {
@@ -848,7 +853,7 @@ async function requestRaw(baseUrl: string, path: string, options: RawRequestOpti
       signal: controller.signal,
     });
   } catch (error) {
-    if (controller.signal.aborted) {
+    if (timedOut) {
       throw new MobileApiError('timeout', '上传附件超时，请重试。', 0, true);
     }
     throw new MobileApiError(
@@ -857,24 +862,34 @@ async function requestRaw(baseUrl: string, path: string, options: RawRequestOpti
       0,
       true,
     );
+  }
+  try {
+    if (!response.ok) {
+      throw await responseError(response);
+    }
+    return response;
   } finally {
     clearTimeout(timer);
   }
-  if (!response.ok) {
-    throw await responseError(response);
-  }
-  return response;
 }
 
-async function request(baseUrl: string, path: string, options: RequestOptions): Promise<Response> {
+async function request<T>(
+  baseUrl: string,
+  path: string,
+  options: RequestOptions,
+  read: (response: Response) => Promise<T> = (response) => Promise.resolve(response as T),
+): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? API_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, options.timeoutMs ?? API_TIMEOUT_MS);
   const abort = () => controller.abort();
   if (options.signal?.aborted) controller.abort();
   options.signal?.addEventListener('abort', abort, { once: true });
-  let response: Response;
   try {
-    response = await fetch(`${normalizeServerUrl(baseUrl)}${path}`, {
+    const response = await fetch(`${normalizeServerUrl(baseUrl)}${path}`, {
       method: options.method,
       headers: {
         Accept: 'application/json',
@@ -884,10 +899,21 @@ async function request(baseUrl: string, path: string, options: RequestOptions): 
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       signal: controller.signal,
     });
+    // Non-OK responses never reach the success reader: map them to a
+    // MobileApiError while still inside the timeout/cancellation scope so a
+    // stalled error body cannot outlive the request timer.
+    if (!response.ok) {
+      throw await responseError(response);
+    }
+    return await read(response);
   } catch (error) {
-    if (controller.signal.aborted) {
+    if (options.signal?.aborted) {
+      throw new MobileApiError('cancelled', '请求已取消。', 0, false);
+    }
+    if (timedOut) {
       throw new MobileApiError('timeout', '请求 Server 超时。', 0, true);
     }
+    if (error instanceof MobileApiError) throw error;
     throw new MobileApiError(
       'network_error',
       error instanceof Error ? error.message : '无法连接 Server。',
@@ -898,12 +924,6 @@ async function request(baseUrl: string, path: string, options: RequestOptions): 
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', abort);
   }
-
-  if (response.ok) {
-    return response;
-  }
-
-  throw await responseError(response);
 }
 
 function requiredNonnegativeNumber(value: unknown): number {
